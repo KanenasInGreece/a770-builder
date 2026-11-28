@@ -885,6 +885,62 @@ class CaptureChecks(TempTree):
             "length_stops=1",
         ])
 
+    def peaks(self, *rows):
+        container = "\n".join(rows) + "\n"
+        code, out, err, lines = self.capture(container, '{"usage":{"prompt_tokens":4}}\n')
+        self.assertEqual((code, err), (0, ""))
+        return [line for line in lines if line.startswith(("max_", "length_stops="))]
+
+    def exact_rows(self, task, prompt, generated, n_gen=None, truncated=0):
+        slot = "1.18.761.099 I slot "
+        rows = [slot + "  operator(): id  0 | task %d | new prompt, n_ctx_slot = 122880, "
+                "n_keep = 0, task.n_tokens = %d" % (task, prompt)]
+        if n_gen is not None:
+            rows.append(slot + "print_timing: id  0 | task %d | n_gen = %6d, tg =  24.17 t/s"
+                        % (task, n_gen))
+        rows += [
+            slot + "print_timing: id  0 | task %d | prompt eval time =   63790.17 ms / "
+            "%5d tokens (   98.29 ms per token,    10.17 tokens per second)" % (task, prompt),
+            slot + "print_timing: id  0 | task %d |        eval time =   17203.31 ms / "
+            "%5d tokens (   41.45 ms per token,    24.12 tokens per second)" % (task, generated),
+            slot + "     release: id  0 | task %d | stop processing: n_tokens = %d, "
+            "truncated = %d" % (task, prompt + generated - 1, truncated),
+        ]
+        return rows
+
+    def test_the_exact_lines_win_over_the_last_n_gen_sample(self):
+        self.assertEqual(self.peaks(*self.exact_rows(2, 649, 416, n_gen=392)), [
+            "max_prompt_tokens=649", "max_completion_tokens=416", "length_stops=0"])
+
+    def test_a_short_reply_with_no_n_gen_line_is_counted(self):
+        rows = self.exact_rows(2, 649, 416, n_gen=392) + self.exact_rows(4, 54671, 37, truncated=1)
+        self.assertEqual(self.peaks(*rows), [
+            "max_prompt_tokens=54671", "max_completion_tokens=416", "length_stops=1"])
+
+    def test_prompt_eval_time_is_not_the_generated_count(self):
+        self.assertEqual(self.peaks(*self.exact_rows(2, 3682, 12)), [
+            "max_prompt_tokens=3682", "max_completion_tokens=12", "length_stops=0"])
+
+    def test_an_eval_time_line_without_task_n_tokens_derives_the_prompt(self):
+        self.assertEqual(self.peaks(*self.exact_rows(2, 649, 416)[1:]), [
+            "max_prompt_tokens=649", "max_completion_tokens=416", "length_stops=0"])
+
+    def test_a_task_without_the_exact_lines_falls_back_to_n_gen(self):
+        rows = self.exact_rows(2, 649, 416) + [
+            "I slot print_timing: id  0 | task 9 | n_gen =    100, tg =  24.17 t/s",
+            "I slot      release: id  0 | task 9 | stop processing: n_tokens = 900, truncated = 0",
+        ]
+        self.assertEqual(self.peaks(*rows), [
+            "max_prompt_tokens=800", "max_completion_tokens=416", "length_stops=0"])
+
+    def test_a_reused_task_id_takes_nothing_from_the_earlier_request(self):
+        first = self.exact_rows(0, 9000, 800, n_gen=700)
+        bare = "I slot      release: id  0 | task 0 | stop processing: n_tokens = 99999, truncated = 1"
+        self.assertEqual(self.peaks(*first, bare), [
+            "max_prompt_tokens=9000", "max_completion_tokens=800", "length_stops=0"])
+        self.assertEqual(self.peaks(*first, *self.exact_rows(0, 100, 5)), [
+            "max_prompt_tokens=9000", "max_completion_tokens=800", "length_stops=0"])
+
     def test_a_slot_without_n_gen_prints_no_machine_lines(self):
         container = "\n".join([SLOT_LINE, PROMPT_EVAL_LINE, EVAL_LINE]) + "\n"
         code, out, err, lines = self.capture(container, "")
