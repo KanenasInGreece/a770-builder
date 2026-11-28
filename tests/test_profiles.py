@@ -3308,7 +3308,7 @@ def test_html_recap_keeps_measured_prefill_when_decode_is_missing():
     assert result.returncode == 0, result.stderr
     html = (ROOT / "README.html").read_text(encoding="utf-8")
     assert "— / 1893.1 tok/s" in html
-    assert "28.7 / 1337.1 tok/s" in html
+    assert "30.3 / 868.6 tok/s" in html
 
 
 def _catalogue_cells(line: str) -> list[str]:
@@ -3536,7 +3536,7 @@ def test_readme_outside_the_catalogue_names_depth_for_every_speed_or_memory():
 
 
 def test_catalogue_shows_the_b70_strata_row_at_one_decimal_and_keeps_raw_registry_values():
-    """The operator's row: B70 Qwen3.8 Flash-Next on Strata reads 28.7 / 1337.1 tok/s in the generated
+    """The operator's row: B70 Qwen3.8 Flash-Next on Strata reads 30.3 / 868.6 tok/s in the generated
     catalogue, while config/registry/b70.inference.json keeps the measured floats untouched."""
     mod = _profiles_module()
     rows, errors = mod._catalogue_rows()
@@ -3544,15 +3544,15 @@ def test_catalogue_shows_the_b70_strata_row_at_one_decimal_and_keeps_raw_registr
     table = mod._catalogue_table(rows)
     strata = [ln for ln in table if "| qwen38-flash-next-iq3s-strata |" in ln]
     assert len(strata) == 1, table
-    assert "| 28.7 / 1337.1 tok/s at 8k |" in strata[0], strata[0]
+    assert "| 30.3 / 868.6 tok/s at 8k |" in strata[0], strata[0]
     for ln in table[2:]:
         cell = ln.split(" | ")[6]
         assert not re.search(r"\d\.\d\d", cell), ln
 
     raw = json.loads((ROOT / "config" / "registry" / "b70.inference.json").read_text(encoding="utf-8"))
     speed = raw["profiles"]["qwen38-flash-next-iq3s-strata"]["speed"]
-    assert speed["decode_tps"]["8k"] == 28.675594849636038
-    assert speed["prefill_tps"]["8k"] == 1337.1326933097464
+    assert speed["decode_tps"]["8k"] == 30.333112634233345
+    assert speed["prefill_tps"]["8k"] == 868.6169739621819
 
 
 def _requests(**overrides):
@@ -3731,5 +3731,5 @@ def test_tracked_catalogue_documents_show_the_strata_row_at_one_decimal():
     for rel in ("README.md", "config/models.md"):
         text = (ROOT / rel).read_text(encoding="utf-8")
         section = text[text.index("<!-- catalogue:begin -->"):text.index("<!-- catalogue:end -->")]
-        assert "28.675594849636038" not in section and "1337.1326933097464" not in section, rel
-        assert "| 28.7 / 1337.1 tok/s at 8k |" in section, rel
+        assert "30.333112634233345" not in section and "868.6169739621819" not in section, rel
+        assert "| 30.3 / 868.6 tok/s at 8k |" in section, rel
