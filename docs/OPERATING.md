@@ -727,7 +727,9 @@ Use the [Intel Arc guide](https://github.com/Niko1221/Strata/blob/4560d03793482e
 and the [ISTA-DASLab IQ3_S checkpoint](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/tree/ed59f92082b1e93c0e96d60a8b11aab089b52f09/IQ3_S).
 The two GGUF shards occupy 77.9 GiB on disk. Place them on a local SSD and prepare
 the native pack with the pinned Terminal. The measured run used the Strata v0.2.23 Terminal,
-SYCL engine 0.1.69 (its SHA-256 begins `e20e1c14`) and a 122,880-token context. This is its run config:
+SYCL engine 0.1.69 and a 122,880-token context. The engine's SHA-256, which goes in
+`A770B_STRATA_ENGINE_SHA256`, is `e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519`.
+This is its run config:
 
 ```json
 {
@@ -765,8 +767,8 @@ SYCL engine 0.1.69 (its SHA-256 begins `e20e1c14`) and a 122,880-token context. 
 
 Replace `level_zero:1` with the single indexed Level Zero selector verified for your host, and set
 `A770B_ONEAPI_DEVICE_SELECTOR` to the same value. The native suffix draft path uses `--spec 2` without
-an external draft head. Set the card cap to the measured 28.8 GiB (`A770B_VRAM_CAP_GIB=28.8`) and set
-a host `MemAvailable` floor (`A770B_MIN_AVAIL_MB`). The measurements are in the
+an external draft head. Set the card cap to the measured 28.8 GiB (`A770B_VRAM_CAP_GIB=28.8`). The measured
+run set the host `MemAvailable` floor to `A770B_MIN_AVAIL_MB=10240`. The measurements are in the
 [model ledger](../config/models.md#qwen38-flash-next-gsq-rco-iq3_s-on-strata).
 
 For the named B70 profile, place the prepared JSON at
