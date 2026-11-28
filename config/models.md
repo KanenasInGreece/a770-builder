@@ -290,6 +290,7 @@ prompt tokens, 1,626.7 / 29.9 at 32,768, 1,771.8 / 27.9 at 65,536 and 1,676.4 / 
 reading at 99,887 tokens was 1,686 tok/s prefill, 36.2 tok/s decode and 59.2 s to first token with no new reset,
 and the 100,000-token depth probe scored 3/3. All three counted coding stages, the design stage and all three
 reference exercises passed, with a 357 s mean counted-stage wall time.
+See the [B70 operating recipe](../docs/OPERATING.md#arc-pro-b70-and-qwen38-flash-next-iq3_s).
 
 Earlier measurement, kept as history (2026-11-21, `SUITE-1@1`, not compared with `SUITE-1@2`). The B70 served it with
 Strata v0.2.17 and signed SYCL engine 0.1.63, a 32,768-token context, int8 KV, one request,
@@ -303,8 +304,6 @@ with no swap and a 10 GiB host memory availability floor. Three 8,192-prompt-tok
 trials with 128 generated tokens averaged 1,337 tok/s prefill and 28.7 tok/s decode. The
 31,632-input-token context sweep reached 33.5 tok/s decode without a GPU reset, and the
 31,522-token depth probe scored 2/3. All three counted SUITE-1@1 coding stages passed.
-The [B70 operating recipe](../docs/OPERATING.md#arc-pro-b70-and-qwen38-flash-next-iq3_s) describes this earlier
-32,768-token setup.
 
 ### Inkling 2 Mini IQ4_NL on Arc Pro B70
 

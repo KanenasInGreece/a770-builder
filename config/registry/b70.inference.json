@@ -224,7 +224,7 @@
       "task": "code-edit",
       "evidence": "SUITE-1@2 qualification passed 3 of 3 counted stages; the design stage and all three reference exercises also passed. No reply in any stage stopped at the length limit and no stage compacted. The 100,000-token depth probe scored 3/3. The far-end reading at 99,887 tokens was 36.2 tok/s decode, 1,686 tok/s prefill and 59.2 s to first token, and the sweep recorded no new reset. llama-benchy at 8,192, 32,768, 65,536 and 100,000 prompt tokens read 30.3, 29.9, 27.9 and 30.8 tok/s decode and 868.6, 1,626.7, 1,771.8 and 1,676.4 tok/s prefill. GPU memory was 26.98 GiB after load and 27.21 GiB at peak under a 28.8 GiB cap, with nothing else on the card. Strata's own pinned host RAM observation was 27.91 GiB.",
       "measured_on": "Arc Pro B70 32 GB, Strata v0.2.23 with SYCL engine 0.1.69, 2026-11-28",
-      "use_for": "Text-only Flash-Next for code edits with one request at a time and CPU RAM backing the nonresident experts. Served at 122,880 tokens with a 32,000-token output limit, which leaves a 90,880-token prompt window. The counted coding stages took 230 to 513 s each; the kit's largest single request was 37,388 prompt tokens, so the 100,000-token depth rests on the depth probe and speed readings, not on a coding task.",
+      "use_for": "Text-only Flash-Next for code edits with one request at a time and CPU RAM backing the nonresident experts. Served at 122,880 tokens with a 32,000-token output limit, which leaves a 90,880-token prompt window. The counted coding stages took 230 to 513 s each; the run's largest single request was 37,388 prompt tokens, so the 100,000-token depth rests on the depth probe and speed readings, not on a coding task.",
       "fit": {
         "code": "SUITE-1: 3/3 stages passed, mean wall 357.0s (this qualification)",
         "write": "not measured"
@@ -390,7 +390,7 @@
         "format": "gguf",
         "weight_quant": "IQ3_S",
         "activation_quant": "none",
-        "evidence": "Pinned ISTA-DASLab IQ3_S weights. The Strata engine log independently reports int8 prompt experts enabled on Battlemage."
+        "evidence": "Pinned ISTA-DASLab IQ3_S weights. In the 2026-11-21 run, the Strata engine log independently reported int8 prompt experts enabled on Battlemage."
       }
     },
     "qwen38-27b-udq6k-sycl": {
