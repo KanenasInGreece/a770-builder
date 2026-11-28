@@ -866,6 +866,25 @@ class CaptureChecks(TempTree):
         self.assertIn("length_stops=1", lines)
         self.assertNotIn("99999", out)
 
+    def test_padded_slot_release_lines_pair_with_their_n_gen(self):
+        container = "\n".join([
+            "22.21.235.100 I slot print_timing: id  0 | task 2721 | n_gen =    100, tg =  18.98 t/s",
+            "22.21.235.358 I slot      release: id  0 | task 2721 | stop processing: "
+            "n_tokens = 99982, truncated = 0",
+            "22.30.001.200 I slot print_timing: id  0 | task 2830 | n_gen =     40, tg =  18.98 t/s",
+            "22.30.001.458 I slot      release: id  0 | task 2830 | stop processing: "
+            "n_tokens = 500, truncated = 1",
+        ]) + "\n"
+        code, out, err, lines = self.capture(container, '{"usage":{"prompt_tokens":4}}\n')
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(lines, [
+            NO_RATE_LINE,
+            "prompt_tokens_total=4",
+            "max_prompt_tokens=99882",
+            "max_completion_tokens=100",
+            "length_stops=1",
+        ])
+
     def test_a_slot_without_n_gen_prints_no_machine_lines(self):
         container = "\n".join([SLOT_LINE, PROMPT_EVAL_LINE, EVAL_LINE]) + "\n"
         code, out, err, lines = self.capture(container, "")

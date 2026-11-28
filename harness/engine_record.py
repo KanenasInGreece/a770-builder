@@ -249,8 +249,9 @@ def cmd_stream(stdin_text):
 TIMING_RE = re.compile(
     r'=\s+([\d.]+) ms /\s+(\d+) tokens \(\s*([\d.]+) ms per token,\s*([\d.]+) tokens per second')
 NGEN_RE = re.compile(r'task\s+(\d+)\s+\|\s+n_gen\s+=\s+(\d+)')
+# llama.cpp pads the function name after "slot".
 SLOT_RE = re.compile(
-    r'slot release:.*?\btask\s+(\d+)\b.*?\bn_tokens\s*=\s*(\d+).*?\btruncated\s*=\s*(\d+)')
+    r'slot\s+release:.*?\btask\s+(\d+)\b.*?\bn_tokens\s*=\s*(\d+).*?\btruncated\s*=\s*(\d+)')
 _FINISH_RE = re.compile(r'^[a-z0-9_]{1,32}$')
 
 
