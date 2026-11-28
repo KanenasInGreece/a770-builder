@@ -553,7 +553,7 @@ outside the checkout, in the registry format, and pass it with `--profiles-file`
 switches for the engine come from the profiling contract, and the result says whether the start receipt
 confirmed each one. A statistic the engine cannot yield is `unknown`, with the reason, never a zero
 standing in for a missing measurement. vLLM and SGLang print no host-buffer figure, so `ram_gb_extra` is not required
-of them: the report says it is unknown and the exported row omits it. `--dry-run` prints the plan and starts nothing.
+of a row whose engine and backend both name one: the report says it is unknown and the exported row omits it. `--dry-run` prints the plan and starts nothing.
 
 The job lives at `$A770B_DATA/qualify/<job-id>/`, mode 0700, with files mode 0600. `job.json` holds the
 inputs and the resolved serve arguments, with key material removed. `status.json` holds the phase.

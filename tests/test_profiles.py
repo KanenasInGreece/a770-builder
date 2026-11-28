@@ -1297,6 +1297,19 @@ def test_check_fails_when_two_rows_both_lack_ram_gb_extra(tmp_path):
     )
 
 
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_check_needs_ram_gb_extra_when_backend_is_not_the_engine(tmp_path, engine):
+    data = load_base()
+    row = data["profiles"]["qwen35-9b-q4km-vulkan"]
+    row["engine"] = engine
+    del row["ram_gb_extra"]
+    path = write_json(tmp_path / "p.json", data)
+
+    result = run("check", "--file", str(path))
+    assert result.returncode == 2
+    assert "qwen35-9b-q4km-vulkan: missing key ram_gb_extra" in result.stderr
+
+
 def test_check_passes_same_class_different_weight_quant(tmp_path):
     """Q6_K and Q6_K-QKV8 of one 27B on one backend are two rows. The weight quant is the difference."""
     data = load_base()
@@ -2265,13 +2278,13 @@ def test_no_row_asks_for_host_ram():
     nothing shipped may ask for that. It must test placement, not ram_gb_extra == 0: llama.cpp keeps
     host buffers by design (the server log's *_Host ... buffer size lines, at -lv 4, are the measure
     of that, not a sign of CPU-resident layers or experts), so every row in every registry file must
-    have a non-negative ram_gb_extra (a vLLM or SGLang row may omit it) and no extra string that places any layer or expert in host RAM
+    have a non-negative ram_gb_extra (a row whose engine and backend are both vllm or sglang may omit it) and no extra string that places any layer or expert in host RAM
     (--override-tensor, -ot, --cpu-moe, --n-cpu-moe, -ncmoe, or an -ngl/--n-gpu-layers value below 99;
     see _extra_asks_for_host_ram for the matcher, which also catches the '=' forms of these flags)."""
     for fpath in (ROOT / "config" / "registry").glob("*.json"):
         data = json.loads(fpath.read_text(encoding="utf-8"))
         for name, prof in data["profiles"].items():
-            if "ram_gb_extra" not in prof and prof.get("engine") in ("vllm", "sglang"):
+            if "ram_gb_extra" not in prof and (prof.get("engine"), prof.get("backend")) in (("vllm", "vllm"), ("sglang", "sglang")):
                 ram = 0  # no host-buffer figure to record; the placement check below still applies
             else:
                 ram = prof.get("ram_gb_extra")

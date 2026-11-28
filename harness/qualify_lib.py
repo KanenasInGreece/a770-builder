@@ -62,7 +62,7 @@ REQUIRED_STATISTICS = (
     {"field": "output_tokens", "who": "human", "conditional": False, "source": "knob"},
     {"field": "timeout_s", "who": "human", "conditional": False, "source": "observed wall"},
     {"field": "vram_gib_after_load", "who": "ladder", "conditional": False, "source": "rung 1"},
-    {"field": "ram_gb_extra", "who": "ladder", "conditional": False, "source": "rung 1"},
+    {"field": "ram_gb_extra", "who": "ladder", "conditional": True, "source": "rung 1"},
     {
         "field": "speed.decode_tps / speed.prefill_tps",
         "who": "ladder",
@@ -136,25 +136,31 @@ class QualifyError(Exception):
         self.code = code
 
 
-def required_statistic_fields(engine=None):
+def required_statistic_fields(engine=None, backend=None):
     """Ladder fields a complete export must have. Conditional ones may be absent.
 
-    ram_gb_extra is not required of an engine that prints no host-buffer figure.
+    ram_gb_extra is the exception: it is required unless the engine and backend
+    both name one that prints no host-buffer figure.
     Strata has no flash-attention switch, and profiles.py rejects a null for
     that key, so a Strata export leaves the key out instead of writing null.
     """
+    import profiles
+
     fields = [
         row["field"]
         for row in REQUIRED_STATISTICS
-        if row["who"] == "ladder" and not row["conditional"]
+        if row["who"] == "ladder" and (not row["conditional"] or row["field"] == "ram_gb_extra")
     ]
+    if profiles.may_omit_ram_gb_extra(engine, backend):
+        fields.remove("ram_gb_extra")
     if engine == "strata":
         return [field for field in fields if field != "flash_attention"]
-    import profiles
-
-    if engine in profiles.NO_HOST_BUFFER_ENGINES:
-        return [field for field in fields if field != "ram_gb_extra"]
     return fields
+
+
+def _plan_backend(plan: dict):
+    """The backend the exported row will name: the profile row's, else the plan's."""
+    return (plan.get("row_fields") or {}).get("backend") or plan.get("backend")
 
 
 def counted_pass_bar() -> float:
@@ -1958,7 +1964,7 @@ def summarise(job: str, abort_reason: str | None = None) -> dict:
     ]
     missing = [
         field
-        for field in required_statistic_fields(engine)
+        for field in required_statistic_fields(engine, _plan_backend(plan))
         if statistics.get(field) in (None, "unknown") or field not in statistics
     ]
     result = {
@@ -2316,7 +2322,7 @@ def _sentinel_row(row: dict, allow_incomplete: bool = False) -> dict:
     required = profiles.PROFILE_KEYS - profiles.OPTIONAL_KEYS
     if check.get("engine") == "strata":
         required = set(required) - {"flash_attention"}
-    if check.get("engine") in profiles.NO_HOST_BUFFER_ENGINES:
+    if profiles.may_omit_ram_gb_extra(check.get("engine"), check.get("backend")):
         required = set(required) - {"ram_gb_extra"}
     for key, value in _HUMAN_FILL.items():
         if key not in check and key not in required:
@@ -2539,7 +2545,7 @@ def _base_row(plan: dict, result: dict) -> dict:
         row["ram_gb_extra"] = ram
     if card:
         row["card"] = card
-    backend = fields.get("backend") or plan.get("backend")
+    backend = _plan_backend(plan)
     if backend:
         row["backend"] = backend
     mode = fields.get("mode") or os.environ.get("A770B_CARD_MODE")
@@ -2651,7 +2657,7 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
     stats = result.get("statistics") if isinstance(result.get("statistics"), dict) else {}
     missing = [
         field
-        for field in required_statistic_fields(plan.get("engine"))
+        for field in required_statistic_fields(plan.get("engine"), _plan_backend(plan))
         if field not in stats or stats.get(field) in (None, "unknown")
     ]
     if missing and not allow_incomplete:
