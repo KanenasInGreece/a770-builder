@@ -190,6 +190,8 @@ OPTIONAL_KEYS = {
 }
 MEASURED_TASK_KEYS = {"quality", "wall_s", "context_tokens", "thinking"}
 ENGINE_VALUES = {"llama.cpp", "vllm", "sglang", "strata"}
+# These print no host-buffer figure, so their rows may omit ram_gb_extra.
+NO_HOST_BUFFER_ENGINES = {"vllm", "sglang"}
 CHECKPOINT_FORMATS = {"gguf", "gptq", "awq", "safetensors"}
 CHECKPOINT_REQUIRED_KEYS = {"format", "weight_quant", "activation_quant"}
 CHECKPOINT_KEYS = CHECKPOINT_REQUIRED_KEYS | {"evidence"}
@@ -319,6 +321,8 @@ def validate(data) -> list[str]:
             if k not in PROFILE_KEYS:
                 errors.append(f"{name}: unknown key {k}")
         optional = OPTIONAL_KEYS | {"flash_attention"} if prof.get("engine") == "strata" else OPTIONAL_KEYS
+        if prof.get("engine") in tuple(NO_HOST_BUFFER_ENGINES):
+            optional = optional | {"ram_gb_extra"}
         for k in PROFILE_KEYS:
             if k not in optional and k not in prof:
                 errors.append(f"{name}: missing key {k}")

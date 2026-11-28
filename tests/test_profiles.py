@@ -2265,13 +2265,16 @@ def test_no_row_asks_for_host_ram():
     nothing shipped may ask for that. It must test placement, not ram_gb_extra == 0: llama.cpp keeps
     host buffers by design (the server log's *_Host ... buffer size lines, at -lv 4, are the measure
     of that, not a sign of CPU-resident layers or experts), so every row in every registry file must
-    have a non-negative ram_gb_extra and no extra string that places any layer or expert in host RAM
+    have a non-negative ram_gb_extra (a vLLM or SGLang row may omit it) and no extra string that places any layer or expert in host RAM
     (--override-tensor, -ot, --cpu-moe, --n-cpu-moe, -ncmoe, or an -ngl/--n-gpu-layers value below 99;
     see _extra_asks_for_host_ram for the matcher, which also catches the '=' forms of these flags)."""
     for fpath in (ROOT / "config" / "registry").glob("*.json"):
         data = json.loads(fpath.read_text(encoding="utf-8"))
         for name, prof in data["profiles"].items():
-            ram = prof.get("ram_gb_extra")
+            if "ram_gb_extra" not in prof and prof.get("engine") in ("vllm", "sglang"):
+                ram = 0  # no host-buffer figure to record; the placement check below still applies
+            else:
+                ram = prof.get("ram_gb_extra")
             assert isinstance(ram, (int, float)) and not isinstance(ram, bool) and ram >= 0, \
                 f"{fpath}: {name}: ram_gb_extra must be a number >= 0"
             reason = _extra_asks_for_host_ram(prof.get("extra", ""))

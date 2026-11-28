@@ -139,6 +139,7 @@ class QualifyError(Exception):
 def required_statistic_fields(engine=None):
     """Ladder fields a complete export must have. Conditional ones may be absent.
 
+    ram_gb_extra is not required of an engine that prints no host-buffer figure.
     Strata has no flash-attention switch, and profiles.py rejects a null for
     that key, so a Strata export leaves the key out instead of writing null.
     """
@@ -149,6 +150,10 @@ def required_statistic_fields(engine=None):
     ]
     if engine == "strata":
         return [field for field in fields if field != "flash_attention"]
+    import profiles
+
+    if engine in profiles.NO_HOST_BUFFER_ENGINES:
+        return [field for field in fields if field != "ram_gb_extra"]
     return fields
 
 
@@ -2214,6 +2219,11 @@ def render_report(job: str, result: dict, floor_stop: bool = False) -> str:
     for item in result.get("checks") or []:
         reason = f" ({item['reason']})" if item.get("reason") else ""
         lines.append(f"- {item['name']}: {item['result']}{reason}")
+    if _number(result.get("ram_gb_extra")) is None:
+        lines.append(
+            f"ram_gb_extra: unknown at served ctx {result.get('ctx')} "
+            "(not measured: no host buffer figure in the engine's evidence)"
+        )
     missing = result.get("missing_statistics") or []
     if missing:
         lines.append("missing statistics: " + ", ".join(missing))
@@ -2306,6 +2316,8 @@ def _sentinel_row(row: dict, allow_incomplete: bool = False) -> dict:
     required = profiles.PROFILE_KEYS - profiles.OPTIONAL_KEYS
     if check.get("engine") == "strata":
         required = set(required) - {"flash_attention"}
+    if check.get("engine") in profiles.NO_HOST_BUFFER_ENGINES:
+        required = set(required) - {"ram_gb_extra"}
     for key, value in _HUMAN_FILL.items():
         if key not in check and key not in required:
             continue
