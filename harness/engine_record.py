@@ -249,8 +249,14 @@ def cmd_stream(stdin_text):
 TIMING_RE = re.compile(
     r'=\s+([\d.]+) ms /\s+(\d+) tokens \(\s*([\d.]+) ms per token,\s*([\d.]+) tokens per second')
 NGEN_RE = re.compile(r'task\s+(\d+)\s+\|\s+n_gen\s+=\s+(\d+)')
+# A task's exact prompt size (cache included) and generated count. The second
+# pattern does not match 'prompt eval time'.
+PROMPT_RE = re.compile(r'task\s+(\d+)\s+\|\s+new prompt,.*?\btask\.n_tokens\s*=\s*(\d+)')
+EVAL_RE = re.compile(r'task\s+(\d+)\s+\|\s+eval time\s*=\s*[\d.]+ ms /\s*(\d+) tokens')
+# llama.cpp right-aligns the function name to 12 characters. At release,
+# n_tokens is prompt + generated - 1.
 SLOT_RE = re.compile(
-    r'slot release:.*?\btask\s+(\d+)\b.*?\bn_tokens\s*=\s*(\d+).*?\btruncated\s*=\s*(\d+)')
+    r'slot\s+release:.*?\btask\s+(\d+)\b.*?\bn_tokens\s*=\s*(\d+).*?\btruncated\s*=\s*(\d+)')
 _FINISH_RE = re.compile(r'^[a-z0-9_]{1,32}$')
 
 
@@ -265,35 +271,58 @@ def percentile(values, fraction):
 
 
 def slot_peak_lines(lines):
-    '''Three machine lines when a slot release pairs with that task's n_gen.
+    '''Largest prompt, largest generated count and length stops of released tasks.
 
-    Every n_gen line is collected first; the last line for a task id wins,
-    including one printed after the slot. The prompt is n_tokens minus that
-    n_gen. The prompt-eval count is not a prompt. No paired line means no
-    machine lines.
+    The prompt is the task's task.n_tokens, the generated count its eval time
+    line. Without an eval time line the last n_gen sample stands in, a lower
+    bound. Without task.n_tokens the prompt is derived from the release's
+    n_tokens. A task with no generated count is skipped, and no counted task
+    means no lines. A task id is reused after a restart, so values stay with
+    their own request.
     '''
-    ngen = {}
+    current = {}
+    released = {}
+    requests = []
     for line in lines:
-        gen = NGEN_RE.search(line)
-        if gen:
-            ngen[int(gen.group(1))] = int(gen.group(2))
+        prompt = PROMPT_RE.search(line)
+        if prompt:
+            current[int(prompt.group(1))] = {'prompt': int(prompt.group(2))}
+            continue
+        for key, pattern in (('eval', EVAL_RE), ('ngen', NGEN_RE)):
+            found = pattern.search(line)
+            if found:
+                current.setdefault(int(found.group(1)), {})[key] = int(found.group(2))
+        slot = SLOT_RE.search(line)
+        if slot:
+            task = int(slot.group(1))
+            request = current.pop(task, {})
+            request['n_tokens'] = int(slot.group(2))
+            request['truncated'] = int(slot.group(3))
+            released[task] = request
+            requests.append(request)
+    # An n_gen line printed after its release, with no new request begun.
+    for task, late in current.items():
+        if task in released and 'prompt' not in late and 'ngen' in late:
+            released[task]['ngen'] = late['ngen']
     prompts = []
     gens = []
     stops = 0
-    for line in lines:
-        slot = SLOT_RE.search(line)
-        if not slot:
+    for request in requests:
+        n_tokens = request['n_tokens']
+        if 'eval' in request:
+            n_gen = request['eval']
+            derived = n_tokens - n_gen + 1
+        elif 'ngen' in request:
+            n_gen = request['ngen']
+            derived = n_tokens - n_gen
+        else:
             continue
-        task = int(slot.group(1))
-        if task not in ngen:
+        prompt_tokens = request.get('prompt', derived)
+        if prompt_tokens < 0:
             continue
-        n_tokens = int(slot.group(2))
-        n_gen = ngen[task]
-        if n_tokens < n_gen:
-            continue
-        prompts.append(n_tokens - n_gen)
+        prompts.append(prompt_tokens)
         gens.append(n_gen)
-        if int(slot.group(3)) == 1:
+        if request['truncated'] == 1:
             stops += 1
     if not prompts:
         return []

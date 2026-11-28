@@ -916,8 +916,8 @@ def test_llama_cpp_passing_stage_exports_without_allow_incomplete(tmp_path):
             "(    9.92 ms per token,   100.80 tokens per second)\n"
             "eval time =     2245000.00 ms / 10082 tokens "
             "(  222.67 ms per token,     4.49 tokens per second)\n"
-            "print_timing: id  0 | task 7 | n_gen =    100, tg =   4.49 t/s\n"
-            "slot release: id  0 | task 7 | stop processing: n_tokens = 21446, truncated = 0\n"
+            "I slot print_timing: id  0 | task 7 | n_gen =    100, tg =   4.49 t/s\n"
+            "I slot      release: id  0 | task 7 | stop processing: n_tokens = 21446, truncated = 0\n"
         )
         foreign = "cf" * 32
         _plant(env, "other-work", foreign)
