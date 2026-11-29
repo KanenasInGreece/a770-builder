@@ -233,6 +233,9 @@ def _positive_token(value) -> int | None:
 def _peak_from_row(row: dict | None, stages: list[str] | None) -> int | None:
     """The row's single-request peak, when a previous run recorded one.
 
+    It is the counted stages' peak: reference exercises get only what the window
+    check's headroom on that figure leaves them.
+
     measured_tasks.context_tokens is the cumulative prompt total of a stage, not
     one request. Using it refuses rows that already passed the kit.
     """
