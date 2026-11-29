@@ -13,7 +13,7 @@ This page covers installing, configuring and operating the `local-build` skill d
   - **OpenCode 1**, qualified at 1.19.6. OpenCode 2 dropped `run --dir` and is refused. `A770B_OPENCODE_BIN` names the directory holding `opencode` and is used as given; when empty and `PATH` has no OpenCode 1 whose `run --help` lists `--dir`, a profile run downloads and verifies the pinned 1.19.6 release into `A770B_OPENCODE_HOME`.
   - Optional: `systemd-run`, `systemctl` and `journalctl` (out-of-memory tracking, GPU reset checks and detached qualification jobs); `ss` (an attached server's cgroup).
   - For the profiling kit only: system `node` (a version manager under your home directory is invisible inside the sandbox), `cmake`, `make` and `g++` (see [kit-tests.html](kit-tests.html)).
-- **GPU user-space drivers.** Install `mesa-vulkan-drivers` and `vulkan-loader`. The container images carry their own Vulkan or oneAPI / Level Zero runtimes; managed native Strata uses the host's Level Zero loader (`libze_loader.so.1`) and an operator-prepared Python environment.
+- **GPU user-space drivers.** The container images carry their own Vulkan or oneAPI / Level Zero runtimes, so the host needs no Vulkan packages for them. Managed native Strata uses the host's Level Zero loader (`libze_loader.so.1`) and an operator-prepared Python environment.
 
 ## Install
 

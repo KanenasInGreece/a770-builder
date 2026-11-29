@@ -1,6 +1,6 @@
 # Operating-system prerequisites
 
-Everything on this page is an operating-system package or host setting that you install and configure yourself. **The `local-build` skill and this repository do not ship, install or manage them.** The one download the harness makes in place of a host tool is its pinned OpenCode release, described under [Tools that do not come from the distribution](#tools-that-do-not-come-from-the-distribution).
+Everything on this page is an operating-system package or host setting that you install and configure yourself. **The `local-build` skill and this repository do not ship, install or manage them.** The pinned OpenCode release is the only tool it downloads for you (see [Tools that do not come from the distribution](#tools-that-do-not-come-from-the-distribution)); Python packages, such as the benchmark client, are fetched by `uv`.
 
 This is an overview of what must be present to run the skill or the kit. Installing and configuring the skill itself is on [running.html](running.html); the packaged coding suite is on [kit-tests.html](kit-tests.html); measuring a model is on [profiling.html](profiling.html).
 
@@ -25,11 +25,11 @@ You need this section, the [GPU driver](#intel-gpu-driver-and-user-space), [Dock
 | `bwrap` | Is the sandbox; `run` and `verify` refuse without it. | `bubblewrap` 0.12.0 | `bubblewrap` 0.11.1 |
 | `socat` | Bridges the sandbox, which has no network, to the model server. | `socat` 1.8.1.3 | `socat` 1.8.1.1 |
 | `flock` | Takes the card and seat locks that keep two runs apart. | `util-linux-core` 2.41.6 | `util-linux` 2.41.3 |
-| `setpriv` | Ends the sandbox and its bridge when their parent dies; the sandbox refuses to start without it. `doctor` does not check it. | `util-linux` (part of the base system) | `util-linux` 2.41.3 |
+| `setpriv` | Ends the sandbox and its bridge when their parent dies; the sandbox refuses to start without it. `doctor` does not check it. | `util-linux` | `util-linux` 2.41.3 |
 | `timeout`, `sort` | Bound host calls and compare the `uv` version. | `coreutils` 9.10 | preinstalled (`rust-coreutils` 0.10.0 seen) |
 | `nvtop` | Reads the card's VRAM for the start gate and the cap; a server start is refused without readings (see [the nvtop limit](#nvtop-and-cards-without-memory-readings)). | `nvtop` 3.4.0 | `nvtop` 3.2.0 |
 | `lspci` | You use it to find the card's PCI id for `A770B_VK_DEVICE_SELECT`; no start script runs it. | `pciutils` 3.15.0 | `pciutils` 3.14.0 |
-| `journalctl`, `systemd-run`, `systemctl` | Count GPU resets in the kernel log and track sandbox out-of-memory kills; without a user manager the sandbox warns and runs without that tracking. | `systemd` 259.10 | `systemd` 259.9 |
+| `journalctl`, `systemd-run`, `systemctl` (optional) | Count GPU resets in the kernel log and track sandbox out-of-memory kills; without a user manager the sandbox warns and runs without that tracking. | `systemd` 259.10 | `systemd` 259.9 |
 
 The scripts also call `ps` (to verify a run before stopping it), `pgrep` (to notice a `llama-server` running outside the harness; without it that check finds nothing), `awk` (to read free host memory) and `ss` (to find the process behind a port). They are normally part of the base system. Check with `command -v ps pgrep awk ss`.
 
@@ -37,7 +37,7 @@ Install the distribution packages:
 
 ```bash
 # Fedora 44
-sudo dnf install git-core curl python3 bubblewrap socat util-linux-core coreutils nvtop pciutils
+sudo dnf install git-core curl python3 bubblewrap socat util-linux util-linux-core coreutils nvtop pciutils
 
 # Ubuntu 26.04
 sudo apt install git curl python3 bubblewrap socat util-linux nvtop pciutils
@@ -116,22 +116,26 @@ You also prepare the Strata source, a Python environment for it and the engine b
 
 Check the driver in use with `lspci -nnk | grep -A3 -i -E 'vga|display'` and the device nodes with `ls -l /dev/dri/ /dev/dri/by-path/`.
 
-**User-space.** Containers carry their own. On the host, the Level Zero and compute packages in the [Strata table](#managed-strata-on-the-host) are needed for managed Strata. The Vulkan loader and Mesa driver serve Vulkan programs run on the host; the managed llama.cpp Vulkan server uses the copy inside its image. [running.html](running.html#prerequisites-and-host-requirements) lists them with the host requirements.
+**User-space.** Containers carry their own. On the host, the Level Zero and compute packages in the [Strata table](#managed-strata-on-the-host) are needed for managed Strata. Nothing in the harness uses the host's Vulkan: the managed llama.cpp Vulkan server uses the copy inside its image. The Vulkan loader and Mesa driver are optional, for Vulkan programs you run on the host yourself.
 
 | Need | Why | Fedora 44 package (seen) | Ubuntu 26.04 package (seen) |
 |---|---|---|---|
-| Vulkan loader | Lets a host program find a Vulkan driver. | `vulkan-loader` 1.4.341.0 | `libvulkan1` 1.4.341.0 |
-| Mesa Vulkan driver | Is the Intel Vulkan driver such a program uses. | `mesa-vulkan-drivers` 26.2.7 | `mesa-vulkan-drivers` 26.0.8 |
+| Vulkan loader (optional) | Lets a host program find a Vulkan driver. | `vulkan-loader` 1.4.341.0 | `libvulkan1` 1.4.341.0 |
+| Mesa Vulkan driver (optional) | Is the Intel Vulkan driver such a program uses. | `mesa-vulkan-drivers` 26.2.7 | `mesa-vulkan-drivers` 26.0.8 |
 | `clinfo` (optional) | Shows whether OpenCL sees the card, for troubleshooting. | `clinfo` | `clinfo` |
 
 ```bash
 # Fedora 44
-sudo dnf install intel-gpu-firmware linux-firmware vulkan-loader mesa-vulkan-drivers
+sudo dnf install intel-gpu-firmware linux-firmware
+# optional: Vulkan on the host
+sudo dnf install vulkan-loader mesa-vulkan-drivers
 # managed Strata
 sudo dnf install oneapi-level-zero intel-level-zero intel-compute-runtime intel-igc intel-gmmlib intel-opencl
 
 # Ubuntu 26.04
-sudo apt install linux-firmware-intel-graphics libvulkan1 mesa-vulkan-drivers
+sudo apt install linux-firmware-intel-graphics
+# optional: Vulkan on the host
+sudo apt install libvulkan1 mesa-vulkan-drivers
 # managed Strata
 sudo apt install libze1 libze-intel-gpu1 libigc2 intel-opencl-icd
 ```
