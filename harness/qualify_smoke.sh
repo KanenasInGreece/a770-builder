@@ -54,6 +54,10 @@ rm -f -- "$models" "$comp" "$tool"
 # A reply has no time limit unless the caller sets one (curl reads 0 as none).
 # The model list is a liveness poll and keeps its own short bound.
 max_time=${A770B_SMOKE_MAX_TIME:-0}
+if ! [[ "$max_time" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  printf '⛔ A770B_SMOKE_MAX_TIME must be a number (got %s); leave it unset for no limit\n' "$max_time" >&2
+  exit 2
+fi
 curl_cfg=()
 if [ -f "$cfg" ] && [ ! -L "$cfg" ]; then
   curl_cfg=(--config "$cfg")

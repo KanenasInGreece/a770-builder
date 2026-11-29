@@ -817,6 +817,20 @@ def supervise(plan_path, gate_fd):
             end_launch(server, plan)
 
 
+def start_wait_asked(record, mine):
+    """True when stop asked this waiting start to end (harness/guard.sh, start_wait_stop)."""
+    request = record.with_name(record.name + ".stop")
+    try:
+        if request.is_symlink() or request.read_text().strip() != mine:
+            return False
+    except OSError:
+        return False
+    ended = record.with_name(record.name + ".ended")
+    ended.unlink(missing_ok=True)
+    ended.write_text(mine + "\n")
+    return True
+
+
 def start(path, config, ctx, timeout):
     doc, evidence = prepare_config(config)
     terminal, python = source_inputs()
@@ -869,6 +883,8 @@ def start(path, config, ctx, timeout):
     write_state(plan_path, plan)
     gate_read = gate_write = proc = None
     previous = {}
+    waiting = path.parent / "start-wait"
+    mine = f"{os.getpid()} {process_identity(os.getpid())}"
     try:
         try:
             for signum in INTERRUPTS:
@@ -892,7 +908,13 @@ def start(path, config, ctx, timeout):
             gate_write = None
             # No timeout: the wait ends on readiness or when the supervisor exits.
             deadline = math.inf if timeout is None else time.monotonic() + timeout
+            for suffix in (".stop", ".ended"):
+                waiting.with_name(waiting.name + suffix).unlink(missing_ok=True)
+            waiting.unlink(missing_ok=True)
+            waiting.write_text(mine + "\n")
             while time.monotonic() < deadline and proc.poll() is None:
+                if start_wait_asked(waiting, mine):
+                    raise ValueError("a stop request ended the wait for readiness")
                 state = read_state(path)
                 if state and state["id"] == instance and process_alive(state) and health_matches(state, key):
                     checked = check_engine_args(state)
@@ -925,6 +947,13 @@ def start(path, config, ctx, timeout):
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+        # after any cleanup above: whoever asked is waiting for this record to go
+        try:
+            if waiting.read_text().strip() == mine:
+                waiting.unlink()
+                waiting.with_name(waiting.name + ".stop").unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def gate(config):

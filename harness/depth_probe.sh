@@ -48,6 +48,7 @@ if [ "$TOKENIZE" = "openai" ] && [ -z "$TOKENIZER" ]; then
   echo "⛔ --tokenize openai needs a tokenizer directory" >&2; exit 2
 fi
 if [ -n "$BASE_URL" ]; then URL="${BASE_URL%/}"; fi
+check_limit_vars A770B_PROBE_MAX_TIME A770B_TOKENIZE_MAX_TIME || exit 2
 T=$(mktemp -d)
 # the corpus is part of the instrument (kit/corpus.py's own docstring): never fall back to a different corpus when
 # A770B_CORPUS_FILE is missing — generate it, or refuse. a770b_ensure_corpus_file (harness/guard.sh) is the one

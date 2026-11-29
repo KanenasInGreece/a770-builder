@@ -1456,6 +1456,8 @@ use_systemd() {
 
 cmd_start() {
   local dry=0 fore=0 arg
+  # before the job: a mistyped limit must not surface hours into the run
+  check_limit_vars || return 2
   for arg in "$@"; do
     [ "$arg" = --dry-run ] && dry=1
     [ "$arg" = --foreground ] && fore=1

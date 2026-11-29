@@ -47,7 +47,6 @@ MAX_JSON = 1 << 20      # one /health, /v1/models or non-streamed answer
 MAX_STREAM = 4 << 20    # one streamed answer
 GET_TIMEOUT = 10
 POST_TIMEOUT = None  # a reply is work: no limit unless --post-timeout sets one
-FOLLOWUP_TRIES = 150  # refused or failed follow-ups in a row, 0.2 s apart, when --abort-timeout is unset
 FINISH_WORDS = ("stop", "tool_calls", "length", "content_filter")
 
 NOTE = "NOTE.txt"
@@ -508,6 +507,11 @@ def _completion_body_ok(body):
             and "content" in message and isinstance(message["content"], (str, type(None))))
 
 
+def _healthy(ep):
+    status, doc, err = ep.get_json("/health", auth=False)
+    return err is None and check_health(status, doc)[0] is None
+
+
 def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_timeout=None,
           local_count=_local_count, marker=None, post_timeout=POST_TIMEOUT):
     checks = {}
@@ -518,7 +522,8 @@ def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_ti
     def finish():
         ev["posts"] = ep.posts
         ev["smoke_ok"] = bool(checks.get("tool_call", {}).get("ok") and checks.get("followup", {}).get("ok"))
-        ev["ok"] = all(c["ok"] for c in checks.values())
+        # None is a check that was not judged: neither a pass nor a failure
+        ev["ok"] = all(c["ok"] is not False for c in checks.values())
         return ev
 
     # 1. The local count comes first: the tokenizer's one uv re-exec replays this process before any traffic.
@@ -595,9 +600,8 @@ def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_ti
     followup_after = None
     if outcome == "disconnected_after_progress":
         t0 = time.monotonic()
-        # Without a limit the reply is waited for; only refusals and failures are counted.
+        # Without a limit the follow-up is asked for as long as /health holds.
         deadline = math.inf if abort_timeout is None else t0 + abort_timeout
-        refused = 0
         while (remaining := deadline - time.monotonic()) > 0:
             try:
                 followup_status, _ctype, body = ep.request(
@@ -610,11 +614,15 @@ def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_ti
                 if followup_status == 200 and _completion_body_ok(body):
                     followup_after = round(time.monotonic() - t0, 3)
                     break
-            refused += 1
-            if abort_timeout is None and refused >= FOLLOWUP_TRIES:
+            if abort_timeout is None and not _healthy(ep):
                 break
             time.sleep(max(0, min(0.2, deadline - time.monotonic())))
-    checks["abort"] = {"ok": followup_after is not None, "stream_status": stream_status,
+    # Only the caller's limit can say how late is too late: without one an answered follow-up records its time and the
+    # check stays unjudged (null), since a server that never cancelled answers too, once its reply is done.
+    abort_ok = followup_after is not None
+    if abort_ok and abort_timeout is None:
+        abort_ok = None
+    checks["abort"] = {"ok": abort_ok, "stream_status": stream_status,
                        "stream_outcome": outcome, "followup_status": followup_status,
                        "followup_http_200_after_s": followup_after}
 

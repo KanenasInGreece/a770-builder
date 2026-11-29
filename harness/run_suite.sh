@@ -188,6 +188,7 @@ SEAT="${SEAT:-$A770B_DATA/kit-seat}"
 a770b_is_profile "$PROFILE" || die "$(profile_refusal "$PROFILE")"
 # timeout_s stays on the row as headroom a caller may compare. It is not a clock, and a stage is never
 # a timeout because the wall reached it. The grader's exit is the only quality result.
+check_limit_vars A770B_REVIEW_MAX_TIME || exit 2
 if [ -n "$REVIEWER" ]; then
   a770b_is_profile "$REVIEWER" || die "reviewer $(profile_refusal "$REVIEWER")"
   if [ "$(a770b_profile_var "$PROFILE" ENGINE)" = strata ] ||

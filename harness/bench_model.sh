@@ -6,6 +6,7 @@
 #   ttft_long_ms at ~N tokens of repo text (long-context prefill), toolcall_ms (round trip incl. parse).
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
 set -euo pipefail
+check_limit_vars A770B_HEALTH_TRIES A770B_BENCH_MAX_TIME || exit 2
 LABEL="${1:?label}"; GGUF="${2:?gguf}"; CTX="${3:?ctx}"; shift 3 || shift $#
 OUT="$A770B_DATA/results/$LABEL.json"; LOG="$A770B_DATA/logs/llamacpp-a770.log"
 mkdir -p "$A770B_DATA/results"

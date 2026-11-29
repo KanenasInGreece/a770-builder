@@ -255,6 +255,24 @@ a770b_api_key(){
   head -n 1 "$A770B_API_KEY_FILE"
 }
 # a770b_curl [curl args…] — the caller's curl, with the server key. The key stays local and is not printed.
+# check_limit_vars [NAME...] — refuse a limit variable that is not a number, so a typo never means "no limit".
+# Empty or unset is no limit. With no argument every limit variable is checked.
+check_limit_vars(){
+  local name value pattern bad=0
+  [ $# -gt 0 ] || set -- A770B_HEALTH_TRIES A770B_WATCH_BACKSTOP_S A770B_STRATA_READY_S A770B_SMOKE_MAX_TIME \
+    A770B_SWEEP_MAX_TIME A770B_PROBE_MAX_TIME A770B_BENCH_MAX_TIME A770B_BENCH_HTTP_MAX_TIME A770B_REVIEW_MAX_TIME \
+    A770B_TOKENIZE_MAX_TIME A770B_OVERHEAD_TIMEOUT A770B_OPENCODE_FETCH_MAX_TIME
+  for name in "$@"; do
+    value=${!name:-}
+    case "$name" in
+      A770B_HEALTH_TRIES|A770B_WATCH_BACKSTOP_S) pattern='^[0-9]+$' ;;
+      *) pattern='^[0-9]+([.][0-9]+)?$' ;;
+    esac
+    [ -z "$value" ] || [[ "$value" =~ $pattern ]] \
+      || { echo "⛔ $name must be a number (got '$value'); leave it unset for no limit" >&2; bad=2; }
+  done
+  return "$bad"
+}
 a770b_curl(){
   local key rc
   key=$(a770b_api_key) || return $?
@@ -354,6 +372,7 @@ a770b_prepare_opencode_v1(){
   # A test points these at a local tarball. A profile run leaves them unset.
   [ -n "${A770B_OPENCODE_SHA256:-}" ] && sha="$A770B_OPENCODE_SHA256"
   [ -n "${A770B_OPENCODE_URL:-}" ] && url="$A770B_OPENCODE_URL"
+  check_limit_vars A770B_OPENCODE_FETCH_MAX_TIME || return 2
   tarball=$(mktemp)
   rc=0
   # A transfer that sends nothing for 180 s is stalled. A slow one has no limit unless the caller sets one.

@@ -291,7 +291,7 @@ def _strata_ready_args(tmp_path, **extra):
     text = (HARNESS / "serve_strata.sh").read_text()
     block = text[text.index("    # The load has no limit") if "# The load has no limit" in text
                  else text.index('    evidence=$("${managed[@]}" start'):text.index("    id=$(")]
-    script = 'set -u\nfake() { printf "%s\\n" "$*" >&2; echo ev; }\nmanaged=(fake)\nconfig=c\nctx=1\n' + block
+    script = f'. "{HARNESS}/env.sh"\n' + 'set -u\nfake() { printf "%s\\n" "$*" >&2; echo ev; }\nmanaged=(fake)\nconfig=c\nctx=1\n' + block
     env = _world(tmp_path, REPLY, **extra)
     return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True).stderr.strip()
 
@@ -299,6 +299,7 @@ def _strata_ready_args(tmp_path, **extra):
 def test_strata_ready_limit_is_sent_only_when_set(tmp_path):
     assert _strata_ready_args(tmp_path) == "start c --ctx 1"
     assert _strata_ready_args(tmp_path, A770B_STRATA_READY_S="9") == "start c --ctx 1 --timeout 9"
+    assert "A770B_STRATA_READY_S must be a number" in _strata_ready_args(tmp_path, A770B_STRATA_READY_S="soon")
 
 
 def test_strata_start_command_has_no_default_ready_timeout(monkeypatch, tmp_path):
@@ -361,15 +362,37 @@ def test_strata_probe_set_abort_limit_still_fails(tmp_path, monkeypatch):
     assert not ev["checks"]["abort"]["ok"]
 
 
-def test_strata_probe_refusals_end_without_a_clock(tmp_path, monkeypatch):
+def _abort_probe(tmp_path, monkeypatch, healthy_polls=None, **fake_args):
     from test_strata_attach import FakeStrata, MODEL, _ep, _tok, _words
 
     import strata_attach
 
-    monkeypatch.setattr(strata_attach, "FOLLOWUP_TRIES", 2, raising=False)
-    with FakeStrata(followup_status=503) as fake:
-        ev = strata_attach.probe(_ep(fake, "sekret"), MODEL, "key", _tok(tmp_path), "fixture@0", local_count=_words)
-    assert not ev["checks"]["abort"]["ok"]
+    if healthy_polls is not None:
+        polls = iter([True] * healthy_polls)
+        monkeypatch.setattr(strata_attach, "_healthy", lambda ep: next(polls, False), raising=False)
+    monkeypatch.setattr(strata_attach.time, "sleep", lambda s: None)
+    with FakeStrata(**fake_args) as fake:
+        return strata_attach.probe(_ep(fake, "sekret"), MODEL, "key", _tok(tmp_path), "fixture@0", local_count=_words)
+
+
+def test_strata_abort_without_a_limit_is_recorded_and_not_judged(tmp_path, monkeypatch):
+    ev = _abort_probe(tmp_path, monkeypatch)
+    assert ev["checks"]["abort"]["ok"] is None
+    assert ev["checks"]["abort"]["followup_http_200_after_s"] >= 0
+    assert ev["ok"], json.dumps(ev["checks"], indent=2)
+
+
+def test_strata_abort_keeps_asking_a_healthy_server(tmp_path, monkeypatch):
+    done = json.dumps({"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}).encode()
+    # more refusals than any count the probe ever had, then the answer
+    ev = _abort_probe(tmp_path, monkeypatch, followup_responses=[(503, b"{}")] * 200 + [(200, done)])
+    assert ev["checks"]["abort"]["followup_status"] == 200
+    assert ev["checks"]["abort"]["followup_http_200_after_s"] is not None
+
+
+def test_strata_abort_fails_when_health_is_lost(tmp_path, monkeypatch):
+    ev = _abort_probe(tmp_path, monkeypatch, healthy_polls=3, followup_status=503)
+    assert ev["checks"]["abort"]["ok"] is False and not ev["ok"]
 
 
 # ── rubric reviewer, run_one, measure_overhead, OpenCode ─────────────────────────────────────────────────
@@ -466,7 +489,7 @@ def test_slow_download_is_not_cut_and_a_set_limit_is(tmp_path):
 
 # ── llama-benchy ─────────────────────────────────────────────────────────────────────────────────────────
 
-def _benchy(tmp_path, **extra):
+def _benchy(tmp_path, runner=None, **extra):
     stubs = tmp_path / "stubs"
     (stubs / "llama_benchy").mkdir(parents=True)
     (stubs / "aiohttp.py").write_text(textwrap.dedent("""\
@@ -475,13 +498,14 @@ def _benchy(tmp_path, **extra):
                 self.total = total
         """))
     (stubs / "llama_benchy" / "__init__.py").write_text("")
-    (stubs / "llama_benchy" / "runner.py").write_text("import aiohttp\n")
+    (stubs / "llama_benchy" / "runner.py").write_text(runner or (
+        "import aiohttp\n\ndef session():\n    return aiohttp.ClientTimeout(total=3600)\n"))
     (stubs / "llama_benchy" / "__main__.py").write_text(textwrap.dedent(f"""\
         import sys
         from llama_benchy import runner
 
         def main():
-            limit = runner.aiohttp.ClientTimeout(total=3600).total
+            limit = runner.session().total
             if limit is not None and {SLOW} > limit:
                 sys.exit("request timed out")
             print("done", *sys.argv[1:])
@@ -566,3 +590,198 @@ def test_watchdog_leaves_a_long_progressing_stage(tmp_path, monkeypatch):
 def test_watchdog_set_backstop_still_stops(tmp_path, monkeypatch):
     monkeypatch.setenv("A770B_WATCH_BACKSTOP_S", "10800")
     _watch_a_long_stage_without_edits(tmp_path, expect=1)
+
+
+# ── a waiting start can be ended ─────────────────────────────────────────────────────────────────────────
+
+def _until(what, seconds=60):
+    end = time.time() + seconds
+    while time.time() < end:
+        if what():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.parametrize("verb", ["stop", "stop-run"])
+def test_stop_ends_a_waiting_container_start(tmp_path, verb):
+    from test_serve_compose import GGUF, SERVE, _env, _fake_runtime, _make_bin
+
+    bin_, log = _fake_runtime(tmp_path)
+    _make_bin(bin_, "curl", "echo '{\"status\":\"loading\"}'")
+    env = _env(tmp_path, bin_, A770B_HEALTH_PAUSE="0.1", XDG_CONFIG_HOME=str(tmp_path / "xdg"))
+    env.pop("A770B_HEALTH_TRIES", None)
+    record = Path(env["A770B_DATA"]) / "logs" / "start-wait"
+    start = subprocess.Popen(["bash", str(SERVE), "start", GGUF, "8192"], env=env, cwd=ROOT,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        assert _until(lambda: record.exists() or (tmp_path / "data/logs/llamacpp-a770.cid").exists())
+        time.sleep(0.5)
+        stop = subprocess.run(["bash", str(ROOT / "skills/local-build/scripts/local-build.sh"), verb], env=env,
+                              cwd=ROOT, capture_output=True, text=True, timeout=150)
+        assert stop.returncode == 0, stop.stdout + stop.stderr
+        assert "ended the waiting start" in stop.stdout
+        _, err = start.communicate(timeout=60)
+        assert start.returncode == 3 and "ended by a stop request" in err, err
+        assert json.loads((tmp_path / "docker.state.json").read_text())["containers"] == []
+        assert not record.exists() and not record.with_name("start-wait.stop").exists()
+    finally:
+        if start.poll() is None:
+            os.killpg(start.pid, 9)
+            start.communicate()
+
+
+def test_a_request_for_another_start_is_ignored(tmp_path):
+    env = _world(tmp_path, {})
+    script = "\n".join([
+        f'. "{HARNESS}/env.sh"; . "{HARNESS}/guard.sh"',
+        "start_wait_begin",
+        'echo "1 2" > "$A770B_DATA/logs/start-wait.stop"',
+        "start_wait_asked && echo asked || echo ignored",
+        "start_wait_done",
+        "start_wait_stop; echo stop-rc=$?",
+    ])
+    run = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert run.stdout.split() == ["ignored", "stop-rc=1"], run.stdout + run.stderr
+
+
+def test_a_stopped_reload_rolls_back(tmp_path):
+    from test_reload import LOCAL_BUILD_SH, _serve_env, _write_live_sidecar
+
+    env = _serve_env(tmp_path)
+    log = Path(env["SERVE_LOG"])
+    # the new profile's load waits; the old one's comes up at once
+    _exe(Path(env["SERVE"]), textwrap.dedent(f"""\
+        #!/usr/bin/env bash
+        . "{HARNESS}/env.sh"; . "{HARNESS}/guard.sh"
+        echo "$1" >> "$SERVE_LOG"
+        [ "$1" = health ] && {{ echo ready; exit 0; }}
+        [ "$1" = start ] || exit 0
+        [ "$(grep -c '^start$' "$SERVE_LOG")" = 1 ] || exit 0
+        start_wait_begin
+        for _ in $(seq 1 600); do
+          start_wait_asked && {{ start_wait_done; exit 3; }}
+          sleep 0.1
+        done
+        exit 0
+        """))
+    live = subprocess.Popen(["sleep", "90"])
+    serve = None
+    try:
+        _write_live_sidecar(env, live.pid)
+        serve = subprocess.Popen(["bash", str(LOCAL_BUILD_SH), "serve", "qwen35-9b-q4km-sycl"], env=env, cwd=ROOT,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert _until(lambda: (Path(env["A770B_DATA"]) / "logs" / "start-wait").exists())
+        stop = subprocess.run(["bash", str(LOCAL_BUILD_SH), "stop"], env=env, cwd=ROOT,
+                              capture_output=True, text=True, timeout=150)
+        out, err = serve.communicate(timeout=90)
+        assert stop.returncode == 0, stop.stdout + stop.stderr
+        assert "reload failed: rolling back to qwen35-9b-q4km-vulkan" in out, out + err
+        assert log.read_text().split().count("start") == 2
+    finally:
+        if serve and serve.poll() is None:
+            serve.kill()
+            serve.communicate()
+        live.kill()
+        live.wait()
+
+
+def test_stop_ends_a_waiting_strata_start(tmp_path, monkeypatch):
+    import strata_managed
+
+    record = tmp_path / "data" / "logs" / "start-wait"
+    record.parent.mkdir(parents=True)
+    mine = f"{os.getpid()} {strata_managed.process_identity(os.getpid())}"
+    assert not strata_managed.start_wait_asked(record, mine)
+    record.with_name("start-wait.stop").write_text("1 2\n")
+    assert not strata_managed.start_wait_asked(record, mine)
+    record.with_name("start-wait.stop").write_text(mine + "\n")
+    assert strata_managed.start_wait_asked(record, mine)
+    assert record.with_name("start-wait.ended").read_text().strip() == mine
+
+
+# ── watchdog: a long decode that logs nothing ────────────────────────────────────────────────────────────
+
+def _decode_watch(tmp_path, monkeypatch, counter, expect):
+    from test_qualify_watch import arm_clock, run_case, ts
+
+    arm_clock()
+    polls = tmp_path / "metric-polls"
+    metrics = _exe(tmp_path / "metrics.sh", f'#!/bin/bash\necho x >> {polls}\n'
+                   f'echo "llamacpp:tokens_predicted_total 5"\necho "llamacpp:n_decode_total {counter}"\n')
+    monkeypatch.setenv("WD_METRICS_BIN", str(metrics))
+    launch = f"{ts(1)} I slot launch_slot_: id  0 | task 1 | processing task, is_child = 0"
+    run_case(tmp_path, "decode", [[launch]] * 14, expect=expect)
+
+
+def test_watchdog_moving_token_counters_are_progress(tmp_path, monkeypatch):
+    _decode_watch(tmp_path, monkeypatch, f"$(wc -l < {tmp_path}/metric-polls)", expect=0)
+
+
+def test_watchdog_still_counters_and_no_lines_is_a_stall(tmp_path, monkeypatch):
+    _decode_watch(tmp_path, monkeypatch, "7", expect=1)
+
+
+# ── a limit that is not a number is refused ──────────────────────────────────────────────────────────────
+
+LIMITS = ["A770B_HEALTH_TRIES", "A770B_WATCH_BACKSTOP_S", "A770B_STRATA_READY_S", "A770B_SMOKE_MAX_TIME",
+          "A770B_SWEEP_MAX_TIME", "A770B_PROBE_MAX_TIME", "A770B_BENCH_MAX_TIME", "A770B_BENCH_HTTP_MAX_TIME",
+          "A770B_REVIEW_MAX_TIME", "A770B_TOKENIZE_MAX_TIME", "A770B_OVERHEAD_TIMEOUT",
+          "A770B_OPENCODE_FETCH_MAX_TIME"]
+
+
+@pytest.mark.parametrize("name", LIMITS)
+def test_qualify_start_refuses_a_limit_that_is_not_a_number(tmp_path, name):
+    env = _world(tmp_path, {}, **{name: "2h"})
+    run = subprocess.run(["bash", str(HARNESS / "qualify.sh"), "start", "--engine", "llama", "--model", "m.gguf",
+                          "--dry-run"], env=env, capture_output=True, text=True)
+    assert run.returncode == 2 and f"{name} must be a number" in run.stderr, run.stderr
+
+
+@pytest.mark.parametrize("name,argv", [
+    ("A770B_SMOKE_MAX_TIME", ["qualify_smoke.sh", "{tmp}"]),
+    ("A770B_SWEEP_MAX_TIME", ["ctx_sweep.sh", "1000"]),
+    ("A770B_PROBE_MAX_TIME", ["depth_probe.sh", "1000"]),
+    ("A770B_BENCH_MAX_TIME", ["bench_model.sh", "l", "m.gguf", "4096"]),
+    ("A770B_HEALTH_TRIES", ["bench_model.sh", "l", "m.gguf", "4096"]),
+    ("A770B_BENCH_HTTP_MAX_TIME", ["bench_http.sh", "--base-url", "http://127.0.0.1:9", "--served-model-name", "m",
+                                   "--tokenizer", "/models/t", "--dry-run"]),
+    ("A770B_WATCH_BACKSTOP_S", ["qualify_watch.sh", "{tmp}", "{tmp}/cid"]),
+])
+def test_each_script_refuses_a_limit_that_is_not_a_number(tmp_path, name, argv):
+    env = _world(tmp_path, REPLY, **{name: "ten", "A770B_CORPUS_FILE": str(tmp_path / "corpus.py")})
+    (tmp_path / "corpus.py").write_text("x = 1\n")
+    args = [part.format(tmp=tmp_path) for part in argv]
+    run = subprocess.run(["bash", str(HARNESS / args[0]), *args[1:]], env=env, capture_output=True, text=True,
+                         timeout=60)
+    assert run.returncode == 2 and f"{name} must be a number" in run.stderr, f"{run.returncode} {run.stderr}"
+
+
+def test_container_start_refuses_tries_that_are_not_a_number(tmp_path):
+    run = _load(tmp_path, A770B_HEALTH_TRIES="many")
+    assert run.returncode == 2 and "A770B_HEALTH_TRIES must be a number" in run.stderr, run.stderr
+
+
+def test_python_limit_readers_refuse(monkeypatch):
+    monkeypatch.setenv("A770B_TOKENIZE_MAX_TIME", "inf")
+    with pytest.raises(SystemExit, match="must be a number"):
+        prompt_budget._post("http://127.0.0.1:9", "", "/tokenize", {})
+
+
+# ── the benchmark wrapper must take ──────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("runner", [
+    "import aiohttp\n\ndef session():\n    return aiohttp.ClientTimeout(total=3600)\n\nEXTRA = 'ClientTimeout('\n",
+    "from aiohttp import ClientTimeout\n\ndef session():\n    return ClientTimeout(total=3600)\n",
+])
+def test_benchy_refuses_a_package_it_cannot_patch(tmp_path, runner):
+    run = _benchy(tmp_path, runner=runner)
+    assert run.returncode != 0 and "llama-benchy changed" in run.stderr, run.stdout + run.stderr
+    assert "done" not in run.stdout
+
+
+def test_bench_http_recorded_command_names_the_wrapper(tmp_path):
+    run = subprocess.run(["bash", str(HARNESS / "bench_http.sh"), "--base-url", "http://127.0.0.1:9",
+                          "--served-model-name", "m", "--tokenizer", "/models/tok", "--dry-run"],
+                         env=_world(tmp_path, {}), capture_output=True, text=True)
+    assert "bench_benchy.py" in run.stdout, run.stdout + run.stderr

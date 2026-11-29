@@ -31,6 +31,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.error
@@ -41,14 +42,21 @@ import urllib.request
 UNMEASURED_BUDGET_S = 7200
 
 
+def limit_seconds(name):
+    """The caller's limit in seconds, or None. A value that is not a number is refused, never read as none."""
+    raw = os.environ.get(name) or "0"
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", raw):
+        sys.exit(f"⛔ {name} must be a number (got {raw!r}); leave it unset for no limit")
+    return float(raw) or None
+
+
 def _post(url, key, path, payload):
     req = urllib.request.Request(
         url.rstrip("/") + path,
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
-    limit = float(os.environ.get("A770B_TOKENIZE_MAX_TIME") or 0) or None
-    with urllib.request.urlopen(req, timeout=limit) as r:
+    with urllib.request.urlopen(req, timeout=limit_seconds("A770B_TOKENIZE_MAX_TIME")) as r:
         return json.loads(r.read().decode())
 
 

@@ -112,6 +112,7 @@ def run_case(tmp, name, logs, build=None, build_age_s=0, expect=0, step=60, warn
             "WD_MAX_POLLS": str(len(logs)),
             "WD_NOFINALSLEEP": "1",
             "WD_RUNPID": str(arm / "run.pid"),
+            "WD_METRICS_BIN": os.environ.get("WD_METRICS_BIN", "false"),
         }
     )
     if stage_start is not None:

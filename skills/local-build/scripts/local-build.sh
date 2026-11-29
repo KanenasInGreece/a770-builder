@@ -975,6 +975,11 @@ case "${1:-}" in
   doctor) doctor ;;
   qualify) shift; exec bash "$A770B_PROJECT/harness/qualify.sh" "$@" ;;
   stop)
+    # A start still waiting for its model holds the card lock: ask it to end instead of taking the lock.
+    if start_wait_stop; then
+      echo "✓ ended the waiting start; it removes what it started. A reload now rolls back to the previous profile: run stop again to take that server down"
+      exit 0
+    fi
     card_lock
     strata_rc=0
     bash "$A770B_PROJECT/harness/serve_strata.sh" id >/dev/null || strata_rc=$?
@@ -990,6 +995,10 @@ case "${1:-}" in
     # forwards that TERM to the worker group. The worker group is a second group, recorded in
     # logs/run.worker-pgid; it is signalled only by signal_recorded_worker_group, and only if this leader
     # is still alive after the wait below. Never by process name: bwrap is also every Flatpak app on the desktop.
+    if start_wait_stop; then
+      echo "✓ ended the waiting start; it removes what it started. A reload rolls back to the previous profile"
+      exit 0
+    fi
     RUNPID="$A770B_DATA/logs/run.pid"
     pid=$(run_pid_alive "$RUNPID") || die "no run to stop: $RUNPID names no live run leader of this harness (a finished run removes the file; a stale or foreign pid is refused, never signalled)"
     mkdir -p "$A770B_DATA/logs"

@@ -15,6 +15,7 @@ source "$here/guard.sh"
 exec 7>&- 9>&- || true
 
 poll=${WD_POLL:-60}
+check_limit_vars A770B_WATCH_BACKSTOP_S || exit 2
 backstop=${A770B_WATCH_BACKSTOP_S:-0}
 dk=${WD_DOCKER:-${A770B_DOCKER:-docker}}
 logs=${WD_LOGDIR:-$A770B_DATA/logs}
@@ -100,6 +101,17 @@ trip_driver() {
   fi
 }
 
+# llama.cpp prints nothing while a long reply decodes. Its token and decode counters still move.
+token_counters() {
+  {
+    if [ -n "${WD_METRICS_BIN:-}" ]; then
+      "$WD_METRICS_BIN"
+    else
+      a770b_curl -sf --max-time 10 "http://$A770B_HOST:$A770B_PORT/metrics"
+    fi
+  } 2>/dev/null | grep -E '^llamacpp:(prompt_tokens_total|tokens_predicted_total|n_decode_total)[ {]' || true
+}
+
 now_s() {
   if [ -n "${WD_NOWFILE:-}" ]; then
     cat "$WD_NOWFILE"
@@ -125,6 +137,7 @@ log_epoch() {
 last_ts=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
 stall=0
 inflight_l=0
+last_counters=""
 engine=""
 polls=0
 lastedit_t=$(now_s)
@@ -225,6 +238,7 @@ while [ -e "$job/WATCH" ]; do
       if [ "$cid" != "$prev_cid" ]; then
         prev_cid=$cid
         inflight_l=0
+        last_counters=""
         stall=0
         last_ts=$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)
       fi
@@ -257,11 +271,19 @@ while [ -e "$job/WATCH" ]; do
         fi
       else
         if [ "$inflight_l" -gt 0 ]; then
-          if [ "${nl:-0}" -gt 0 ]; then
+          counters=$(token_counters)
+          moved=0
+          if [ -n "$counters" ]; then
+            [ -z "$last_counters" ] || [ "$counters" = "$last_counters" ] || moved=1
+            last_counters=$counters
+          fi
+          if [ "${nl:-0}" -gt 0 ] || [ "$moved" = 1 ]; then
             verdict=moving
           else
             verdict=stalled
           fi
+        else
+          last_counters=""
         fi
       fi
       case "$verdict" in
@@ -273,7 +295,7 @@ while [ -e "$job/WATCH" ]; do
       fi
       say "poll: new-lines=${nl:-0} engine=${engine:-?} inflight=$inflight_l verdict=$verdict stall=$stall"
       if [ "$stall" -ge 10 ]; then
-        trip_stage "stall" "zero-progress stall: request in flight, no engine output for 10 consecutive polls"
+        trip_stage "stall" "zero-progress stall: request in flight, no engine output and no token counter moved for 10 consecutive polls"
         stall=0
         inflight_l=0
       fi

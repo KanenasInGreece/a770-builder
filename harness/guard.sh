@@ -239,6 +239,59 @@ signal_recorded_worker_group(){
   kill -s KILL -- "-$pid" 2>/dev/null || return 1
 }
 
+# A start that waits for a model load has no time limit and holds the card lock, so it records itself in
+# logs/start-wait ("pid starttime") and stop / stop-run ask it to end by writing the same line to
+# start-wait.stop. The waiter reads that, writes start-wait.ended and cleans up what it started. The asker takes no
+# lock, signals nothing and runs no docker; a line that does not name the live waiter is ignored.
+# Fields of /proc/<pid>/stat after the command name: state first, starttime twentieth.
+_proc_identity(){
+  sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '$1 != "Z" && $1 != "X" {print $20}'
+}
+_start_wait_write(){ # <file> <line> — by rename, so a symlink at the name is replaced, never followed
+  local tmp
+  tmp=$(mktemp "$A770B_DATA/logs/.start-wait.XXXXXX") && printf '%s\n' "$2" > "$tmp" && mv -f -- "$tmp" "$1"
+}
+_start_wait_read(){ [ -f "$1" ] && [ ! -L "$1" ] && head -n 1 "$1" 2>/dev/null; }
+start_wait_begin(){
+  local file="$A770B_DATA/logs/start-wait"
+  mkdir -p "$A770B_DATA/logs"
+  A770B_START_WAIT_ID="$$ $(_proc_identity $$)"
+  rm -f -- "$file.stop" "$file.ended"
+  _start_wait_write "$file" "$A770B_START_WAIT_ID" \
+    || echo "⚠ could not record this wait: stop cannot end it" >&2
+}
+start_wait_asked(){
+  [ -n "${A770B_START_WAIT_ID:-}" ] || return 1
+  [ "$(_start_wait_read "$A770B_DATA/logs/start-wait.stop")" = "$A770B_START_WAIT_ID" ] || return 1
+  _start_wait_write "$A770B_DATA/logs/start-wait.ended" "$A770B_START_WAIT_ID" || true
+}
+start_wait_done(){
+  local file="$A770B_DATA/logs/start-wait"
+  [ -n "${A770B_START_WAIT_ID:-}" ] || return 0
+  [ "$(_start_wait_read "$file")" != "$A770B_START_WAIT_ID" ] || rm -f -- "$file" "$file.stop"
+  A770B_START_WAIT_ID=""
+}
+# start_wait_stop — 0: a waiting start was asked to end and has cleaned up. 1: no start is waiting.
+start_wait_stop(){
+  local file="$A770B_DATA/logs/start-wait" id pid
+  id=$(_start_wait_read "$file") || return 1
+  pid=${id%% *}
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$id" = "$pid $(_proc_identity "$pid")" ] || return 1
+  _start_wait_write "$file.stop" "$id" || { echo "⛔ cannot write the stop request in $A770B_DATA/logs" >&2; exit 2; }
+  echo "▶ asked the waiting start (pid $pid) to end"
+  # the waiter's own cleanup, not model work
+  for _ in $(seq 1 600); do
+    [ "$(_start_wait_read "$file")" = "$id" ] && [ "$id" = "$pid $(_proc_identity "$pid")" ] || break
+    sleep 0.2
+  done
+  if [ "$(_start_wait_read "$file")" = "$id" ] && [ "$id" = "$pid $(_proc_identity "$pid")" ]; then
+    echo "⛔ the waiting start (pid $pid) has not ended after 120 s; nothing was signalled" >&2
+    exit 3
+  fi
+  [ "$(_start_wait_read "$file.ended")" = "$id" ] || return 1
+  rm -f -- "$file.ended"
+}
+
 # Lock ordering (single order across the entire harness): card_lock (FD 9) MUST be acquired before seat_lock (FD 7).
 # Inherited locks are trusted only when A770B_*_LOCK_PATH matches the canonical lock path, FD 9/7 points to the same
 # (st_dev, st_ino) as the lock file, and a non-blocking flock probe confirms the lock is actively held on that inode.

@@ -5,6 +5,7 @@
 # TESTING ONLY: opencode runs unconfined here with the rendered profile, on the seat, to measure the request — not to build.
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
 set -uo pipefail
+check_limit_vars A770B_OVERHEAD_TIMEOUT || exit 2
 WT=$(guard_worktree "$A770B_SEAT") || exit 2; LOG=$A770B_DATA/logs/llamacpp-a770.log
 CFG=$A770B_DATA/logs/opencode.overhead.jsonc; a770b_render_profile gemma4-8b-e4b-q4km-vulkan "$A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_CTX" "$CFG" || exit 2
 export OPENCODE_CONFIG=$CFG

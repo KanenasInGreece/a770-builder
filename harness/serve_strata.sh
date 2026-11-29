@@ -60,6 +60,7 @@ case "${1:-}" in
       rm -f -- "$A770B_DATA/logs/profiling.json"
     fi
     # The load has no limit while the supervisor lives unless the caller sets A770B_STRATA_READY_S.
+    check_limit_vars A770B_STRATA_READY_S || exit 2
     ready=()
     [ -z "${A770B_STRATA_READY_S:-}" ] || ready=(--timeout "$A770B_STRATA_READY_S")
     evidence=$("${managed[@]}" start "$config" --ctx "$ctx" "${ready[@]}") || exit $?

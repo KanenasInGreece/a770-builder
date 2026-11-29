@@ -74,7 +74,9 @@ key=""
 if [ "$dry" != 1 ]; then
   key=$(a770b_api_key) || { echo "⛔ cannot read the API key file $A770B_API_KEY_FILE" >&2; exit 2; }
 fi
-cmd=(uvx llama-benchy
+check_limit_vars A770B_BENCH_HTTP_MAX_TIME || exit 2
+# llama-benchy through the wrapper that lifts its fixed one-hour limit; the recorded line names it.
+cmd=(uvx --from llama-benchy python "$here/bench_benchy.py"
   --base-url "$bench_base"
   --served-model-name "$served"
   --model "$served"
@@ -114,7 +116,6 @@ if ! curl -sf --max-time 5 "$origin/health" >/dev/null; then
   echo "⛔ $origin/health did not answer" >&2
   exit 1
 fi
-# The same arguments, entered through the wrapper that lifts llama-benchy's fixed one-hour limit.
-uvx --from llama-benchy python "$here/bench_benchy.py" "${cmd[@]:2}"
+"${cmd[@]}"
 python3 "$here/bench_http_map.py" "$save" --out "${save%.json}.mapped.json" --flags "$flagline" --require-pp "${sizes[@]}"
 echo "mapped → ${save%.json}.mapped.json"

@@ -741,6 +741,8 @@ _fail_started(){
     echo "⛔ failed container ${cid:-unknown} could not be torn down cleanly — ownership files ($CIDFILE, $INVFILE, $PIDFILE, $MARK, $SIDECAR) retained; the card may NOT be free" >&2
   fi
   printf '%s\n' "$*" >&2
+  # after the teardown: whoever asked a wait to end is waiting for this record to go
+  start_wait_done
   exit "$code"
 }
 
@@ -984,6 +986,7 @@ if [ ! -f "$A770B_COMPOSE_ENV_FILE" ]; then
 fi
 # the VRAM cap is a per-card measurement with no default: an empty or non-numeric cap must refuse BEFORE the
 # container starts, not fail open on the float comparison after it is already up
+check_limit_vars A770B_HEALTH_TRIES || exit 2
 python3 -c "import sys,math; v=float('$A770B_VRAM_CAP_GIB'); sys.exit(0 if (v>0 and math.isfinite(v)) else 1)" 2>/dev/null \
   || { echo "⛔ A770B_VRAM_CAP_GIB is not a positive finite number ('$A770B_VRAM_CAP_GIB') — set your card's measured VRAM cap in builder.env (raise it only after measuring what else the card holds)" >&2; exit 2; }
 # sglang checks run before any compose call. A later `down` is already docker.
@@ -1088,7 +1091,10 @@ _health_prev=""
 _health_now=""
 _health_polls=0
 _health_unknown=0
+_health_ended=0
+start_wait_begin
 while :; do
+  if start_wait_asked; then _health_ended=1; break; fi
   _health_now=$(_health_class) || true
   if [ "$_health_now" != "$_health_prev" ]; then
     printf 'health: %s\n' "$_health_now" >&2
@@ -1109,10 +1115,14 @@ while :; do
   if [ "$_health_tries" -gt 0 ] && [ "$_health_polls" -ge "$_health_tries" ]; then break; fi
   sleep "$_health_pause"
 done
+# a request written during the last poll is honoured too
+if [ "$_health_ended" = 0 ] && start_wait_asked; then _health_ended=1; fi
+[ "$_health_ended" = 0 ] || _fail_started 3 "⛔ the load was ended by a stop request"
 _health_after=$(_health_class) || true
 if [ "$_health_now" != ready ] || [ "$_health_after" != ready ]; then
   _fail_started 3 "⛔ the container did not answer /health"
 fi
+start_wait_done
 _ist=0
 _docker_inspect_state "$CREATED_CID" >/dev/null 2>&1 || _ist=$?
 if [ "$_ist" -ne 0 ]; then

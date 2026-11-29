@@ -1784,10 +1784,10 @@ bench_out=$(env -u A770B_PROFILES A770B_PROJECT="$here" A770B_REFUSE=/nonexisten
   PATH="$t/four/bin:$PATH" \
   bash "$here/skills/local-build/scripts/local-build.sh" bench sglang-row --pp 8192 --dry-run 2>&1); bench_rc=$?
 if [ "$bench_rc" = 0 ] && ! [ -e "$bench_uvx_marker" ] \
-  && printf '%s\n' "$bench_out" | grep -q 'uvx llama-benchy' \
+  && printf '%s\n' "$bench_out" | grep -q 'uvx --from llama-benchy python .*bench_benchy.py' \
   && ! printf '%s\n' "$bench_out" | grep -q 'bench_model.sh'
-then echo "ok   bench: local-build.sh bench --dry-run prints the uvx llama-benchy line and does not call uvx"
-else echo "FAIL bench: dry-run did not print uvx llama-benchy or it called uvx (rc=$bench_rc)"; printf '%s\n' "$bench_out"; fail=1
+then echo "ok   bench: local-build.sh bench --dry-run prints the llama-benchy line through bench_benchy.py and does not call uvx"
+else echo "FAIL bench: dry-run did not print the wrapped llama-benchy line or it called uvx (rc=$bench_rc)"; printf '%s\n' "$bench_out"; fail=1
 fi
 bench_bad=$(env -u A770B_PROFILES A770B_PROJECT="$here" A770B_REFUSE=/nonexistent A770B_DATA="$t/four/bench-bad" \
   A770B_PROFILES_FILE="$t/four/sglang.json" A770B_MODELS="$t/four/sglang-models" \

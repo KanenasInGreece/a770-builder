@@ -70,6 +70,7 @@ T=$(mktemp -d)
 # place this rule is made, so every consumer here follows it the same way.
 a770b_ensure_corpus_file || { rm -rf "$T"; exit 2; }
 
+check_limit_vars A770B_SWEEP_MAX_TIME A770B_TOKENIZE_MAX_TIME || { rm -rf "$T"; exit 2; }
 failed=0
 # 0 is no limit, as curl reads it
 limit="${A770B_SWEEP_MAX_TIME:-0}"
