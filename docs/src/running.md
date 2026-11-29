@@ -71,6 +71,7 @@ Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is
 |---|---|
 | `doctor` | Checks every host, envelope, card, registry and seat prerequisite (see [First checks](#first-checks)). |
 | `status` | Prints versions, server `/health`, card, VRAM, profiles, locks, active run and seat state. |
+| `report [--json]` | Prints the target card and card mode, which serving engines are usable on this host and why not, and the profiles grouped as runnable now, weights present but engine not usable, and weights not present (with the path expected), plus weights under `A770B_MODELS` that no profile names. It reads local files and local image listings only: it starts, writes and downloads nothing and takes no lock, so what only a start can show is left to `doctor` and `serve`. |
 | `menu` | Prints JSON for picking a profile: `ready` (on the live backend) and `also` (needs a backend reload, with its cost) when a server is up, or the cold `slice` when none is. |
 | `profiles [--name <profile>]` | Prints the active registry, with effective `served_*` overrides, the computed `builder_class` and `comparable_with`, and warnings. |
 | `serve <profile>` | Takes the card lock, selects the envelope or managed Strata, runs the trust and budget gates, starts or switches the server, enforces the post-load VRAM limit, and writes the serve evidence. |
