@@ -741,7 +741,8 @@ _fail_started(){
     echo "⛔ failed container ${cid:-unknown} could not be torn down cleanly — ownership files ($CIDFILE, $INVFILE, $PIDFILE, $MARK, $SIDECAR) retained; the card may NOT be free" >&2
   fi
   printf '%s\n' "$*" >&2
-  # after the teardown: whoever asked a wait to end is waiting for this record to go
+  # after the teardown: whoever asked a wait to end reads how it went once this record goes
+  if [ "$cleaned" = 1 ]; then start_wait_result clean; else start_wait_result unclean; fi
   start_wait_done
   exit "$code"
 }

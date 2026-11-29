@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import prompt_budget  # noqa: E402
 import qualify_lib  # noqa: E402
+from test_strata_managed import config, launch  # noqa: E402,F401  fixtures: a stand-in terminal
 
 SLOW = "100000"  # seconds the stub server takes: longer than any limit this harness ever had
 
@@ -348,7 +349,7 @@ def _strata_probe(tmp_path, monkeypatch, **kw):
 
 def test_strata_probe_slow_replies_pass(tmp_path, monkeypatch):
     ev = _strata_probe(tmp_path, monkeypatch)
-    assert ev["ok"], json.dumps(ev["checks"], indent=2)
+    assert not [name for name, c in ev["checks"].items() if c["ok"] is False], json.dumps(ev["checks"], indent=2)
 
 
 def test_strata_probe_set_post_limit_still_fails(tmp_path, monkeypatch):
@@ -379,7 +380,7 @@ def test_strata_abort_without_a_limit_is_recorded_and_not_judged(tmp_path, monke
     ev = _abort_probe(tmp_path, monkeypatch)
     assert ev["checks"]["abort"]["ok"] is None
     assert ev["checks"]["abort"]["followup_http_200_after_s"] >= 0
-    assert ev["ok"], json.dumps(ev["checks"], indent=2)
+    assert ev["ok"] is None and ev["smoke_ok"], json.dumps(ev["checks"], indent=2)
 
 
 def test_strata_abort_keeps_asking_a_healthy_server(tmp_path, monkeypatch):
@@ -388,6 +389,21 @@ def test_strata_abort_keeps_asking_a_healthy_server(tmp_path, monkeypatch):
     ev = _abort_probe(tmp_path, monkeypatch, followup_responses=[(503, b"{}")] * 200 + [(200, done)])
     assert ev["checks"]["abort"]["followup_status"] == 200
     assert ev["checks"]["abort"]["followup_http_200_after_s"] is not None
+
+
+def test_strata_unjudged_probe_exits_apart_from_pass_and_failure(monkeypatch, capsys):
+    import strata_attach
+
+    codes = {}
+    for result in (True, False, None):
+        monkeypatch.setattr(strata_attach, "probe", lambda *a, **k: {"ok": result})
+        codes[result] = strata_attach.main(["probe", "--base-url", "http://127.0.0.1:9", "--model", "m",
+                                            "--tokenizer", "t", "--checkpoint", "c"])
+    assert codes == {True: 0, False: 1, None: 3}
+    assert "not judged" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        strata_attach.main(["probe", "--help"])
+    assert "3 not judged" in " ".join(capsys.readouterr().out.split())
 
 
 def test_strata_abort_fails_when_health_is_lost(tmp_path, monkeypatch):
@@ -603,11 +619,11 @@ def _until(what, seconds=60):
     return False
 
 
-@pytest.mark.parametrize("verb", ["stop", "stop-run"])
-def test_stop_ends_a_waiting_container_start(tmp_path, verb):
+@pytest.mark.parametrize("verb,torn_down", [("stop", True), ("stop-run", True), ("stop", False), ("stop-run", False)])
+def test_stop_ends_a_waiting_container_start(tmp_path, verb, torn_down):
     from test_serve_compose import GGUF, SERVE, _env, _fake_runtime, _make_bin
 
-    bin_, log = _fake_runtime(tmp_path)
+    bin_, log = _fake_runtime(tmp_path, stop_fails=not torn_down, rm_fails=not torn_down)
     _make_bin(bin_, "curl", "echo '{\"status\":\"loading\"}'")
     env = _env(tmp_path, bin_, A770B_HEALTH_PAUSE="0.1", XDG_CONFIG_HOME=str(tmp_path / "xdg"))
     env.pop("A770B_HEALTH_TRIES", None)
@@ -619,11 +635,16 @@ def test_stop_ends_a_waiting_container_start(tmp_path, verb):
         time.sleep(0.5)
         stop = subprocess.run(["bash", str(ROOT / "skills/local-build/scripts/local-build.sh"), verb], env=env,
                               cwd=ROOT, capture_output=True, text=True, timeout=150)
-        assert stop.returncode == 0, stop.stdout + stop.stderr
-        assert "ended the waiting start" in stop.stdout
         _, err = start.communicate(timeout=60)
         assert start.returncode == 3 and "ended by a stop request" in err, err
-        assert json.loads((tmp_path / "docker.state.json").read_text())["containers"] == []
+        containers = json.loads((tmp_path / "docker.state.json").read_text())["containers"]
+        if torn_down:
+            assert stop.returncode == 0 and "ended the waiting start" in stop.stdout, stop.stdout + stop.stderr
+            assert containers == []
+        else:
+            assert stop.returncode == 3, stop.stdout + stop.stderr
+            assert "card is NOT free" in stop.stderr and "ended the waiting start" not in stop.stdout
+            assert containers
         assert not record.exists() and not record.with_name("start-wait.stop").exists()
     finally:
         if start.poll() is None:
@@ -660,7 +681,7 @@ def test_a_stopped_reload_rolls_back(tmp_path):
         [ "$(grep -c '^start$' "$SERVE_LOG")" = 1 ] || exit 0
         start_wait_begin
         for _ in $(seq 1 600); do
-          start_wait_asked && {{ start_wait_done; exit 3; }}
+          start_wait_asked && {{ start_wait_result clean; start_wait_done; exit 3; }}
           sleep 0.1
         done
         exit 0
@@ -697,7 +718,114 @@ def test_stop_ends_a_waiting_strata_start(tmp_path, monkeypatch):
     assert not strata_managed.start_wait_asked(record, mine)
     record.with_name("start-wait.stop").write_text(mine + "\n")
     assert strata_managed.start_wait_asked(record, mine)
-    assert record.with_name("start-wait.ended").read_text().strip() == mine
+    assert record.with_name("start-wait.ended").read_text().split("\n")[:2] == [mine, "asked"]
+
+
+@pytest.mark.parametrize("torn_down", [True, False])
+def test_stop_reports_how_a_strata_teardown_ended(config, launch, monkeypatch, tmp_path, torn_down):
+    import strata_managed
+
+    record_dir = tmp_path / "data" / "logs"
+    record_dir.mkdir(parents=True)
+    state_path = record_dir / "strata-instance.json"
+    real_stop = strata_managed.stop
+    monkeypatch.setattr(strata_managed, "health_matches", lambda state, key: False)  # never ready
+    if not torn_down:
+        def refuses(path, expected=None):
+            raise ValueError("owned Strata processes remain alive; retaining ownership record")
+        monkeypatch.setattr(strata_managed, "stop", refuses)
+    env = _world(tmp_path, {})
+    asked = {}
+
+    def ask():
+        _until(lambda: (record_dir / "start-wait").exists())
+        asked["run"] = subprocess.run(
+            ["bash", "-c", f'. "{HARNESS}/env.sh"; . "{HARNESS}/guard.sh"; start_wait_stop'],
+            env=env, capture_output=True, text=True, timeout=150)
+
+    thread = threading.Thread(target=ask)
+    thread.start()
+    try:
+        with pytest.raises(ValueError):
+            # the ready limit only keeps a broken build from hanging the test
+            strata_managed.start(state_path, config.resolve(), 8192, 60.0)
+        thread.join(timeout=150)
+        run = asked["run"]
+        if torn_down:
+            assert run.returncode == 0, run.stdout + run.stderr
+        else:
+            assert run.returncode == 3 and "card is NOT free" in run.stderr, run.stdout + run.stderr
+        assert not (record_dir / "start-wait").exists()
+    finally:
+        thread.join(timeout=150)
+        monkeypatch.setattr(strata_managed, "stop", real_stop)
+        real_stop(state_path)
+
+
+def test_a_stop_after_the_wait_ended_says_so(tmp_path):
+    env = _world(tmp_path, {})
+    logs = tmp_path / "data" / "logs"
+    # a waiter that finishes without reading the request
+    script = "\n".join([
+        f'. "{HARNESS}/env.sh"; . "{HARNESS}/guard.sh"',
+        'bash -c \'. "$1/env.sh"; . "$1/guard.sh"; start_wait_begin; '
+        'until [ -f "$A770B_DATA/logs/start-wait.stop" ]; do sleep 0.05; done; start_wait_done; sleep 1\' '
+        f'_ "{HARNESS}" >/dev/null 2>&1 &',
+        f'for _ in $(seq 1 200); do [ -f "{logs}/start-wait" ] && break; sleep 0.05; done',
+        "start_wait_stop; echo rc=$?",
+        "wait",
+    ])
+    run = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    assert "had already finished waiting" in run.stdout and "rc=1" in run.stdout, run.stdout + run.stderr
+    assert not (logs / "start-wait.stop").exists()
+
+
+def test_a_qualification_whose_load_was_stopped_is_recorded_stopped(tmp_path, monkeypatch):
+    from test_qualify_e2e import ROOT as E2E_ROOT, _argv, _lines_until, _serve_engine, _tails, _world as e2e_world
+
+    server = proc = None
+    hold = tmp_path / "health-hold"
+    hold.write_text("1\n", encoding="utf-8")
+    monkeypatch.setenv("E2E_HEALTH_HOLD", str(hold))
+    try:
+        env = e2e_world(tmp_path, port=9, engine="llama.cpp")
+        server = _serve_engine()
+        env["A770B_PORT"] = str(server.server_address[1])
+        env["A770B_HEALTH_PAUSE"] = "0.2"
+        env.pop("A770B_HEALTH_TRIES", None)
+        proc = subprocess.Popen(_argv(env, stages="s0-design"), cwd=E2E_ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        found, early = _lines_until(proc, 90)
+        job = Path(found["directory"])
+        assert _until(lambda: (Path(env["A770B_DATA"]) / "logs" / "start-wait").exists()), early + _tails(job)
+        stop = subprocess.run(["bash", str(E2E_ROOT / "skills/local-build/scripts/local-build.sh"), "stop"],
+                              env=env, cwd=E2E_ROOT, capture_output=True, text=True, timeout=150)
+        assert stop.returncode == 0, stop.stdout + stop.stderr
+        proc.communicate(timeout=120)
+        status = json.loads((job / "status.json").read_text(encoding="utf-8"))
+        assert (status["state"], status["reason"]) == ("stopped", "stopped"), _tails(job)
+        assert (job / "STOPPED").is_file() and not (job / "FAILED").exists()
+    finally:
+        if proc is not None and proc.poll() is None:
+            os.killpg(proc.pid, 9)
+            proc.communicate()
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+
+
+def test_a_new_wait_leaves_the_last_result_to_be_read(tmp_path):
+    env = _world(tmp_path, {})
+    script = "\n".join([
+        f'. "{HARNESS}/env.sh"; . "{HARNESS}/guard.sh"',
+        "start_wait_begin",
+        'echo "$A770B_START_WAIT_ID" > "$A770B_DATA/logs/start-wait.stop"',
+        "start_wait_asked; start_wait_result clean; start_wait_done",
+        "start_wait_begin",
+        'cat "$A770B_DATA/logs/start-wait.ended"',
+    ])
+    run = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert run.stdout.split()[-1] == "clean", run.stdout + run.stderr
 
 
 # ── watchdog: a long decode that logs nothing ────────────────────────────────────────────────────────────

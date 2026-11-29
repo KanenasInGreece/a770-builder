@@ -241,8 +241,9 @@ signal_recorded_worker_group(){
 
 # A start that waits for a model load has no time limit and holds the card lock, so it records itself in
 # logs/start-wait ("pid starttime") and stop / stop-run ask it to end by writing the same line to
-# start-wait.stop. The waiter reads that, writes start-wait.ended and cleans up what it started. The asker takes no
-# lock, signals nothing and runs no docker; a line that does not name the live waiter is ignored.
+# start-wait.stop. The waiter reads that and cleans up what it started; start-wait.ended holds its line and then
+# asked, clean or unclean. The asker takes no lock, signals nothing and runs no docker; a line that does not name the
+# live waiter is ignored.
 # Fields of /proc/<pid>/stat after the command name: state first, starttime twentieth.
 _proc_identity(){
   sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '$1 != "Z" && $1 != "X" {print $20}'
@@ -256,14 +257,21 @@ start_wait_begin(){
   local file="$A770B_DATA/logs/start-wait"
   mkdir -p "$A770B_DATA/logs"
   A770B_START_WAIT_ID="$$ $(_proc_identity $$)"
-  rm -f -- "$file.stop" "$file.ended"
+  # start-wait.ended stays: after a reload's rollback begins to wait, the asker may not have read it yet
+  rm -f -- "$file.stop"
   _start_wait_write "$file" "$A770B_START_WAIT_ID" \
     || echo "⚠ could not record this wait: stop cannot end it" >&2
 }
 start_wait_asked(){
   [ -n "${A770B_START_WAIT_ID:-}" ] || return 1
   [ "$(_start_wait_read "$A770B_DATA/logs/start-wait.stop")" = "$A770B_START_WAIT_ID" ] || return 1
-  _start_wait_write "$A770B_DATA/logs/start-wait.ended" "$A770B_START_WAIT_ID" || true
+  _start_wait_write "$A770B_DATA/logs/start-wait.ended" "$A770B_START_WAIT_ID"$'\n'asked || true
+}
+start_wait_result(){ # <clean|unclean> — how the teardown after a request ended
+  local ended="$A770B_DATA/logs/start-wait.ended"
+  [ -n "${A770B_START_WAIT_ID:-}" ] || return 0
+  [ "$(_start_wait_read "$ended")" = "$A770B_START_WAIT_ID" ] || return 0
+  _start_wait_write "$ended" "$A770B_START_WAIT_ID"$'\n'"$1" || true
 }
 start_wait_done(){
   local file="$A770B_DATA/logs/start-wait"
@@ -271,7 +279,8 @@ start_wait_done(){
   [ "$(_start_wait_read "$file")" != "$A770B_START_WAIT_ID" ] || rm -f -- "$file" "$file.stop"
   A770B_START_WAIT_ID=""
 }
-# start_wait_stop — 0: a waiting start was asked to end and has cleaned up. 1: no start is waiting.
+# start_wait_stop — 0: a waiting start was asked to end and has cleaned up. 1: no start is waiting, or it had already
+# finished waiting. Exits 3 when the card cannot be called free.
 start_wait_stop(){
   local file="$A770B_DATA/logs/start-wait" id pid
   id=$(_start_wait_read "$file") || return 1
@@ -288,7 +297,21 @@ start_wait_stop(){
     echo "⛔ the waiting start (pid $pid) has not ended after 120 s; nothing was signalled" >&2
     exit 3
   fi
-  [ "$(_start_wait_read "$file.ended")" = "$id" ] || return 1
+  if [ "$(_start_wait_read "$file.ended")" != "$id" ]; then
+    # still recorded: the waiter died. Gone: it finished waiting before it read the request.
+    if [ "$(_start_wait_read "$file")" = "$id" ]; then
+      rm -f -- "$file" "$file.stop"
+      echo "⛔ the waiting start (pid $pid) died without cleaning up: the card is NOT known to be free" >&2
+      exit 3
+    fi
+    [ "$(_start_wait_read "$file.stop")" != "$id" ] || rm -f -- "$file.stop"
+    echo "the start (pid $pid) had already finished waiting; it was not ended"
+    return 1
+  fi
+  if [ "$(sed -n 2p "$file.ended")" != clean ]; then
+    echo "⛔ the waiting start (pid $pid) could not remove what it started: the card is NOT free. Read its output" >&2
+    exit 3
+  fi
   rm -f -- "$file.ended"
 }
 

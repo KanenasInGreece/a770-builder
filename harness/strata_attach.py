@@ -20,7 +20,8 @@ usable context (the smaller of max_context and meta.n_ctx). Anything else is a r
         prints "ok <auth> <usable>" and exits 0, or one refusal line and exits 1.
   probe  --base-url URL --model NAME --tokenizer DIR --checkpoint REF [--auth auto|key|none]
          [--count-slack N] [--post-timeout S] [--abort-timeout S] [--evidence F]
-        the optional tool smoke against the live endpoint; JSON evidence, exit 1 when any check fails.
+        the optional tool smoke against the live endpoint; JSON evidence. Exit 0: every check passed. Exit 1: a check
+        failed. Exit 3: none failed but one was not judged ("ok": null), the abort check without --abort-timeout.
 
 auto tries /v1/models without a key first. A 401 or 403 permits a retry with A770B_API_KEY_FILE, which is never
 created. Transport uses http.client to 127.0.0.1 only, so no environment proxy or curl configuration applies.
@@ -47,6 +48,9 @@ MAX_JSON = 1 << 20      # one /health, /v1/models or non-streamed answer
 MAX_STREAM = 4 << 20    # one streamed answer
 GET_TIMEOUT = 10
 POST_TIMEOUT = None  # a reply is work: no limit unless --post-timeout sets one
+NOT_JUDGED_EXIT = 3
+PROBE_EXITS = ("exit status: 0 every check passed, 1 a check failed, 3 not judged: none failed, but the abort check "
+               "has no --abort-timeout to judge it by (\"ok\": null)")
 FINISH_WORDS = ("stop", "tool_calls", "length", "content_filter")
 
 NOTE = "NOTE.txt"
@@ -522,8 +526,9 @@ def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_ti
     def finish():
         ev["posts"] = ep.posts
         ev["smoke_ok"] = bool(checks.get("tool_call", {}).get("ok") and checks.get("followup", {}).get("ok"))
-        # None is a check that was not judged: neither a pass nor a failure
-        ev["ok"] = all(c["ok"] is not False for c in checks.values())
+        # A failed check fails the probe. Else a check that was not judged (None) leaves the probe unjudged too.
+        results = [c["ok"] for c in checks.values()]
+        ev["ok"] = False if False in results else None if None in results else True
         return ev
 
     # 1. The local count comes first: the tokenizer's one uv re-exec replays this process before any traffic.
@@ -649,7 +654,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="strata_attach.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("attach", "probe"):
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, epilog=PROBE_EXITS if name == "probe" else None)
         p.add_argument("--base-url", required=True)
         p.add_argument("--model", required=True)
         p.add_argument("--auth", choices=("auto", "key", "none"), default="auto")
@@ -660,7 +665,8 @@ def main(argv=None):
             p.add_argument("--checkpoint", required=True, help="the checkpoint the tokenizer belongs to, e.g. repo@revision")
             p.add_argument("--count-slack", type=int, default=64)
             p.add_argument("--post-timeout", type=float, default=POST_TIMEOUT)
-            p.add_argument("--abort-timeout", type=float, default=None)
+            p.add_argument("--abort-timeout", type=float, default=None,
+                           help="seconds the follow-up after a disconnect may take; without it that check is not judged")
             p.add_argument("--evidence")
     args = ap.parse_args(argv)
 
@@ -680,6 +686,9 @@ def main(argv=None):
         with open(args.evidence, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
     print(text)
+    if ev["ok"] is None:
+        print("not judged: no check failed, but not every check was judged", file=sys.stderr)
+        return NOT_JUDGED_EXIT
     return 0 if ev["ok"] else 1
 
 
