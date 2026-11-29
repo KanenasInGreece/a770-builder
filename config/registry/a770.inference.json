@@ -2,7 +2,7 @@
   "schema": 1,
   "card": "a770",
   "mode": "inference",
-  "notes": "Every number is a measurement on the Arc A770 with nothing else on the card (llama.cpp, -ub 512; Vulkan on the host and in the full-vulkan container, SYCL in the full-intel container — each row's measured_on names its platform); the ledger config/models.md holds the rows. This registry is read on a host with A770B_CARD=a770 and A770B_CARD_MODE=inference; config/registry/a770.display.json is read in display mode. builder.env and the environment override any A770B_<NAME>_* value; the card reports what is served. useful_ctx is the largest depth at which decode stays above four tokens a second, taken from the 8k and far-end points by extending the time per token linearly, capped by the depth probe where one failed. Rows are compared on their task numbers only within one instrument; the card's comparable_with lists them. engine and checkpoint name the serving stack and the file encoding; a GGUF quant is weights-only (activation_quant none — activations stay in the engine's working precision, which is not 4-bit local math) unless measured otherwise. kernel is omitted until the GPU vs CPU-like path is measured.",
+  "notes": "Every number is a measurement on the Arc A770 with nothing else on the card (llama.cpp, -ub 512; Vulkan on the host and in the full-vulkan container, SYCL in the full-intel container — each row's measured_on names its platform); the ledger config/models.md holds the rows. This registry is read on a host with A770B_CARD=a770 and A770B_CARD_MODE=inference; config/registry/a770.display.json is read in display mode. builder.env and the environment override any A770B_<NAME>_* value; the card reports what is served. useful_ctx is the largest depth at which decode stays above four tokens a second, taken from the 8k and far-end points by extending the time per token linearly, capped by the depth probe where one failed. A row that carries useful_ctx_rule prefill-absorb-v1 takes the served context as useful_ctx instead. Rows are compared on their task numbers only within one instrument; the card's comparable_with lists them. engine and checkpoint name the serving stack and the file encoding; a GGUF quant is weights-only (activation_quant none — activations stay in the engine's working precision, which is not 4-bit local math) unless measured otherwise. kernel is omitted until the GPU vs CPU-like path is measured.",
   "profiles": {
     "qwen35-9b-q4km-vulkan": {
       "task": "code-edit",
@@ -117,7 +117,7 @@
 
     "qwen38-27b-iq3s-sycl": {
       "task": "code-edit",
-      "evidence": "SUITE-1@1: 3 of 3 counted stages passed (front end, backend, C++); the earlier gpu-hang-check build passed 13/13 (verify PASS)",
+      "evidence": "SUITE-1@2: 3 of 3 counted stages passed, all three reference exercises passed; depth probe 3/3 (qualification 2026-11-29)",
       "model": "Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf",
       "source": "ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF",
       "family": "qwen3.8",
@@ -126,49 +126,70 @@
       "category": "dense",
       "weight_class": "27b",
       "params_b": {"total": 27, "active": 27},
-      "ctx": 100000,
-      "useful_ctx": 100000,
-      "kv": "q8_0",
+      "ctx": 122880,
+      "useful_ctx": 122880,
+      "useful_ctx_rule": "prefill-absorb-v1",
+      "kv": "q4_0",
       "flash_attention": "on",
       "reasoning": "on",
       "extra": "--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0",
       "thinking": {
         "mode": "on",
         "effort": "low",
-        "budget": 2048,
         "preserve": true,
-        "source": "the same 27B thinking line as qwen38-27b-iq3s-vulkan, carried to the SYCL envelope; the 2048-token reasoning budget is what makes the agentic build complete (see qwen38-27b-iq3s-vulkan)"
+        "source": "the same 27B thinking line as qwen38-27b-iq3s-vulkan; no reasoning budget is recorded for the 2026-11-29 measurement, so none is set"
       },
       "sampling": {
         "temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0,
         "mode": "thinking", "source": "huggingface.co/Qwen/Qwen3.8-27B, thinking mode; reasoning effort low ruled for speed"
       },
-      "timeout_s": 3600,
-      "vram_gib_after_load": 14.61,
-      "ram_gb_extra": 0,
+      "timeout_s": 2098,
+      "vram_gib_after_load": 13.76,
+      "ram_gb_extra": 0.54,
       "speed": {
-        "decode_tps": {"8k": 9.91, "32k": 8.0, "64k": 6.29, "100k": null},
-        "prefill_tps": {"8k": 358.35, "32k": 297.17, "64k": 242.48, "100k": null},
-        "bench": {"tool": "llama-bench", "prompt": 512, "gen": 128, "flags": "-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -d 8192,32768,65536", "at_depth": {"8192": {"pp": 358.35, "tg": 9.91}, "32768": {"pp": 297.17, "tg": 8.0}, "65536": {"pp": 242.48, "tg": 6.29}}, "source": "manual llama-bench run 2026-09-13 in ghcr.io/ggml-org/llama.cpp:full-intel (the SYCL container); pp512 330.57 / tg128 10.99 at depth 0"}
+        "decode_tps": {"8k": 12.97, "32k": 9.75, "64k": 7.35, "100k": 5.86},
+        "prefill_tps": {"8k": 546.77, "32k": 493.42, "64k": 418.34, "100k": 359.2},
+        "delivered": {"prefill_tps": 373.0, "decode_tps": 12.0, "source": "qwen38-27b-iq3s-sycl-suite-20261129-152116-1278230.json"},
+        "bench": {"tool": "llama-benchy", "prompt": 8192, "gen": 128, "flags": "--pp 8192 32768 65536 100000 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence --latency-mode generation --extra-body return_token_ids=false", "at_depth": {"8192": {"pp": 546.77, "tg": 12.97}, "32768": {"pp": 493.42, "tg": 9.75}, "65536": {"pp": 418.34, "tg": 7.35}, "100000": {"pp": 359.2, "tg": 5.86}}, "source": "speed-bench.mapped.json (llama-benchy, qualification of 2026-11-29); the 100k column is the llama-benchy 100,000-token prompt, while far_end is the window sweep's 99,875-token request: two different measures."},
+        "far_end": {"tokens": 99875, "prefill_tps": 349.0, "decode_tps": 5.9, "ttft_s": 265.1},
+        "absorb_s": {"8k": 14.4, "far_end": 265.1}
       },
-      "depth_probe_100k": "not run",
-      "instrument": "SUITE-1@1",
-      "suite": {"briefs": 3, "runs": 3, "passed": 3, "timeouts": 0, "mean_wall_s": 1697.0, "source": "qwen38-27b-iq3s-sycl-suite-20260915-133226-426245.json", "instrument": "SUITE-1@1"},
-      "measured_on": "Arc A770 16 GB, llama.cpp full-intel SYCL container",
+      "depth_probe_100k": "pass (3/3)",
+      "instrument": "SUITE-1@2",
+      "suite": {
+        "briefs": 3, "runs": 3, "passed": 3, "source": "qwen38-27b-iq3s-sycl-suite-20261129-152116-1278230.json", "timeouts": 0, "mean_wall_s": 1289.0, "instrument": "SUITE-1@2",
+        "stages": [
+          {"id": "s0-design", "working": true, "conformance": null, "lines": 37, "budget_lines": 60, "maintainable": null, "usable": null, "wall_s": 784, "axes": ["maintainable", "usable"], "counts_toward_pass": false},
+          {"id": "s1-frontend", "working": true, "conformance": null, "lines": 65, "budget_lines": 180, "maintainable": null, "usable": null, "wall_s": 2098, "axes": ["maintainable", "usable"], "counts_toward_pass": true},
+          {"id": "s2-backend", "working": true, "conformance": null, "lines": 64, "budget_lines": 120, "maintainable": null, "usable": null, "wall_s": 387, "axes": ["maintainable"], "counts_toward_pass": true},
+          {"id": "s3-optimise", "working": true, "conformance": null, "lines": 73, "budget_lines": 150, "maintainable": null, "usable": null, "wall_s": 1382, "axes": ["maintainable"], "counts_toward_pass": true},
+          {"id": "ref-cpp-binary-search-tree", "working": true, "conformance": null, "lines": 112, "budget_lines": null, "maintainable": null, "usable": null, "wall_s": 1240, "axes": [], "counts_toward_pass": false},
+          {"id": "ref-javascript-forth", "working": true, "conformance": null, "lines": 58, "budget_lines": null, "maintainable": null, "usable": null, "wall_s": 916, "axes": [], "counts_toward_pass": false},
+          {"id": "ref-python-pov", "working": true, "conformance": null, "lines": 34, "budget_lines": null, "maintainable": null, "usable": null, "wall_s": 435, "axes": [], "counts_toward_pass": false}
+        ]
+      },
+      "measured_on": "Arc A770 16 GB, llama.cpp full-intel SYCL container, 2026-11-29",
       "card": "a770",
       "backend": "sycl",
       "placement": "container",
       "mode": "inference",
       "engine": "llama.cpp",
+      "profiling": {"contract": 1, "engine": "llama.cpp", "flags": ["--metrics", "-lv", "4"], "confirmed": {"--metrics": true, "-lv 4": true}},
       "checkpoint": {"format": "gguf", "weight_quant": "IQ3_S", "activation_quant": "none"},
       "capability": {"LiveCodeBench_v6": 85.71, "GPQA_Diamond": 89.39, "AIME25": 100},
       "capability_source": "ISTA-DASLab GSQ-RCO model card (quantiser's evaluation; BF16 85.71 / 89.90 / 100; the quantiser's task-lossless file)",
       "fit": {
-        "code": "SUITE-1@1: 3 of 3 counted stages passed (front end, backend, C++), mean wall 1697 s, all three reference exercises passed; the earlier gpu-hang-check build passed 13/13",
+        "code": "SUITE-1@2: 3 of 3 counted stages passed, mean wall 1289.0 s, all three reference exercises passed (qualification 2026-11-29)",
         "think": "GPQA-Diamond 89.39, AIME25 100 (the quantiser's card, IQ3_S vs BF16 89.90 / 100)",
         "write": "not measured"
       },
-      "use_for": "The faster sibling of qwen38-27b-iq3s-vulkan: the same best-written 27B at about ten tokens a second at 8k (SYCL container, q8_0 KV) instead of eight (Vulkan), with prefill about five times faster (358 vs 71 t/s at 8k), on a 100,000-token window that fits under the 15.3 GiB cap; 131,072 does not load — the SYCL server segfaults above 100,000. Clears the kit's builder bar (SUITE-1@1: 3 of 3 counted stages, all three reference exercises passed). useful_ctx is derived from THIS row's measured 8k/64k decode (the four-tokens-a-second crossing is about 155k, above the served 100k, so it is capped at the window); the depth probe is not run, so this is a first cut, not a full ladder.",
+      "use_for": "The 27B's IQ3_S file on SYCL, beside the qwen38-27b-iq3s-vulkan row (different instrument and measured_on, so the two are not compared): 122,880-token window (32,000-token output limit, 90,880 usable), q4_0 KV, 13.76 GiB after load and 14.08 GiB peak at 122,880 served under a 15.3 GiB cap (each VRAM figure is a whole-card percentage times the card total). With llama-benchy it decodes 13.0 tok/s at 8k, 9.8 at 32k, 7.3 at 64k and 5.9 at 100k, and prefills 547 tok/s at 8k and 359 at 100k; the 99,875-token request took 265.1 s to its first token and the load took 264 s. Cleared SUITE-1@2 3/3 counted stages, all three reference exercises and the depth probe 3/3. Counted stages took 387 to 2098 s (mean 1289 s).",
+      "measured_tasks": {
+        "s1-frontend": {"quality": "pass", "wall_s": 2098, "context_tokens": 12531, "thinking": "on"},
+        "s2-backend": {"quality": "pass", "wall_s": 387, "context_tokens": 7923, "thinking": "on"},
+        "s3-optimise": {"quality": "pass", "wall_s": 1382, "context_tokens": 9207, "thinking": "on"}
+      },
+      "requests": {"max_prompt_tokens": 36646, "max_completion_tokens": 8423, "length_stops": 0, "prefill_tps": 333.0, "decode_tps": 11.5, "source": "qwen38-27b-iq3s-sycl-suite-20261129-152116-1278230.json"},
       "operator_override": true
     }
   }
