@@ -287,7 +287,7 @@ _refuse_old_trust() {
 # can point at old bytes, so the name is not what decides whether to scan.
 _scan_image() {
   local id="$1" shown="$2" found check
-  check=$(CDPATH= cd -- "$(dirname "$0")/../compose" && pwd)/ca-trust-check.sh
+  check=$(CDPATH='' cd -- "$(dirname "$0")/../compose" && pwd)/ca-trust-check.sh
   if [ ! -f "$check" ]; then
     echo "⛔ the trust check script is missing" >&2
     exit 2

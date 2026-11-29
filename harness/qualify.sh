@@ -766,7 +766,8 @@ prepare_serve_env() {
   esac
   [ -n "$KV" ] && export KV_K=$KV
   [ -n "$KV_V" ] && export KV_V=$KV_V
-  export REASONING=$(pget reasoning)
+  REASONING=$(pget reasoning)
+  export REASONING
   export_thinking
   if [ -n "$backend" ]; then
     export A770B_SERVED_BACKEND=$backend
@@ -1140,10 +1141,8 @@ measure_depth() {
 run_phases() {
   local engine model image rc=0
   engine=$(pget engine)
-  model=$(pget model)
   GGUF=$(pget gguf)
   CTX=$(pget ctx)
-  MODEL=$model
   KV=$(pget kv)
   KV_V=$(pget kv_v)
   EXTRA=$(pget extra | paste -sd ' ' -)
@@ -1505,6 +1504,7 @@ cmd_start() {
     die "refusing a symlink in the job path"
   fi
   id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["job_id"])' "$tmp")
+  # shellcheck disable=SC2174  # only the job root takes 0700; its parent already exists (mkdir above)
   mkdir -p -m 0700 "$root"
   job=$root/$id
   if [ -e "$job" ]; then
@@ -1598,7 +1598,7 @@ cmd_wait() {
   local start now state
   start=$(date +%s)
   while true; do
-    state=$(${py[@]} status-show --job "$job" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))')
+    state=$("${py[@]}" status-show --job "$job" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))')
     case "$state" in
       finished) exit 0 ;;
       failed|lost|stopped) exit 4 ;;
@@ -1734,7 +1734,7 @@ cmd_stop() {
   local start_s now state
   start_s=$(date +%s)
   while true; do
-    state=$(${py[@]} status-show --job "$job" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))')
+    state=$("${py[@]}" status-show --job "$job" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))')
     case "$state" in
       finished|failed|lost|stopped) exit 0 ;;
     esac
@@ -1759,9 +1759,9 @@ cmd_list() {
 }
 
 [ $# -ge 1 ] || usage
-cmd=$1
+sub=$1
 shift
-case "$cmd" in
+case "$sub" in
   start) cmd_start "$@" ;;
   run)
     [ "${1:-}" = --job ] || die "run needs --job"

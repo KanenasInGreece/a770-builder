@@ -143,13 +143,13 @@ if grep -q 'requests=1 prompt_tokens_total=6 gen_tokens_total=1' "$A770B_DATA/re
   && ! grep -q 'n_gen_max=' "$A770B_DATA/results/selftest-vllm.task.md"
 then echo "ok   capture: an attached vllm run reads the usage file, including cached tokens"
 else echo "FAIL capture: attached vllm did not read the usage file"; fail=1; fi
-A770B_REFUSE=/nonexistent A770B_ATTACHED=1 A770B_SERVED_ENGINE= A770B_DOCKER="$t/bin/docker" bash "$here/harness/capture_task.sh" selftest-unnamed "$r2" "$t/build.log" >/dev/null 2>&1
+A770B_REFUSE=/nonexistent A770B_ATTACHED=1 A770B_SERVED_ENGINE='' A770B_DOCKER="$t/bin/docker" bash "$here/harness/capture_task.sh" selftest-unnamed "$r2" "$t/build.log" >/dev/null 2>&1
 if grep -q 'rates not measured' "$A770B_DATA/results/selftest-unnamed.task.md" \
   && grep -q 'context was not measured' "$A770B_DATA/results/selftest-unnamed.task.md" \
   && ! grep -q 'n_gen_max=' "$A770B_DATA/results/selftest-unnamed.task.md"
 then echo "ok   capture: an attached run with no recorded engine does not read the container log"
 else echo "FAIL capture: an unnamed attached engine fell through to the container log"; fail=1; fi
-A770B_REFUSE=/nonexistent A770B_ATTACHED= A770B_SERVED_ENGINE= A770B_DOCKER="$t/bin/docker" bash "$here/harness/capture_task.sh" selftest-noengine "$r2" "$t/build.log" >/dev/null 2>&1
+A770B_REFUSE=/nonexistent A770B_ATTACHED='' A770B_SERVED_ENGINE='' A770B_DOCKER="$t/bin/docker" bash "$here/harness/capture_task.sh" selftest-noengine "$r2" "$t/build.log" >/dev/null 2>&1
 if grep -q 'context was not measured' "$A770B_DATA/results/selftest-noengine.task.md" \
   && ! grep -q 'n_gen_max=' "$A770B_DATA/results/selftest-noengine.task.md"
 then echo "ok   capture: a run with no recorded engine does not read the container log"
@@ -268,7 +268,7 @@ EOF
 chmod +x "$t/stubbin/opencode"
 stamp_profile=${A770B_PROFILES%% *}
 rm -f -- "$A770B_DATA/logs/run-since.at-opencode"
-SANDBOX=0 A770B_SPEC= PROFILE="$stamp_profile" PATH="$t/stubbin:$PATH" bash "$here/harness/build_local.sh" "$r2" "stamp" >/dev/null 2>&1
+SANDBOX=0 A770B_SPEC='' PROFILE="$stamp_profile" PATH="$t/stubbin:$PATH" bash "$here/harness/build_local.sh" "$r2" "stamp" >/dev/null 2>&1
 if [ -f "$A770B_DATA/logs/run-since.at-opencode" ] \
   && grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{9}Z$' "$A770B_DATA/logs/run-since.at-opencode"
 then echo "ok   build: the start stamp is written, with a fraction of a second, before opencode runs"
@@ -540,7 +540,7 @@ git -C "$u8/ordinary" init -q && git -C "$u8/ordinary" add -A && git -C "$u8/ord
 u8_ord=$(A770B_PROFILES_FILE="$ku3_profiles/a770.display.json" A770B_LOCAL_BUILD="$ku3/fake-local-build.sh" KU3_ARGV_LOG="$ku3/argv.log" KU3_SEAT_LS_DIR="$ku3/seat-ls" \
       bash "$here/harness/run_suite.sh" qwen35-9b-q4km-vulkan "$u8/ordinary" --suite "$ku3/suite.json" --fresh 2>&1); u8_ord_rc=$?
 if [ ! -f "$u8/ordinary/STALE.txt" ]; then echo "FAIL policy: run_suite.sh --fresh DELETED an ordinary populated directory without provenance"; fail=1
-elif [ "$u8_ord_rc" != 2 ]; then echo "FAIL policy: an ordinary populated directory was not refused (rc=$u8_ord_rc)"; fail=1
+elif [ "$u8_ord_rc" != 2 ]; then echo "FAIL policy: an ordinary populated directory was not refused (rc=$u8_ord_rc)"; printf '%s\n' "$u8_ord" | tail -5; fail=1
 else echo "ok   policy: an ordinary populated directory without provenance is refused even with --fresh"; fi
 # 3b. the control: a seat created by run_suite.sh has external provenance, so a later --fresh run replaces it
 u8c1=$(A770B_PROFILES_FILE="$ku3_profiles/a770.display.json" A770B_LOCAL_BUILD="$ku3/fake-local-build.sh" KU3_ARGV_LOG="$ku3/argv.log" KU3_SEAT_LS_DIR="$ku3/seat-ls" \
@@ -550,7 +550,7 @@ u8c=$(A770B_PROFILES_FILE="$ku3_profiles/a770.display.json" A770B_LOCAL_BUILD="$
       bash "$here/harness/run_suite.sh" qwen35-9b-q4km-vulkan "$u8/good" --suite "$ku3/suite.json" --fresh 2>&1); u8c_rc=$?
 if [ "$u8c1_rc" = 0 ] && [ "$u8c_rc" = 0 ] && [ ! -e "$u8/good/STALE.txt" ] && [ -d "$u8/good/.git" ]; then
   echo "ok   policy: a legitimate harness seat is accepted and replaced cleanly by --fresh"
-else echo "FAIL policy: a legitimate harnessed seat failed on initial or --fresh reuse (rc1=$u8c1_rc rc2=$u8c_rc)"; printf '%s\n' "$u8c" | tail -10; fail=1
+else echo "FAIL policy: a legitimate harnessed seat failed on initial or --fresh reuse (rc1=$u8c1_rc rc2=$u8c_rc)"; printf '%s\n' "$u8c1" | tail -10; printf '%s\n' "$u8c" | tail -10; fail=1
 fi
 # and the policy is the ONE home of the rule: guard_worktree must reach it rather than keep a second copy
 grep -q 'guard_path_policy "$real"' "$here/harness/guard.sh" && echo "ok   policy: guard_worktree enforces it through guard_path_policy, not a second copy" || { echo "FAIL guard_worktree no longer routes through guard_path_policy"; fail=1; }
@@ -1391,13 +1391,13 @@ printf '%s\n' 'data: {"choices":[{"delta":{"content":" a checksum"}}]}'
 printf '%s\n' 'data: [DONE]'
 CSCURL
 chmod +x "$t/csbin-stream/curl" "$t/csbin-stream-bare/curl"
-cs_stream=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME= A770B_SWEEP_STREAM=1 \
+cs_stream=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME='' A770B_SWEEP_STREAM=1 \
   A770B_CORPUS_FILE="$dp_corpus" A770B_REFUSE=/nonexistent A770B_HOST=127.0.0.1 A770B_PORT="$tok_port" \
   PATH="$t/csbin-stream:$PATH" bash "$here/harness/ctx_sweep.sh" 1000 2>&1); cs_stream_rc=$?
-cs_stream_off=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME= \
+cs_stream_off=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME='' \
   A770B_CORPUS_FILE="$dp_corpus" A770B_REFUSE=/nonexistent A770B_HOST=127.0.0.1 A770B_PORT="$tok_port" \
   PATH="$t/csbin-stream:$PATH" bash "$here/harness/ctx_sweep.sh" 1000 2>&1); cs_stream_off_rc=$?
-cs_stream_bare=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME= A770B_SWEEP_STREAM=1 \
+cs_stream_bare=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME='' A770B_SWEEP_STREAM=1 \
   A770B_CORPUS_FILE="$dp_corpus" A770B_REFUSE=/nonexistent A770B_HOST=127.0.0.1 A770B_PORT="$tok_port" \
   PATH="$t/csbin-stream-bare:$PATH" bash "$here/harness/ctx_sweep.sh" 1000 2>&1); cs_stream_bare_rc=$?
 cs_stream_rates=1
@@ -1440,10 +1440,10 @@ printf '%s\n' 'data: {"usage":{"completion_tokens":8}}'
 printf '%s\n' 'data: [DONE]'
 CSCURL
 chmod +x "$t/csbin-stream-refused/curl" "$t/csbin-stream-usage/curl"
-cs_null_refused=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME= A770B_SWEEP_STREAM=1 \
+cs_null_refused=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME='' A770B_SWEEP_STREAM=1 \
   A770B_CORPUS_FILE="$dp_corpus" A770B_REFUSE=/nonexistent A770B_HOST=127.0.0.1 A770B_PORT="$tok_port" \
   PATH="$t/csbin-stream-refused:$PATH" bash "$here/harness/ctx_sweep.sh" 1000 2>&1); cs_null_refused_rc=$?
-cs_null_usage=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME= A770B_SWEEP_STREAM=1 \
+cs_null_usage=$(CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME='' A770B_SWEEP_STREAM=1 \
   A770B_CORPUS_FILE="$dp_corpus" A770B_REFUSE=/nonexistent A770B_HOST=127.0.0.1 A770B_PORT="$tok_port" \
   PATH="$t/csbin-stream-usage:$PATH" bash "$here/harness/ctx_sweep.sh" 1000 2>&1); cs_null_usage_rc=$?
 if [ "$cs_null_refused_rc" != 0 ] && printf '%s\n' "$cs_null_refused" | grep -q '1000: NO ANSWER' \
@@ -1465,7 +1465,7 @@ sleep 1
 cat "$CS_FAKE_ANSWER_FILE"
 CSCURL
 chmod +x "$t/csbin-empty/curl"
-cs_empty=$(CS_FAKE_ANSWER_FILE="$t/cs-in-tolerance.json" CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME= \
+cs_empty=$(CS_FAKE_ANSWER_FILE="$t/cs-in-tolerance.json" CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME='' \
   A770B_CORPUS_FILE="$dp_corpus" A770B_REFUSE=/nonexistent A770B_HOST=127.0.0.1 A770B_PORT="$tok_port" \
   PATH="$t/csbin-empty:$PATH" bash "$here/harness/ctx_sweep.sh" 1000 2>&1); cs_empty_rc=$?
 if [ "$cs_empty_rc" = 0 ] && printf '%s\n' "$cs_empty" | grep -qE '^1000 +990 ' \
@@ -1479,10 +1479,10 @@ cp "$t/csbin/curl" "$t/csbin-zerovram/curl"
 printf '#!/bin/sh\necho "[]"\n' > "$t/csbin-novram/nvtop"
 printf '#!/bin/sh\necho '\''[{"device_name": "Intel Arc A770 DG2", "mem_total": 17179869184, "mem_used": 0, "mem_free": 17179869184}]'\''\n' > "$t/csbin-zerovram/nvtop"
 chmod +x "$t/csbin-novram/curl" "$t/csbin-novram/nvtop" "$t/csbin-zerovram/curl" "$t/csbin-zerovram/nvtop"
-cs_novram=$(CS_FAKE_ANSWER_FILE="$t/cs-in-tolerance.json" CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME= \
+cs_novram=$(CS_FAKE_ANSWER_FILE="$t/cs-in-tolerance.json" CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME='' \
   A770B_CORPUS_FILE="$dp_corpus" A770B_REFUSE=/nonexistent A770B_HOST=127.0.0.1 A770B_PORT="$tok_port" A770B_GPU_MATCH=DG2 \
   PATH="$t/csbin-novram:$PATH" bash "$here/harness/ctx_sweep.sh" 1000 2>&1); cs_novram_rc=$?
-cs_zerovram=$(CS_FAKE_ANSWER_FILE="$t/cs-in-tolerance.json" CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME= \
+cs_zerovram=$(CS_FAKE_ANSWER_FILE="$t/cs-in-tolerance.json" CS_CURL_LOG="$t/cs-curl.log" A770B_SWEEP_MAX_TIME='' \
   A770B_CORPUS_FILE="$dp_corpus" A770B_REFUSE=/nonexistent A770B_HOST=127.0.0.1 A770B_PORT="$tok_port" A770B_GPU_MATCH=DG2 \
   PATH="$t/csbin-zerovram:$PATH" bash "$here/harness/ctx_sweep.sh" 1000 2>&1); cs_zerovram_rc=$?
 printf '%s\n' "$cs_novram" > "$t/cs-novram.log"
