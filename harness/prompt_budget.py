@@ -11,7 +11,7 @@
         interpreter cannot import tokenizers, fit re-execs once under uv; time and llama do not.
         The prompt returned is at or just under the target, never over it.
 
-  time  How long should that request be allowed to take ON THIS CARD?
+  time  How long should that request take ON THIS CARD? An estimate: nothing is cut off by it.
         Prefill gets slower the deeper the prompt goes, so the cost of an N-token prompt is the
         area under the curve of seconds-per-token against depth — not N divided by any single
         rate. llama-bench has already measured that curve at the ladder's own depths by the time
@@ -19,9 +19,8 @@
         Checked against the run of 2026-09-09: the measured points for the 9B predict 1,054 s for
         a 132,865-token prompt, and the depth probe took 1,055 s.
 
-A budget is a deadline, not a promise. It is deliberately generous, because cutting a request
-short throws away the whole rung; but it is finite, because a request that runs far past what the
-card's own numbers say it should is a finding, not something to wait out.
+A budget is a prediction to read a measured time against, never a limit on a request. The call to
+/tokenize has no time limit unless A770B_TOKENIZE_MAX_TIME (seconds) sets one.
 
 Usage:
   prompt_budget.py fit  --corpus F --target N --out F [--plant-file F] [--plant-at 0.85]
@@ -32,16 +31,23 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.error
 import urllib.request
 
-# With no measured curve there is nothing to extrapolate from, and guessing low is the failure this
-# file exists to remove: a rung cut short is a rung wasted. Wait a long time and say the budget is
-# unmeasured. 7200 is the cap, not a guess: the slowest profile measured on this card needs about
-# 4,650 s for a 100,000-token prompt, and a fallback under that reintroduces the bug.
+# With no measured curve there is nothing to extrapolate from: say the budget is unmeasured and
+# print a high figure. 7200 is above the slowest profile measured (about 4,650 s at 100,000 tokens).
 UNMEASURED_BUDGET_S = 7200
+
+
+def limit_seconds(name):
+    """The caller's limit in seconds, or None. A value that is not a number is refused, never read as none."""
+    raw = os.environ.get(name) or "0"
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", raw):
+        sys.exit(f"⛔ {name} must be a number (got {raw!r}); leave it unset for no limit")
+    return float(raw) or None
 
 
 def _post(url, key, path, payload):
@@ -50,7 +56,7 @@ def _post(url, key, path, payload):
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
     )
-    with urllib.request.urlopen(req, timeout=300) as r:
+    with urllib.request.urlopen(req, timeout=limit_seconds("A770B_TOKENIZE_MAX_TIME")) as r:
         return json.loads(r.read().decode())
 
 
@@ -284,7 +290,7 @@ def budget(args):
     if prefill is None:
         print(
             f"budget for {args.tokens} tokens: {UNMEASURED_BUDGET_S}s — UNMEASURED "
-            "(no llama-bench curve for this model; the deadline is a fixed generous one)",
+            "(no llama-bench curve for this model; the figure is a fixed high one)",
             file=sys.stderr,
         )
         if args.bench:
@@ -292,7 +298,7 @@ def budget(args):
         print(UNMEASURED_BUDGET_S)
         return 0
     dec = decode_seconds(at, args.tokens, args.gen)
-    # a straight-line continuation past the deepest reading deserves more room than an interpolation
+    # a straight-line continuation past the deepest reading deserves a wider margin than an interpolation
     safety = args.safety * (1.2 if extrapolated else 1.0)
     seconds = int((prefill + dec) * safety) + 60
     seconds = max(args.floor, min(seconds, args.cap))

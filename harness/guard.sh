@@ -239,6 +239,82 @@ signal_recorded_worker_group(){
   kill -s KILL -- "-$pid" 2>/dev/null || return 1
 }
 
+# A start that waits for a model load has no time limit and holds the card lock, so it records itself in
+# logs/start-wait ("pid starttime") and stop / stop-run ask it to end by writing the same line to
+# start-wait.stop. The waiter reads that and cleans up what it started; start-wait.ended holds its line and then
+# asked, clean or unclean. The asker takes no lock, signals nothing and runs no docker; a line that does not name the
+# live waiter is ignored.
+# Fields of /proc/<pid>/stat after the command name: state first, starttime twentieth.
+_proc_identity(){
+  sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '$1 != "Z" && $1 != "X" {print $20}'
+}
+_start_wait_write(){ # <file> <line> — by rename, so a symlink at the name is replaced, never followed
+  local tmp
+  tmp=$(mktemp "$A770B_DATA/logs/.start-wait.XXXXXX") && printf '%s\n' "$2" > "$tmp" && mv -f -- "$tmp" "$1"
+}
+_start_wait_read(){ [ -f "$1" ] && [ ! -L "$1" ] && head -n 1 "$1" 2>/dev/null; }
+start_wait_begin(){
+  local file="$A770B_DATA/logs/start-wait"
+  mkdir -p "$A770B_DATA/logs"
+  A770B_START_WAIT_ID="$$ $(_proc_identity $$)"
+  # start-wait.ended stays: after a reload's rollback begins to wait, the asker may not have read it yet
+  rm -f -- "$file.stop"
+  _start_wait_write "$file" "$A770B_START_WAIT_ID" \
+    || echo "⚠ could not record this wait: stop cannot end it" >&2
+}
+start_wait_asked(){
+  [ -n "${A770B_START_WAIT_ID:-}" ] || return 1
+  [ "$(_start_wait_read "$A770B_DATA/logs/start-wait.stop")" = "$A770B_START_WAIT_ID" ] || return 1
+  _start_wait_write "$A770B_DATA/logs/start-wait.ended" "$A770B_START_WAIT_ID"$'\n'asked || true
+}
+start_wait_result(){ # <clean|unclean> — how the teardown after a request ended
+  local ended="$A770B_DATA/logs/start-wait.ended"
+  [ -n "${A770B_START_WAIT_ID:-}" ] || return 0
+  [ "$(_start_wait_read "$ended")" = "$A770B_START_WAIT_ID" ] || return 0
+  _start_wait_write "$ended" "$A770B_START_WAIT_ID"$'\n'"$1" || true
+}
+start_wait_done(){
+  local file="$A770B_DATA/logs/start-wait"
+  [ -n "${A770B_START_WAIT_ID:-}" ] || return 0
+  [ "$(_start_wait_read "$file")" != "$A770B_START_WAIT_ID" ] || rm -f -- "$file" "$file.stop"
+  A770B_START_WAIT_ID=""
+}
+# start_wait_stop — 0: a waiting start was asked to end and has cleaned up. 1: no start is waiting, or it had already
+# finished waiting. Exits 3 when the card cannot be called free.
+start_wait_stop(){
+  local file="$A770B_DATA/logs/start-wait" id pid
+  id=$(_start_wait_read "$file") || return 1
+  pid=${id%% *}
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$id" = "$pid $(_proc_identity "$pid")" ] || return 1
+  _start_wait_write "$file.stop" "$id" || { echo "⛔ cannot write the stop request in $A770B_DATA/logs" >&2; exit 2; }
+  echo "▶ asked the waiting start (pid $pid) to end"
+  # the waiter's own cleanup, not model work
+  for _ in $(seq 1 600); do
+    [ "$(_start_wait_read "$file")" = "$id" ] && [ "$id" = "$pid $(_proc_identity "$pid")" ] || break
+    sleep 0.2
+  done
+  if [ "$(_start_wait_read "$file")" = "$id" ] && [ "$id" = "$pid $(_proc_identity "$pid")" ]; then
+    echo "⛔ the waiting start (pid $pid) has not ended after 120 s; nothing was signalled" >&2
+    exit 3
+  fi
+  if [ "$(_start_wait_read "$file.ended")" != "$id" ]; then
+    # still recorded: the waiter died. Gone: it finished waiting before it read the request.
+    if [ "$(_start_wait_read "$file")" = "$id" ]; then
+      rm -f -- "$file" "$file.stop"
+      echo "⛔ the waiting start (pid $pid) died without cleaning up: the card is NOT known to be free" >&2
+      exit 3
+    fi
+    [ "$(_start_wait_read "$file.stop")" != "$id" ] || rm -f -- "$file.stop"
+    echo "the start (pid $pid) had already finished waiting; it was not ended"
+    return 1
+  fi
+  if [ "$(sed -n 2p "$file.ended")" != clean ]; then
+    echo "⛔ the waiting start (pid $pid) could not remove what it started: the card is NOT free. Read its output" >&2
+    exit 3
+  fi
+  rm -f -- "$file.ended"
+}
+
 # Lock ordering (single order across the entire harness): card_lock (FD 9) MUST be acquired before seat_lock (FD 7).
 # Inherited locks are trusted only when A770B_*_LOCK_PATH matches the canonical lock path, FD 9/7 points to the same
 # (st_dev, st_ino) as the lock file, and a non-blocking flock probe confirms the lock is actively held on that inode.
@@ -447,37 +523,55 @@ sys.exit(0 if ok else 1)
 ' "$seat" "$A770B_DATA"
 }
 
-# VRAM on the builder card via nvtop. Refuses to fail open: without nvtop the caller must have set A770B_ALLOW_NO_NVTOP=1.
+# VRAM on the builder card. harness/vram.py is the one reader of it. Refuses to fail open: without a reading the caller must have set A770B_ALLOW_NO_NVTOP=1.
 # -1 (not just when nvtop is absent) when the number of matching devices is not exactly one or A770B_GPU_MATCH is empty — an ambiguous match never picks d[0].
-_nvtop_field(){
-  [ -n "${A770B_GPU_MATCH:-}" ] || { echo -1; return 0; }
-  nvtop -s 2>/dev/null | python3 -c "import sys,json; m=sys.argv[1]; f=sys.argv[2]; d=[x for x in json.load(sys.stdin) if m in x.get('device_name','')]; print(int(d[0][f]) if len(d) == 1 else -1)" "$A770B_GPU_MATCH" "$1" 2>/dev/null || echo -1
+# Absolute from the moment this file is sourced, so a later cd cannot point it elsewhere.
+_VRAM_PY="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)/vram.py"
+# A value from a `nvtop -s` that exited non-zero (reader exit 3) is followed by -1 under pipefail, which no caller
+# accepts as a figure, and stands alone without it.
+_vram_field(){
+  local rc=0
+  python3 "$_VRAM_PY" "$1" "${A770B_GPU_MATCH:-}" "${A770B_CARD:-}" "${A770B_CARD_VRAM_TOTAL:-}" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) if [[ -o pipefail ]]; then echo -1; fi ;;
+    *) echo -1 ;;
+  esac
+  return 0
 }
 # gpu_match_count — the number of nvtop devices whose device_name contains A770B_GPU_MATCH; -1 without readings (nvtop absent, match empty, or JSON unreadable).
-gpu_match_count(){
-  [ -n "${A770B_GPU_MATCH:-}" ] || { echo -1; return 0; }
-  nvtop -s 2>/dev/null | python3 -c "import sys,json; m=sys.argv[1]; print(len([x for x in json.load(sys.stdin) if m in x.get('device_name','')]))" "$A770B_GPU_MATCH" 2>/dev/null || echo -1
-}
+gpu_match_count(){ _vram_field count; }
 require_vram_readings(){
-  [ -n "${A770B_GPU_MATCH:-}" ] && command -v nvtop >/dev/null && [ "$(_nvtop_field mem_total)" -gt 0 ] && return 0
+  [ -n "${A770B_GPU_MATCH:-}" ] && command -v nvtop >/dev/null && [ "$(_vram_field total)" -gt 0 ] && return 0
   [ "$A770B_ALLOW_NO_NVTOP" = 1 ] && { echo "⚠ no VRAM readings (nvtop absent or card '$A770B_GPU_MATCH' not found) — A770B_ALLOW_NO_NVTOP=1, the VRAM cap is NOT enforced" >&2; return 0; }
   echo "⛔ no VRAM readings: install nvtop and make A770B_GPU_MATCH match the builder card in 'nvtop -s' (or set A770B_ALLOW_NO_NVTOP=1 on a card that draws no desktop)" >&2; return 1
 }
+# gpu_used_gib [tagged] — used GiB. With `tagged`, a figure that did not come from nvtop's byte figures is printed as
+# "<source> <GiB>" (source: fdinfo or mem_util), from the same read as the figure.
 gpu_used_gib(){
-  local u
-  u=$(_nvtop_field mem_used)
+  local r u src
+  r=$(_vram_field reading)
+  case "$r" in *$'\n'*) r=-1 ;; esac
+  u=${r%% *}; src=${r#* }
   case "$u" in
     ''|*[!0-9]*) echo "unavailable"; return 1 ;;
-    *) python3 -c "print($u/2**30)" ;;
   esac
+  if [ "${1:-}" = tagged ] && [ "$src" != nvtop ]; then printf '%s ' "$src"; fi
+  python3 -c "print($u/2**30)"
 }
 gpu_free_mb(){
   local f
-  f=$(_nvtop_field mem_free)
+  f=$(_vram_field free)
   case "$f" in
     ''|*[!0-9]*) echo "unavailable"; return 1 ;;
     *) echo $((f/1048576)) ;;
   esac
+}
+# vram_source_note — one stderr line naming the source when nvtop's byte figures are not it; for sampled peaks.
+vram_source_note(){
+  local r
+  r=$(gpu_used_gib tagged 2>/dev/null) || return 0
+  case "$r" in *" "*) echo "VRAM source: ${r% *} (nvtop gives no byte figures; each sample is the larger of fdinfo and mem_util)" >&2 ;; esac
 }
 
 # kernel_resets_since <journalctl --since ARG> — count of kernel-log lines since ARG matching A770B_RESET_PATTERN

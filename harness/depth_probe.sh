@@ -11,23 +11,23 @@
 #   depth_probe.sh <target_tokens> [--bench <llama-bench results.json>] [--gen <N>]
 #                  [--base-url URL] [--model NAME] [--tokenize llama|openai] [--tokenizer DIR]
 #
-# The target is REAL TOKENS, measured with the server's own tokeniser, and the deadline is read off the card's own
-# measured curve — see harness/prompt_budget.py for why both used to be guesses and what the guesses cost.
+# The target is REAL TOKENS, measured with the server's own tokeniser (harness/prompt_budget.py fit). The request has
+# no time limit unless the caller sets A770B_PROBE_MAX_TIME (seconds). --bench is accepted and not read.
 #
 # Exit codes, because they mean different things to the ladder and used to be run together:
 #   0  at least two of three right
 #   1  the model answered and got fewer than two right — a real grading failure
 #   2  the probe could not be set up (no corpus, no tokeniser, corpus too short)
-#   3  the server never answered: the prompt was turned down, or the deadline cut it off. The model was never
+#   3  the server never answered: the prompt was turned down, the connection ended, or a set time limit cut it off. The model was never
 #      asked, so this says nothing about its quality at depth and must not be recorded as if it did.
 set -uo pipefail
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
 here=$(cd "$(dirname "$0")" && pwd)
 URL="http://$A770B_HOST:$A770B_PORT"
-want=""; BENCH=""; GEN=320; BASE_URL=""; MODEL_NAME="local-builder"; TOKENIZE="llama"; TOKENIZER=""
+want=""; GEN=320; BASE_URL=""; MODEL_NAME="local-builder"; TOKENIZE="llama"; TOKENIZER=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --bench) BENCH="${2:?path to a llama-bench results file}"; shift 2 ;;
+    --bench) : "${2:?path to a llama-bench results file}"; shift 2 ;;
     --gen) GEN="${2:?reasoning+answer token budget}"; shift 2 ;;
     --base-url) BASE_URL="${2:?base url}"; shift 2 ;;
     --model) MODEL_NAME="${2:?served model name}"; shift 2 ;;
@@ -48,6 +48,7 @@ if [ "$TOKENIZE" = "openai" ] && [ -z "$TOKENIZER" ]; then
   echo "⛔ --tokenize openai needs a tokenizer directory" >&2; exit 2
 fi
 if [ -n "$BASE_URL" ]; then URL="${BASE_URL%/}"; fi
+check_limit_vars A770B_PROBE_MAX_TIME A770B_TOKENIZE_MAX_TIME || exit 2
 T=$(mktemp -d)
 # the corpus is part of the instrument (kit/corpus.py's own docstring): never fall back to a different corpus when
 # A770B_CORPUS_FILE is missing — generate it, or refuse. a770b_ensure_corpus_file (harness/guard.sh) is the one
@@ -68,9 +69,9 @@ PLANT
 # questions and the chat template wrapped around it below)
 fit_tok=()
 if [ "$TOKENIZE" = "openai" ]; then fit_tok=(--tokenizer "$TOKENIZER"); fi
-if ! toks_expected=$(python3 "$here/prompt_budget.py" fit --corpus "$A770B_CORPUS_FILE" --target "$want" \
+if ! python3 "$here/prompt_budget.py" fit --corpus "$A770B_CORPUS_FILE" --target "$want" \
       --out "$T/prompt" --plant-file "$T/plant" --plant-at 0.85 --overhead 256 --url "$URL" \
-      --tokenize "$TOKENIZE" --model "$MODEL_NAME" "${fit_tok[@]}"); then
+      --tokenize "$TOKENIZE" --model "$MODEL_NAME" "${fit_tok[@]}" >/dev/null; then
   echo "⛔ could not size a $want-token prompt for the depth probe" >&2; rm -rf "$T"; exit 2
 fi
 Q='You have just read a large body of Python source. Answer three questions, each in one or two sentences, precisely and only from the code you read:
@@ -82,19 +83,16 @@ import json,sys
 t=open(sys.argv[1], encoding="utf-8", errors="ignore").read(); q=sys.argv[2]; gen=int(sys.argv[3])
 print(json.dumps({"model":sys.argv[4],"max_tokens":gen,"temperature":0,"messages":[{"role":"user","content":"SOURCE:\n\n"+t+"\n\nQUESTIONS:\n"+q}]}))
 PY
-# the deadline: from the measured curve when we have one, else whatever the operator set, else generous
-if [ -n "${A770B_PROBE_MAX_TIME:-}" ]; then
-  deadline="$A770B_PROBE_MAX_TIME"
-else
-  deadline=$(python3 "$here/prompt_budget.py" time --tokens "$toks_expected" --gen "$GEN" ${BENCH:+--bench "$BENCH"})
-fi
+# 0 is no limit, as curl reads it
+limit="${A770B_PROBE_MAX_TIME:-0}"
 b0=$(kernel_resets_since '-1min')
+vram_source_note
 ( while :; do gpu_used_gib 2>/dev/null || true; sleep 2; done ) 7>&- 9>&- > "$T/vram" & VP=$!
-t0=$(date +%s); R=$(a770b_curl -s --max-time "$deadline" -H 'Content-Type: application/json' -d @"$T/body" "$URL/v1/chat/completions"); t1=$(date +%s)
+t0=$(date +%s); crc=0; R=$(a770b_curl -s --max-time "$limit" -H 'Content-Type: application/json' -d @"$T/body" "$URL/v1/chat/completions") || crc=$?; t1=$(date +%s)
 kill $VP 2>/dev/null; wait $VP 2>/dev/null
 # counts and rates come from the module, not from a parser in this script; an unreadable reply leaves it empty
 REC=$(printf '%s' "$R" | python3 "$A770B_PROJECT/harness/engine_record.py" completion 2>/dev/null || true)
-python3 - "$R" "$((t1-t0))" "$(grep -E '^[0-9]+(\.[0-9]+)?$' "$T/vram" 2>/dev/null | sort -n | tail -1 || true)" "$(kernel_resets_since '-1min')" "$b0" "$T/prompt" "$want" "$deadline" "$REC" <<'PY'
+python3 - "$R" "$((t1-t0))" "$(grep -E '^[0-9]+(\.[0-9]+)?$' "$T/vram" 2>/dev/null | sort -n | tail -1 || true)" "$(kernel_resets_since '-1min')" "$b0" "$T/prompt" "$want" "$limit" "$REC" "$crc" <<'PY'
 import json, os, re, sys
 
 def _num(v, unit=""):
@@ -131,7 +129,7 @@ def _rate(rec, key, spec):
         return "not measured"
 
 
-r_raw, wall, vram_max, after, before, corpus_path, want, deadline, rec_raw = sys.argv[1:10]
+r_raw, wall, vram_max, after, before, corpus_path, want, limit, rec_raw, crc = sys.argv[1:11]
 try:
     rec = json.loads(rec_raw)
 except ValueError:
@@ -168,7 +166,11 @@ try:
         refusal = (r.get("error") or {}).get("message") or "the reply carried no choices[0].message.content"
 except (json.JSONDecodeError, KeyError, IndexError, TypeError):
     if not r_raw.strip():
-        refusal = f"the {deadline}s deadline cut the request off after {wall}s"
+        # 28 is curl's own code for its time limit
+        if crc == "28" and limit != "0":
+            refusal = f"the {limit}s limit (A770B_PROBE_MAX_TIME) cut the request off after {wall}s"
+        else:
+            refusal = f"the server sent no reply (curl exit {crc}) after {wall}s"
     else:
         try:
             refusal = (json.loads(r_raw).get("error") or {}).get("message") or r_raw[:200]

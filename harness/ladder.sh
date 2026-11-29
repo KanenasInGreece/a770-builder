@@ -285,7 +285,7 @@ if [ "$DRYRUN" = 1 ]; then
         ;;
     esac
     if [ "$COUNT" = unmeasured ]; then
-      echo "[dry-run]           both are sized in real tokens from the tokenizer directory; the deadline stays the unmeasured cap because rung 3 is not a llama-bench curve"
+      echo "[dry-run]           both are sized in real tokens from the tokenizer directory; neither has a time limit unless the caller sets one"
     fi
     echo "[dry-run] rung 5/6: bash harness/depth_probe.sh $FAR_END --tokenize openai --model $A770B_ALIAS --tokenizer $tok --gen $GEN  (graded: PASS/FAIL per question, exit 0 iff >=2/3, exit 3 iff the server never answered)"
   else
@@ -445,7 +445,9 @@ if [ -z "$FAIL_RUNG" ]; then
         fi
       fi
       if [[ "${serving_pid:-}" =~ ^[1-9][0-9]*$ ]]; then printf '%s\n' "$serving_pid" > "$HOST_PID_FILE"; fi
-      if _vram=$(gpu_used_gib); then
+      _vram_src=""
+      if _vram=$(gpu_used_gib tagged); then
+        case "$_vram" in *" "*) _vram_src=${_vram% *}; _vram=${_vram##* } ;; esac
         _vram_val="$_vram"
         _vram_ok=1
       elif [ "${A770B_ALLOW_NO_NVTOP:-0}" = 1 ]; then
@@ -459,10 +461,12 @@ if [ -z "$FAIL_RUNG" ]; then
       if [ "$_vram_ok" = 1 ]; then
         _load=$(T0="$_t0" T1="$(date +%s.%N)" python3 -c 'import os; print(round(float(os.environ["T1"]) - float(os.environ["T0"]), 1))')
         LOAD_JSON="$A770B_DATA/results/${NAME}-load-${DATE}-$$.json"
-        python3 - "$LOAD_JSON" "$NAME" "$GGUF" "$CTX" "$_load" "$_vram_val" <<'PY'
+        python3 - "$LOAD_JSON" "$NAME" "$GGUF" "$CTX" "$_load" "$_vram_val" "$_vram_src" <<'PY'
 import json, sys
-out, label, gguf, ctx, load_s, vram = sys.argv[1:7]
+out, label, gguf, ctx, load_s, vram, source = sys.argv[1:8]
 doc = {"label": label, "gguf": gguf, "ctx": int(ctx), "load_s": float(load_s), "vram_gib_after_load": float(vram) if vram else None}
+if source:
+    doc["vram_source"] = source
 with open(out, "w", encoding="utf-8") as fh:
     json.dump(doc, fh)
 PY
@@ -544,7 +548,7 @@ if [ -z "$FAIL_RUNG" ]; then
 fi
 
 # ── rung 4: the window rung (ctx_sweep.sh). The server from load stays up. No new stop. ─────────────────────
-# count() is the unmeasured cap: window and depth are not handed a speed file, and this ladder does not teach the deadline reader a new curve.
+# count() is unmeasured: window and depth are not handed a speed file.
 CTX_SWEEP_LOG=""
 if [ -z "$FAIL_RUNG" ]; then
   echo "▶ rung 4/6 — window (ctx_sweep.sh at 8000 and $FAR_END)"
@@ -579,7 +583,7 @@ if [ -z "$FAIL_RUNG" ]; then
     0) ;;
     1) FAIL_RUNG="depth"; FAIL_MSG="the depth probe answered fewer than two of three correctly — see $DEPTH_LOG" ;;
     3) FAIL_RUNG="depth-no-answer"
-       FAIL_MSG="the server never answered the depth probe — the prompt was turned down, or the deadline cut it off. The model was never asked, so this says nothing about its quality at depth; see $DEPTH_LOG" ;;
+       FAIL_MSG="the server never answered the depth probe — the prompt was turned down, the connection ended, or a set time limit cut it off. The model was never asked, so this says nothing about its quality at depth; see $DEPTH_LOG" ;;
     *) FAIL_RUNG="depth-setup"; FAIL_MSG="the depth probe could not be set up (exit $rc) — see $DEPTH_LOG" ;;
   esac
   fi

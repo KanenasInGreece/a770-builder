@@ -6,19 +6,15 @@
 #
 # Each size is a number of REAL TOKENS, measured with the server's own tokeniser (harness/prompt_budget.py fit),
 # not a character count guessed at four characters a token. That guess asked for 100,000 tokens and built a prompt
-# of 132,865: on a model served at 131,072 the server rejected it, and on a wider one it cost a third more time
-# than the deadline allowed. Sizing the prompt in tokens also lands the far end exactly on a depth llama-bench
-# measured, so the deadline below is read off the measured curve instead of continued past its end.
+# of 132,865: on a model served at 131,072 the server rejected it, and on a wider one it cost a third more time.
+# Sizing the prompt in tokens also lands the far end exactly on a depth llama-bench
+# measured.
 #
 # Every size asked for is proved against the corpus before the first point is served, so a corpus too short for
 # the far end refuses the rung at once instead of after a whole short point has been paid for.
 #
-# The deadline for each point comes from that curve when --bench names the profile's llama-bench file
-# (harness/prompt_budget.py time), because the cost of a long prompt is the area under seconds-per-token against
-# depth and no single constant fits three models: 100,000 tokens is about 630 s of prefill on the 9B and about
-# 1,050 s on the MoE. A770B_SWEEP_MAX_TIME overrides it; with neither, the deadline is a fixed generous one. A
-# deadline the curve could not produce, because that sub-process failed or printed something that is not a number,
-# is never used as one: the fallback in force is named in the line that reports it.
+# A point has no time limit unless the caller sets A770B_SWEEP_MAX_TIME (seconds). With --bench naming the
+# profile's llama-bench file, harness/prompt_budget.py time predicts the cost, printed beside what the point took.
 #
 # A point that returns no answer FAILS THE SWEEP (exit 1) after the remaining points are tried. A missing
 # far point leaves the ladder with no measured window, so useful_ctx stays unset instead of being filled
@@ -74,10 +70,10 @@ T=$(mktemp -d)
 # place this rule is made, so every consumer here follows it the same way.
 a770b_ensure_corpus_file || { rm -rf "$T"; exit 2; }
 
+check_limit_vars A770B_SWEEP_MAX_TIME A770B_TOKENIZE_MAX_TIME || { rm -rf "$T"; exit 2; }
 failed=0
-# the deadline of last resort, in seconds: the figure harness/prompt_budget.py itself falls back to when it has no
-# measured curve. Waiting out one slow point costs one point; cutting a long prompt short costs the whole rung.
-FIXED_DEADLINE=7200
+# 0 is no limit, as curl reads it
+limit="${A770B_SWEEP_MAX_TIME:-0}"
 
 # tolerance_for <size>: how far the size the server reports it received may sit from the size asked for before the
 # point is refused as not measured. Five percent of the size, and never under 256 tokens. The reasoning: `fit`
@@ -152,7 +148,7 @@ def ask(command, stdin_text):
 def main():
     text = "".join(line for _, line in rows).strip()
     if not text:
-        # an empty body never reaches window: the shell's deadline branch owns it
+        # an empty body never reaches window: the shell's own branch owns it
         print("NO_ANSWER")
         return
     has_data = False
@@ -204,6 +200,7 @@ try:
 except Exception:
     print("NO_ANSWER")
 PY
+vram_source_note
 printf '%-8s %-8s %-9s %-11s %-10s %-9s %-8s\n' target tokens ttft_s prefill_tps decode_tps vram_max resets
 for want in "${SIZES[@]}"; do
   toks_expected="${EXPECTED_FOR[$want]}"
@@ -213,44 +210,35 @@ for want in "${SIZES[@]}"; do
   fi
   python3 -c 'import json,os,sys; t=open(sys.argv[1],encoding="utf-8").read(); body={"model":sys.argv[2],"max_tokens":96,"temperature":0,"messages":[{"role":"user","content":"Read this code and answer in one sentence: what does it do?\n\n"+t}]}; os.environ.get("A770B_SWEEP_STREAM")=="1" and body.update(stream=True, stream_options={"include_usage":True}); print(json.dumps(body))' "${PROMPT_FOR[$want]}" "$MODEL_NAME" > "$T/body"
 
-  # the deadline: from the measured curve when we have one, else whatever the operator set, else generous. The
-  # sub-process that reads the curve can fail or print something that is not a number, and a deadline that was
-  # never computed is not a deadline: both are checked, and the line below says which deadline is in force and why.
-  predicted=""; deadline=""; why=""
-  if [ -z "${A770B_SWEEP_MAX_TIME:-}" ]; then
-    if ! estimate=$(python3 "$here/prompt_budget.py" time --tokens "$toks_expected" --gen 96 ${BENCH:+--bench "$BENCH"} 2>"$T/note"); then
-      why="the deadline estimate exited non-zero"
-    elif ! printf '%s' "$estimate" | grep -qE '^[0-9]+$'; then
-      why="the deadline estimate was not a number ('$estimate')"
-    else
-      deadline="$estimate"
-      predicted=$(sed -n 's/.*prefill \([0-9]*\)s.*/\1/p' "$T/note")
-      echo "  $(cat "$T/note")"
-    fi
+  # a prediction only: it is printed, and never bounds the request
+  predicted=""
+  if [ -n "$BENCH" ] && estimate=$(python3 "$here/prompt_budget.py" time --tokens "$toks_expected" --gen 96 --bench "$BENCH" 2>"$T/note") \
+      && printf '%s' "$estimate" | grep -qE '^[0-9]+$'; then
+    predicted=$(sed -n 's/.*prefill \([0-9]*\)s.*/\1/p' "$T/note")
+    echo "  $(cat "$T/note")"
   fi
-  if [ -z "$deadline" ]; then
-    if [ -n "${A770B_SWEEP_MAX_TIME:-}" ]; then
-      deadline="$A770B_SWEEP_MAX_TIME"
-      echo "  deadline ${deadline}s, set by A770B_SWEEP_MAX_TIME"
-    else
-      deadline="$FIXED_DEADLINE"
-      echo "  deadline ${deadline}s, the fixed generous fallback: $why"
-    fi
-  fi
+  [ "$limit" = 0 ] || echo "  limit ${limit}s, set by A770B_SWEEP_MAX_TIME"
 
   b0=$(kernel_resets_since '-1min')
   vmax=""; ( while :; do u=$(gpu_used_gib 2>/dev/null) || u=""; case "$u" in [0-9]*) echo "$u" ;; esac; sleep 2; done ) 7>&- 9>&- > "$T/vram" & VP=$!
   t0=$(date +%s.%N)
   # -sN so a streamed line is readable when it arrives, not when the body ends. The selftest's curl stub stays the client.
-  read -r toks pms pps dps <<<"$(a770b_curl -sN --max-time "$deadline" -H 'Content-Type: application/json' -d @"$T/body" "$URL/v1/chat/completions" | python3 "$T/read_point.py" "$T/raw" "$A770B_PROJECT/harness/engine_record.py")"
+  : > "$T/crc"
+  read -r toks pms pps dps <<<"$({ a770b_curl -sN --max-time "$limit" -H 'Content-Type: application/json' -d @"$T/body" "$URL/v1/chat/completions"; echo $? > "$T/crc"; } | python3 "$T/read_point.py" "$T/raw" "$A770B_PROJECT/harness/engine_record.py")"
   t1=$(date +%s.%N); kill $VP 2>/dev/null; wait $VP 2>/dev/null
   vmax=$(sort -n "$T/vram" 2>/dev/null | tail -1 || true)
   vram_col="unavailable"; [ -z "$vmax" ] || vram_col="${vmax}GiB"
   R=$(cat "$T/raw" 2>/dev/null || true)
   wall=$(python3 -c "print(round($t1-$t0,1))"); after=$(kernel_resets_since '-1min')
   if [ -z "$R" ]; then
-    # an empty body is the deadline that we set, never a rate failure and never the server's own words
-    echo "$want: NO ANSWER after ${wall}s — the ${deadline}s deadline cut the request off (asked for $toks_expected tokens)"
+    # an empty body is never a rate failure and never the server's own words. 28 is curl's own time-limit code.
+    crc=$(cat "$T/crc" 2>/dev/null || true)
+    if [ "$crc" = 28 ] && [ "$limit" != 0 ]; then
+      why="the ${limit}s limit (A770B_SWEEP_MAX_TIME) cut the request off"
+    else
+      why="the server sent no reply (curl exit ${crc:-unknown})"
+    fi
+    echo "$want: NO ANSWER after ${wall}s — $why (asked for $toks_expected tokens)"
     failed=1
   elif [ "$toks" = "NO_ANSWER" ]; then
     # the server answered with something that is not a completion: its own words, capped
