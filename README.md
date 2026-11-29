@@ -59,6 +59,7 @@ Details that change with new cards, models, and releases live on the project sit
 - [kit-tests.html](https://kanenasingreece.github.io/a770-builder/kit-tests.html) — the packaged coding suite and reference exercises.
 - [running.html](https://kanenasingreece.github.io/a770-builder/running.html) — installation, configuration, and day-to-day operation.
 - [security.html](https://kanenasingreece.github.io/a770-builder/security.html) — what is protected, what is touched on the host, and operator duties.
+- [prerequisites.html](https://kanenasingreece.github.io/a770-builder/prerequisites.html) — operating-system packages you install yourself; they are not part of the skill.
 
 ## License
 
