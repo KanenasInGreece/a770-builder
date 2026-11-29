@@ -202,7 +202,7 @@ A local run fails on the work done, not on elapsed time. Time limits are opt-in:
 
 - The environment variables, one per kind of wait, are listed under "Time limits" in [config/builder.env.example](https://github.com/KanenasInGreece/a770-builder/blob/main/config/builder.env.example). A value that is not a number is refused, so a typing error never means "no limit".
 - Some limits are flags: `--timeout` on `run`, `verify` and `qualify wait`, and `--post-timeout` and `--abort-timeout` on `strata_attach.py probe`.
-- What still ends work without a limit: a server or container that exits, a GPU reset or driver error, the qualification watchdog's rules ([profiling.html](profiling.html#before-and-during-the-run)), and the short bounds on health, model-list and tool calls. The agent's shell tool inside the sandbox also keeps its own default command limit (see [Brief rules](#brief-rules)).
+- What still ends work without a limit: a server or container that exits, a GPU reset or driver error, the qualification watchdog's rules and the other cases named with them on [profiling.html](profiling.html#before-and-during-the-run), and the short bounds on health, model-list and tool calls. The agent's shell tool inside the sandbox also keeps its own default command limit (see [Brief rules](#brief-rules)).
 
 ### Ending a hung load or reply
 
@@ -241,7 +241,7 @@ The start gate, the cap, the free-memory floor and the idle check all take the c
 
 - When `nvtop -s` gives byte figures for the card, they are used.
 - Some cards and drivers (an Arc A770 under `xe`) give only a percentage. Used memory is then the larger of two figures: the resident VRAM that `/proc/<pid>/fdinfo` shows for the processes your user can read (each DRM client once), and `nvtop`'s percentage of the card's total, which also covers the processes you cannot read. `nvtop` truncates that percentage, so one point is added (at most 100): the figure may read up to one point of the card high.
-- This fallback needs `A770B_CARD`. The card's PCI id in [config/cards.json](https://github.com/KanenasInGreece/a770-builder/blob/main/config/cards.json) finds the device (exactly one device may carry it), and its `vram_gib` there is the total. It reads the project's own `config/cards.json` and ignores `A770B_CARDS_FILE`.
+- This fallback needs `A770B_CARD`. The card's PCI id in [config/cards.json](https://github.com/KanenasInGreece/a770-builder/blob/main/config/cards.json) finds the device for the `fdinfo` figure, and its `vram_gib` there is the total. When no device or more than one carries the id, the `fdinfo` figure is left out and the percentage alone is used. It reads the project's own `config/cards.json` and ignores `A770B_CARDS_FILE`.
 - The reading is unknown when there is no usable percentage, when the `fdinfo` sum exceeds the percentage by more than two points of the card, when `A770B_CARD_VRAM_TOTAL` differs from the card's total, when `nvtop -s` exits non-zero, or when `fdinfo` states the card's memory in a form the reader does not know.
 - A figure from the fallback is marked `VRAM source: fdinfo` or `VRAM source: mem_util` in the serve output, `status` and the qualification evidence. An unmarked figure is `nvtop`'s bytes.
 

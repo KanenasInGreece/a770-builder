@@ -16,7 +16,7 @@ The sandbox has a private, empty home directory held in memory, private `/tmp` a
 | The seat | read and write | The one tree of yours the model can change. |
 | The seat's `.git` | read-only | The model reads history and status and can write nothing there. |
 | The OpenCode binary directory | read-only | The coding client. |
-| The rendered client configuration | read-only | The only OpenCode configuration inside; your global one is not mounted. |
+| The rendered client configuration | read-only | The OpenCode configuration the harness renders; your global one is not mounted. |
 | `A770B_OPENCODE_MODELS`, when the file exists | read-only | The client's model list, so none is fetched. |
 | `uv` and its managed Python versions, when present | read-only | The test runner and interpreters. |
 | The warmed `uv` cache | read-only | Copied to a private cache at start, so a run cannot change the one later runs use. |
@@ -35,12 +35,12 @@ The client's data directory starts empty for each run, and the environment is cl
 
 ### The client's own rules
 
-Inside the sandbox, the rendered configuration denies shell commands by default and allows a list, turns off MCP, web fetch and skills, and denies reading `.env` and key files. A run specification can add command patterns, never remove one, and the harness's deny rules are rendered after them ([running.html](running.html#run-specification---spec-specjson)). These rules are a second layer: the boundary is the sandbox.
+Inside the sandbox, the rendered configuration denies shell commands by default and allows a list, turns off MCP, web fetch and skills, and denies its file-read tool `.env` and key files. A run specification can add command patterns, never remove one, and the harness's deny rules are rendered after them ([running.html](running.html#run-specification---spec-specjson)). These rules are a second layer: the boundary is the sandbox.
 
 ## After the model has finished
 
-- The capture reads the seat with Git commands that switch off hooks, filters, pagers, credential helpers and external diff programs. It executes nothing the model wrote.
-- A symlink the model left is named in the report, not followed, and left out of the patch.
+- The capture reads the seat with Git commands that ignore global and system configuration and switch off hooks, LFS filters, pagers, credential helpers, external diff programs and textconv. It executes nothing the model wrote.
+- The host never follows a symlink the model left.
 - The reset removes tracked, untracked and ignored changes, keeping only the harness's own brief copies.
 - `verify` applies the patch to a clean seat and runs the tests in a fresh sandbox. A passing verdict covers those checks, not whether they cover the brief.
 
@@ -58,10 +58,10 @@ Before a container server starts or a benchmark runs in its image, the harness r
 
 The harness runs as you, outside the sandbox.
 
-- **Files.** It reads the model files and hidden tests from `A770B_HIDDEN_ROOT`, writes under `A770B_DATA` (results, logs, the rendered configuration, caches and qualification jobs), creates the API key file, and installs the pinned OpenCode under `A770B_OPENCODE_HOME` when needed. It resets the seat you name.
+- **Files.** It reads model files under `A770B_MODELS` and hidden tests under `A770B_HIDDEN_ROOT`, writes under `A770B_DATA` (results, logs, the rendered configuration, caches and qualification jobs), creates the API key file, and installs the pinned OpenCode under `A770B_OPENCODE_HOME` when needed. It resets the seat you name.
 - **Processes.** It starts and stops its own server containers through `docker`, or the managed Strata process on the host, and creates transient user scopes and units through systemd.
 - **System information.** It reads the kernel log for GPU resets, `nvtop` for VRAM, and where `nvtop` gives only a percentage, the `fdinfo` of processes you can read.
-- **Network.** It talks to the model server, downloads the pinned OpenCode release when none suitable is on `PATH`, and lets `uvx` fetch the benchmark client. `check-update` asks for the latest version only when you run it. `A770B_HEALTH_URL`, when set, is read once before a server starts; `A770B_FRAMEWORK_PORTS` names ports the server must never bind.
+- **Network.** It talks to the model server, and downloads the pinned OpenCode release when none suitable is on `PATH`. `uv` and `uvx` fetch the Python packages the host-side tools need (benchmark client, tokenizer library, warmed cache), and a tokenizer is fetched when you name a Hugging Face id. `check-update` asks for the latest version only when you run it. `A770B_HEALTH_URL`, when set, is read once before a server starts; `A770B_FRAMEWORK_PORTS` names ports the server must never bind.
 
 ## What you must do yourself
 

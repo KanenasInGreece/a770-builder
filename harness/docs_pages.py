@@ -9,8 +9,11 @@ typed into a source. --check writes nothing and exits 1 when a committed page di
 or has no source. A source, registry or link the builder cannot handle exits 2.
 
 Only the Markdown the sources use is rendered: headings, paragraphs, `-` and numbered lists (nested), pipe tables,
-fenced code, inline code, **bold** and [links](url). Anything else that Markdown would treat as markup is an error,
-never passed through. Standard library only; the output depends on the inputs alone.
+fenced code, inline code, **bold** and [links](url). Other constructs are refused rather than passed through as text:
+quotes, `*` and `+` lists, `*` and `_` emphasis, `__bold__`, strikethrough, raw HTML and entities, images, footnotes,
+brackets that are not a link (so reference definitions and shortcut references), setext underlines and rules, closing
+hashes on a heading, indented code, and a pipe inside a code span in a table cell unless written `\\|`. Standard
+library only; the output depends on the inputs alone.
 """
 
 import argparse
@@ -73,13 +76,31 @@ def _check_plain(plain: str, text: str) -> None:
         raise BuildError(f"strikethrough or backslash escape is not supported: {text!r}")
     if re.search(r"&#?\w+;", plain):
         raise BuildError(f"HTML entity is not supported: {text!r}")
-    if re.search(r"(?<!\w)_(?=[^\s_])[^_]*(?<=[^\s_])_(?!\w)", plain):
-        raise BuildError(f"emphasis with `_` is not supported: {text!r}")
-    if "](" in plain or "][" in plain or "![" in plain or "[^" in plain:
-        raise BuildError(f"image, footnote, reference or malformed link: {text!r}")
+    if "[" in plain or "]" in plain:
+        raise BuildError(f"image, footnote, reference or malformed link (a bracket that is not a link): {text!r}")
+
+
+def _check_delimiters(text: str) -> None:
+    """`_` and `~` pair across code spans and links, so they are judged on the whole text, those reduced to a letter."""
+    skeleton, i = [], 0
+    while i < len(text):
+        if text[i] == "`":
+            i = _code_end(text, i) + 1
+            skeleton.append("c")
+        else:
+            skeleton.append(text[i])
+            i += 1
+    bare = re.sub(r"\]\([^()\s]*\)", "]", "".join(skeleton))
+    # an underscore inside a word is text; any other one can open or close emphasis
+    if any(not (m.start() and bare[m.start() - 1].isalnum() and bare[m.end():m.end() + 1].isalnum())
+           for m in re.finditer(r"_+", bare)):
+        raise BuildError(f"emphasis or bold with `_` is not supported: {text!r}")
+    if re.search(r"~(?=[^\s~])[^~]*(?<=[^\s~])~", bare):
+        raise BuildError(f"strikethrough with `~` is not supported: {text!r}")
 
 
 def inline(text: str, in_link: bool = False) -> str:
+    _check_delimiters(text)
     out: list[str] = []
     plain: list[str] = []
 
@@ -141,15 +162,22 @@ def slug(heading: str) -> str:
 def _cells(line: str) -> list[str]:
     if not line.endswith("|"):
         raise BuildError(f"table row without a closing pipe: {line!r}")
-    cells, start, i = [], 1, 1
+    cells, cell, i = [], "", 1
     while i < len(line):
-        if line[i] == "`":
-            i = _code_end(line, i) + 1
+        if line.startswith("\\|", i):  # the one escape a table needs, inside a code span too
+            cell += "|"
+            i += 2
             continue
         if line[i] == "|":
-            cells.append(line[start:i].strip())
-            start = i + 1
+            if cell.count("`") % 2:
+                raise BuildError(f"a pipe inside a code span in a table cell must be written \\|: {line!r}")
+            cells.append(cell.strip())
+            cell = ""
+        else:
+            cell += line[i]
         i += 1
+    if cell:
+        raise BuildError(f"table row without a closing pipe: {line!r}")
     return cells
 
 
@@ -206,6 +234,8 @@ class Page:
             heading = _HEADING.fullmatch(line)
             if heading:
                 level, text = len(heading.group(1)), heading.group(2)
+                if re.search(r"(?:^|\s)#+$", text):
+                    raise BuildError(f"{self.name}: closing hashes on a heading are not supported: {line!r}")
                 if level == 1:
                     if self.title:
                         raise BuildError(f"{self.name}: a second top-level heading")
@@ -231,7 +261,7 @@ class Page:
         return out
 
     def _refuse(self, line: str) -> None:
-        if re.match(r"(?:>|[*+] |#|<|~~~|(?:-{3,}|={3,}|\*{3,}|_{3,})\s*$|\d+\) )", line):
+        if re.match(r"(?:>|[*+] |#|<|~~~|(?:[-=]+|\*{3,}|_{3,})\s*$|\d+\) )", line):
             raise BuildError(f"{self.name}: unsupported Markdown: {line!r}")
         if line.endswith("  ") and line.strip():
             raise BuildError(f"{self.name}: trailing-space line break is not supported: {line!r}")
@@ -532,6 +562,15 @@ def check(root: Path, built: dict[str, str]) -> list[str]:
 
 
 def main(argv=None) -> int:
+    """Exit 2 on anything the build did not expect, so that it never reads as the 1 of a stale page."""
+    try:
+        return _main(argv)
+    except Exception as exc:
+        print(f"docs_pages: unexpected error: {exc!r}", file=sys.stderr)
+        return 2
+
+
+def _main(argv) -> int:
     parser = argparse.ArgumentParser(description="Build docs/*.html from docs/src and the profiles registry")
     parser.add_argument("--check", action="store_true", help="Write nothing; exit 1 when the committed pages differ")
     parser.add_argument("--root", default=str(REPO_ROOT), help="Project root to read and write")

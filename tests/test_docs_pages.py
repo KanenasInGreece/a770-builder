@@ -157,12 +157,36 @@ def test_registry_and_source_text_is_escaped(tmp_path):
     "[gone](#no-such-heading)", "```\nunclosed", "~~~\nfence\n~~~", "| a |\nno rule", "| a | b |\n|---|---|\n| 1 |",
     "text\n---", "    indented code", "an `unclosed span", "**unclosed bold", "- item\nlazy continuation",
     "##### too deep", "<!-- generated: nothing -->", "a &amp; entity", "hard break  \nnext",
+    "some __bold__ here", "_emphasis with `code` inside_", "__bold [link](running.html)__", "a ~strike~ here",
+    "~struck `code`~", "[label]: https://example.org", "a [shortcut] reference", "[collapsed][]",
+    "text\n-", "text\n=", "text\n  -", "## Heading ##", "## Heading #",
+    "| a |\n|---|\n| `x|y` |", "| `a|b` | c |\n|---|---|\n| 1 | 2 |",
 ])
 def test_unsupported_markdown_fails(tmp_path, markdown):
     copy = tree(tmp_path)
     (copy / "docs" / "src" / "zz.md").write_text(f"# Title\n\n{markdown}\n", encoding="utf-8")
     with pytest.raises(docs_pages.BuildError):
         docs_pages.build(copy)
+
+
+def test_ordinary_underscores_tildes_hashes_and_escaped_pipes_render(tmp_path):
+    copy = tree(tmp_path)
+    (copy / "docs" / "src" / "zz.md").write_text(
+        "# Title about C#\n\nkit_version is ~5 or ~6, in `~/x` and `__init__`.\n\n| `a\\|b` | c \\| d |\n|---|---|\n| 1 | 2 |\n",
+        encoding="utf-8")
+    page = docs_pages.build(copy)["zz.html"]
+    assert "Title about C#</h1>" in page
+    assert "kit_version is ~5 or ~6, in <code>~/x</code> and <code>__init__</code>." in page
+    assert "<th><code>a|b</code></th><th>c | d</th>" in page
+
+
+def test_an_unexpected_exception_exits_2(monkeypatch, capsys):
+    def boom(root):
+        raise KeyError("surprise")
+
+    monkeypatch.setattr(docs_pages, "build", boom)
+    assert docs_pages.main(["--check"]) == 2
+    assert "unexpected error" in capsys.readouterr().err
 
 
 def test_list_items_keep_nesting_code_and_paragraphs(tmp_path):

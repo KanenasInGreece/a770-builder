@@ -47,7 +47,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <tr><td>The seat</td><td>read and write</td><td>The one tree of yours the model can change.</td></tr>
 <tr><td>The seat&#x27;s <code>.git</code></td><td>read-only</td><td>The model reads history and status and can write nothing there.</td></tr>
 <tr><td>The OpenCode binary directory</td><td>read-only</td><td>The coding client.</td></tr>
-<tr><td>The rendered client configuration</td><td>read-only</td><td>The only OpenCode configuration inside; your global one is not mounted.</td></tr>
+<tr><td>The rendered client configuration</td><td>read-only</td><td>The OpenCode configuration the harness renders; your global one is not mounted.</td></tr>
 <tr><td><code>A770B_OPENCODE_MODELS</code>, when the file exists</td><td>read-only</td><td>The client&#x27;s model list, so none is fetched.</td></tr>
 <tr><td><code>uv</code> and its managed Python versions, when present</td><td>read-only</td><td>The test runner and interpreters.</td></tr>
 <tr><td>The warmed <code>uv</code> cache</td><td>read-only</td><td>Copied to a private cache at start, so a run cannot change the one later runs use.</td></tr>
@@ -65,11 +65,11 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>Where a transient user scope can be created, the sandbox runs in one under <code>a770b-sandbox.slice</code>, so an out-of-memory kill is recorded; the harness sets no memory, CPU or task limit on it. Where it cannot, the script says <code>isolation=none</code>; the <code>bubblewrap</code> boundary above is the same.</li>
 </ul>
 <h3 id="the-clients-own-rules">The client&#x27;s own rules</h3>
-<p>Inside the sandbox, the rendered configuration denies shell commands by default and allows a list, turns off MCP, web fetch and skills, and denies reading <code>.env</code> and key files. A run specification can add command patterns, never remove one, and the harness&#x27;s deny rules are rendered after them (<a href="running.html#run-specification---spec-specjson">running.html</a>). These rules are a second layer: the boundary is the sandbox.</p>
+<p>Inside the sandbox, the rendered configuration denies shell commands by default and allows a list, turns off MCP, web fetch and skills, and denies its file-read tool <code>.env</code> and key files. A run specification can add command patterns, never remove one, and the harness&#x27;s deny rules are rendered after them (<a href="running.html#run-specification---spec-specjson">running.html</a>). These rules are a second layer: the boundary is the sandbox.</p>
 <h2 id="after-the-model-has-finished">After the model has finished</h2>
 <ul>
-<li>The capture reads the seat with Git commands that switch off hooks, filters, pagers, credential helpers and external diff programs. It executes nothing the model wrote.</li>
-<li>A symlink the model left is named in the report, not followed, and left out of the patch.</li>
+<li>The capture reads the seat with Git commands that ignore global and system configuration and switch off hooks, LFS filters, pagers, credential helpers, external diff programs and textconv. It executes nothing the model wrote.</li>
+<li>The host never follows a symlink the model left.</li>
 <li>The reset removes tracked, untracked and ignored changes, keeping only the harness&#x27;s own brief copies.</li>
 <li><code>verify</code> applies the patch to a clean seat and runs the tests in a fresh sandbox. A passing verdict covers those checks, not whether they cover the brief.</li>
 </ul>
@@ -84,10 +84,10 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <h2 id="what-the-harness-touches-on-the-host">What the harness touches on the host</h2>
 <p>The harness runs as you, outside the sandbox.</p>
 <ul>
-<li><strong>Files.</strong> It reads the model files and hidden tests from <code>A770B_HIDDEN_ROOT</code>, writes under <code>A770B_DATA</code> (results, logs, the rendered configuration, caches and qualification jobs), creates the API key file, and installs the pinned OpenCode under <code>A770B_OPENCODE_HOME</code> when needed. It resets the seat you name.</li>
+<li><strong>Files.</strong> It reads model files under <code>A770B_MODELS</code> and hidden tests under <code>A770B_HIDDEN_ROOT</code>, writes under <code>A770B_DATA</code> (results, logs, the rendered configuration, caches and qualification jobs), creates the API key file, and installs the pinned OpenCode under <code>A770B_OPENCODE_HOME</code> when needed. It resets the seat you name.</li>
 <li><strong>Processes.</strong> It starts and stops its own server containers through <code>docker</code>, or the managed Strata process on the host, and creates transient user scopes and units through systemd.</li>
 <li><strong>System information.</strong> It reads the kernel log for GPU resets, <code>nvtop</code> for VRAM, and where <code>nvtop</code> gives only a percentage, the <code>fdinfo</code> of processes you can read.</li>
-<li><strong>Network.</strong> It talks to the model server, downloads the pinned OpenCode release when none suitable is on <code>PATH</code>, and lets <code>uvx</code> fetch the benchmark client. <code>check-update</code> asks for the latest version only when you run it. <code>A770B_HEALTH_URL</code>, when set, is read once before a server starts; <code>A770B_FRAMEWORK_PORTS</code> names ports the server must never bind.</li>
+<li><strong>Network.</strong> It talks to the model server, and downloads the pinned OpenCode release when none suitable is on <code>PATH</code>. <code>uv</code> and <code>uvx</code> fetch the Python packages the host-side tools need (benchmark client, tokenizer library, warmed cache), and a tokenizer is fetched when you name a Hugging Face id. <code>check-update</code> asks for the latest version only when you run it. <code>A770B_HEALTH_URL</code>, when set, is read once before a server starts; <code>A770B_FRAMEWORK_PORTS</code> names ports the server must never bind.</li>
 </ul>
 <h2 id="what-you-must-do-yourself">What you must do yourself</h2>
 <ul>
