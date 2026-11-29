@@ -1477,10 +1477,10 @@
         ]
       },
       "fit": {
-        "code": "SUITE-1@2: 3 of 3 counted stages passed, mean wall 283.0 s, all three reference exercises failed (qualification 2026-11-29; two earlier runs at the same serve settings passed 2 of 3 counted stages)",
+        "code": "SUITE-1@2: 3 of 3 counted stages passed, mean wall 283.0 s, all three reference exercises failed (qualification 2026-11-29); over three runs at these serve settings counted stages passed 7 of 9, the frontend stage failing in two",
         "write": "not measured"
       },
-      "use_for": "Bounded coding tasks with tests on one B70, using the Intel LLM Scaler 1.5 CA-refreshed image. Served at 122,880 tokens with a 32,000-token output limit, which leaves a 90,880-token prompt window, and one request at a time. Counted stages took 224 to 319 s; the largest request of a counted stage was 46,718 prompt tokens (56,789 in a reference exercise), so the 100,000-token depth rests on the depth probe and speed readings, not on a coding task. Check the result: all three reference exercises failed, and the counted stages passed 3 of 3 here but 2 of 3 in each of two earlier runs at the same serve settings. GPU memory was 28.76 GiB after load and reached 29.58 GiB during the run, above the 28.8 GiB cap. Host RAM overhead was not measured.",
+      "use_for": "Bounded coding tasks with tests on one B70, using the Intel LLM Scaler 1.5 CA-refreshed image. Served at 122,880 tokens with a 32,000-token output limit, which leaves a 90,880-token prompt window, and one request at a time. Counted stages took 224 to 319 s; the largest request of a counted stage was 46,718 prompt tokens (56,789 in a reference exercise), so the 100,000-token depth rests on the depth probe and speed readings, not on a coding task. Check the result: all three reference exercises failed, and over three runs at these serve settings counted stages passed 7 of 9, the frontend stage failing in two. GPU memory was 28.76 GiB after load and reached 29.58 GiB during the run, above the 28.8 GiB cap. Host RAM overhead was not measured.",
       "requests": {
         "max_prompt_tokens": 46718,
         "max_completion_tokens": 1096,
