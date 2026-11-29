@@ -59,10 +59,10 @@ Other options: `--stages a,b` selects kit stages, `--refs-repeat N` repeats the 
 
 ### Before and during the run
 
-- `start` refuses while the card lock is held or a run is in flight. It also refuses a served context whose room beside the output limit cannot hold the kit's prompt plus 25% headroom, unless the suite is skipped. The prompt figure is the row's `requests.max_prompt_tokens` when it has one; otherwise the opening prompts of the selected stages are counted with the tokenizer, which includes a reference exercise only when `--stages` names it. `A770B_QUALIFY_KIT_PROMPT_TOKENS` replaces both.
+- `start` refuses while the card lock is held or a run is in flight. It also refuses a served context whose room beside the output limit cannot hold the kit's prompt plus 25% headroom, unless the suite is skipped. In the same way it refuses when that prompt figure is unknown: no row peak, no override and no tokenizer to count with. The prompt figure is the row's `requests.max_prompt_tokens` when it has one; otherwise the opening prompts of the selected stages are counted with the tokenizer, which includes a reference exercise only when `--stages` names it. `A770B_QUALIFY_KIT_PROMPT_TOKENS` replaces both.
 - The job runs as a systemd user unit where available, otherwise as a detached process.
 - It checks for free space (2 GiB on `A770B_DATA`, `A770B_QUALIFY_MIN_FREE_GIB`) and the engine's image or runtime, serves the model, makes a smoke test with one tool call, then measures speed, the window sweep and the depth probe, stops the server, and runs the kit in a scratch seat inside the job directory. A model that does not load ends the job; a later measurement that fails is recorded and the run goes on.
-- While the kit runs, a watchdog stops a stage that repeats the same prose without editing for 15 minutes, makes no edit for 3 hours, or has a request in flight with no engine output for 10 one-minute polls, and ends the suite on a driver or engine error in the container log. A long stage by itself is only logged. Strata's logs are not scanned.
+- While the kit runs, a watchdog stops a stage that repeats the same prose without editing for 15 minutes. On llama.cpp and vLLM it also stops a stage that makes no edit for 3 hours while the engine is still producing output, or that has a request in flight with no engine output for 10 one-minute polls. A driver or engine error in a container log ends the suite. A long stage by itself is only logged. On managed Strata, whose logs are not scanned, only the repeated-prose rule applies.
 - `A770B_QUALIFY_PRE` and `A770B_QUALIFY_POST` name optional executables for another service that shares the card; each receives the job directory. A failing pre-hook fails the job before it uses the card, and the post-hook runs whenever the pre-hook was started.
 - A job on managed Strata that falls below the host-memory floor ends as a floor stop, which is not graded as a model failure.
 
@@ -74,7 +74,7 @@ The report holds named checks, the measurements with the depth each was taken at
 
 ### Exporting a row
 
-`export` writes `profile-row.json` and `profile-row.json.todo.json` into the job directory, or at `--out`, which must be outside the project. It refuses when a required statistic is missing; `--allow-incomplete` writes the row anyway and lists what is missing. The row is checked against the registry's rules on a scratch copy.
+`export` writes `profile-row.json` and `profile-row.json.todo.json` into the job directory. With `--out <file>`, which must be outside the project, it writes `<file>` and `<file>.todo.json`. It refuses when a required statistic is missing; `--allow-incomplete` writes the row anyway and lists what is missing. The row is checked against the registry's rules on a scratch copy.
 
 - **The row carries** the model's file or directory name, the serve settings, the measured VRAM, host buffers, speed (with the benchmark's measurement options only, no paths or URLs), far end, delivered speed, [request figures](kit-tests.html#running-the-kit), depth probe, kit stages and totals, the measured tasks, the useful window and the instrument.
 - **You write** the fields left as `__TODO__` and those the todo file lists, such as the source, quantisation, sampling, `use_for` and published capability numbers.
@@ -108,7 +108,7 @@ python3 harness/prompt_budget.py fit --corpus "$A770B_CORPUS_FILE" --target 8192
 bash harness/depth_probe.sh 8192 --base-url http://127.0.0.1:PORT --tokenize openai --model NAME --tokenizer /path/to/model
 ```
 
-The tokenizer is a model directory or a Hugging Face id, never the served name. An SGLang ladder starts its own server from `compose/b70-sglang.yaml`. `qualify` does not attach to a server that is already up.
+The tokenizer is a model directory or a Hugging Face id, never the served name. An SGLang ladder starts its own server from `compose/b70-sglang.yaml`. `qualify` takes no server address: it starts the profile's server, or reuses one already serving that profile.
 
 For Strata, prepare the runtime as described in [running.html](running.html#managed-native-strata-engine-strata). A Strata row, in the registry or in a `--profiles-file`, goes through `qualify`; for the other ways, follow [kit/PROFILE.md](https://github.com/KanenasInGreece/a770-builder/blob/main/kit/PROFILE.md#a-managed-strata-candidate) for a managed candidate or [its attached section](https://github.com/KanenasInGreece/a770-builder/blob/main/kit/PROFILE.md#an-attached-strata-candidate) for an external endpoint. A managed Strata ladder holds one server through every rung, so it refuses `--reviewer` and refuses engine flags in `--extra` (they belong in the prepared config). For an attached endpoint, run the probe once before any long prompt, and run the sweep and the depth probe only after it passes:
 

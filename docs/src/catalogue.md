@@ -20,7 +20,7 @@ Every number names the context or depth it was measured at, because the same mod
 - **Decode / prefill at 8k.** Tokens per second at an 8,192-token prompt. A dash means that pair was not measured, not that it was zero.
 - **Decode / prefill at far end.** The same pair at the deepest prompt the row's window sweep measured, with that depth named.
 - **Measured on.** The card, engine, build and backend.
-- **Instrument.** The task test the row was graded on, with its version. Together with `measured_on` it decides comparability: two rows compare only when both match, so rows graded on two kit versions are not compared ([kit-tests.html](kit-tests.html#kit_version-and-comparability)).
+- **Instrument.** The task test the row was graded on, with its version. What makes two rows comparable is on [kit-tests.html](kit-tests.html#kit_version-and-comparability).
 
 Rows whose instrument begins `seat:` were graded on an earlier single-task instrument, not the kit; their task results compare only with each other. `bash skills/local-build/scripts/local-build.sh profiles --name <profile>` prints a row's full card, including `use_for`, `evidence`, `fit`, `sampling`, the kernel evidence where measured, and the computed `builder_class` and `comparable_with`. Field meanings are in [kit/PROFILE.md](https://github.com/KanenasInGreece/a770-builder/blob/main/kit/PROFILE.md).
 
