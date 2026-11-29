@@ -3,6 +3,7 @@
 # Calls llama-benchy with uvx. This tree does not contain that program.
 #   bench_http.sh --base-url URL --served-model-name NAME --tokenizer PATH [--save-result FILE] [--dry-run]
 # --tokenizer is a model directory or a Hugging Face id. It must not be the served name.
+# A request has no time limit unless A770B_BENCH_HTTP_MAX_TIME (seconds) sets one; see bench_benchy.py.
 # --dry-run prints the command and does not call uvx, the network, or the GPU.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -73,7 +74,9 @@ key=""
 if [ "$dry" != 1 ]; then
   key=$(a770b_api_key) || { echo "⛔ cannot read the API key file $A770B_API_KEY_FILE" >&2; exit 2; }
 fi
-cmd=(uvx llama-benchy
+check_limit_vars A770B_BENCH_HTTP_MAX_TIME || exit 2
+# llama-benchy through the wrapper that lifts its fixed one-hour limit; the recorded line names it.
+cmd=(uvx --from llama-benchy python "$here/bench_benchy.py"
   --base-url "$bench_base"
   --served-model-name "$served"
   --model "$served"

@@ -130,8 +130,8 @@ ARGS=(
 [ -d "$HOME/.local/share/uv/python" ] && ARGS+=(--ro-bind "$HOME/.local/share/uv/python" "$HOME/.local/share/uv/python")
 # verify (no bridge) kills the whole scope. build continues so the offending
 # process is the one that dies and the command can still report the failure.
-policy=continue
-[ "${A770B_NO_BRIDGE:-0}" = 1 ] && policy=kill
+policy="continue"
+[ "${A770B_NO_BRIDGE:-0}" = 1 ] && policy="kill"
 unit="a770b-sbx-$$-$RANDOM.scope"
 probe="a770b-sbx-probe-$$-$RANDOM.scope"
 isolation=scope

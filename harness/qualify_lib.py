@@ -25,6 +25,7 @@ import tempfile
 import time
 
 import profiling_contract
+import prompt_budget
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
@@ -294,7 +295,7 @@ def _token_counts(tokenizer_json: str, texts: list[str]) -> list[int] | None:
             input=json.dumps({"tokenizer": tokenizer_json, "texts": texts}),
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=prompt_budget.limit_seconds("A770B_TOKENIZE_MAX_TIME"),
             env={**os.environ, "A770B_QUALIFY_TOKENIZERS_CHILD": "1"},
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -1995,8 +1996,8 @@ def summarise(job: str, abort_reason: str | None = None) -> dict:
             if isinstance(s, dict)
         ],
         "speed": rendered_speed,
-        "vram_after_load": _figure(vram, "GiB", depth, "serve evidence") if isinstance(vram, (int, float)) else unknown("GiB", "no reading", "serve evidence"),
-        "vram_peak": _figure(collected.get("vram_peak"), "GiB", depth, "nvtop") if isinstance(collected.get("vram_peak"), (int, float)) else unknown("GiB", "no reading", "nvtop"),
+        "vram_after_load": _figure(vram, "GiB", depth, _vram_origin("serve evidence", collected.get("vram_source"))) if isinstance(vram, (int, float)) else unknown("GiB", "no reading", "serve evidence"),
+        "vram_peak": _figure(collected.get("vram_peak"), "GiB", depth, _vram_origin("nvtop", collected.get("vram_peak_source"))) if isinstance(collected.get("vram_peak"), (int, float)) else unknown("GiB", "no reading", "nvtop"),
         "vram_cap": _figure(cap, "GiB", depth, "serve evidence") if isinstance(cap, (int, float)) else unknown("GiB", "cap not in serve evidence", "serve evidence"),
         "load_time_s": _figure(collected.get("load_s"), "s", depth, "serve") if isinstance(collected.get("load_s"), (int, float)) else unknown("s", "no load time", "serve"),
         "depth_score": collected.get("depth_score", "unknown"),
@@ -3508,6 +3509,16 @@ def _merge_suite(previous: dict, body: dict) -> dict:
     return merged
 
 
+_VRAM_SOURCES = {"fdinfo": "fdinfo drm-resident-vram0", "mem_util": "nvtop mem_util x card total"}
+
+
+def _vram_origin(default: str, tag) -> str:
+    """The source of a VRAM figure: default for nvtop byte figures, else the fallback that gave it."""
+    if tag not in _VRAM_SOURCES:
+        return default
+    return f"{default}: {_VRAM_SOURCES[tag]}" if default != "nvtop" else _VRAM_SOURCES[tag]
+
+
 def _parse_serve(text: str, rc: int) -> dict:
     """serve_compose.sh prints prose. A healthy start names the container and the VRAM line."""
     body: dict = {}
@@ -3525,6 +3536,9 @@ def _parse_serve(text: str, rc: int) -> dict:
     if found:
         body["vram_after_load"] = float(found.group(1))
         body["vram_cap"] = float(found.group(2))
+        source = re.search(r"VRAM after load:[^\n]*\(VRAM source: (fdinfo|mem_util)\)", text or "")
+        if source:
+            body["vram_source"] = source.group(1)
     times = re.findall(r"^phase_s\s+(\d+)\s*$", text or "", re.MULTILINE)
     if times:
         body["load_s"] = int(times[-1])
@@ -3648,6 +3662,26 @@ def _vram_peak(job: str):
     except OSError:
         return None
     return peak
+
+
+def _vram_peak_source(job: str):
+    """The source tag of the highest sample; None when nvtop's byte figures gave it."""
+    path = os.path.join(job, "evidence", "vram-samples.txt")
+    if not os.path.isfile(path) or os.path.islink(path):
+        return None
+    peak = source = None
+    try:
+        for line in open(path, encoding="utf-8", errors="replace"):
+            parts = line.split()
+            try:
+                value = float(parts[-1])
+            except (ValueError, IndexError):
+                continue
+            if len(parts) >= 2 and (peak is None or value > peak):
+                peak, source = value, parts[1] if len(parts) == 3 else None
+    except OSError:
+        return None
+    return source
 
 
 def _plan_engine(job: str) -> str:
@@ -3842,6 +3876,9 @@ def assemble(job: str) -> None:
     peak = _vram_peak(job)
     if peak is not None:
         collected["vram_peak"] = peak
+    for key, tag in (("vram_source", serve.get("vram_source")), ("vram_peak_source", _vram_peak_source(job))):
+        if tag:
+            collected[key] = tag
     if collected.get("ram_gb_extra") is None:
         ram = _ram_from_evidence(job, collected.get("load_ok") is True)
         if ram is not None:

@@ -533,12 +533,15 @@ if os.path.isfile(idle_path) and not os.path.islink(idle_path):
             body["idle_gib"] = float(idle_text[-1])
     except (OSError, ValueError):
         pass
-script = "source " + json.dumps(os.path.join(here, "env.sh")) + " && source " + json.dumps(os.path.join(here, "guard.sh")) + " && gpu_used_gib"
+script = "source " + json.dumps(os.path.join(here, "env.sh")) + " && source " + json.dumps(os.path.join(here, "guard.sh")) + " && gpu_used_gib tagged"
 try:
     used = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=15)
     text = (used.stdout or "").strip()
     if used.returncode == 0 and text and text != "unavailable":
-        body["vram_gib"] = float(text)
+        *source, figure = text.split()
+        body["vram_gib"] = float(figure)
+        if source:
+            body["vram_source"] = source[0]
 except (OSError, subprocess.TimeoutExpired, ValueError):
     pass
 path = os.path.join(job, "evidence", "card.json")
@@ -763,7 +766,8 @@ prepare_serve_env() {
   esac
   [ -n "$KV" ] && export KV_K=$KV
   [ -n "$KV_V" ] && export KV_V=$KV_V
-  export REASONING=$(pget reasoning)
+  REASONING=$(pget reasoning)
+  export REASONING
   export_thinking
   if [ -n "$backend" ]; then
     export A770B_SERVED_BACKEND=$backend
@@ -837,8 +841,9 @@ write_engine_evidence() {
 note_serve_vram() {
   # llama.cpp already prints this line. Strata and a reused container do not.
   [ -f "$job/phases/serve.log" ] && [ ! -L "$job/phases/serve.log" ] && grep -q "VRAM after load:" "$job/phases/serve.log" && return 0
-  local used cap pointer target from_file
-  used=$(gpu_used_gib 2>/dev/null || true)
+  local used cap pointer target from_file src_note=""
+  used=$(gpu_used_gib tagged 2>/dev/null || true)
+  case "$used" in *" "*) src_note=" (VRAM source: ${used% *})"; used=${used##* } ;; esac
   case "$used" in
     ''|unavailable|*[!0-9.]*) return 0 ;;
   esac
@@ -853,7 +858,7 @@ note_serve_vram() {
   fi
   [ -n "$cap" ] || return 0
   refuse_link "$job/phases/serve.log" || return 0
-  printf 'VRAM after load: %s GiB ≤ configured %s GiB\n' "$used" "$cap" >> "$job/phases/serve.log"
+  printf 'VRAM after load: %s GiB ≤ configured %s GiB%s\n' "$used" "$cap" "$src_note" >> "$job/phases/serve.log"
   "${py[@]}" apply-phase --job "$job" --phase serve --rc 0 < "$job/phases/serve.log" >/dev/null || true
 }
 
@@ -937,7 +942,7 @@ start_observers() {
     trap - TERM INT EXIT
     exec 7>&- 9>&-
     while [ -f "$job/VRAM_SAMPLE" ]; do
-      used=$(gpu_used_gib 2>/dev/null || true)
+      used=$(gpu_used_gib tagged 2>/dev/null || true)
       printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${used:-unavailable}" >> "$job/evidence/vram-samples.txt"
       sleep 5
     done
@@ -1078,7 +1083,7 @@ record_unmeasured() {
 sample_idle() {
   local used
   refuse_link "$job/evidence/idle.txt" || return 0
-  used=$(gpu_used_gib 2>/dev/null || true)
+  used=$(gpu_used_gib tagged 2>/dev/null || true)
   printf '%s\n' "${used:-unavailable}" > "$job/evidence/idle.txt"
 }
 
@@ -1136,10 +1141,8 @@ measure_depth() {
 run_phases() {
   local engine model image rc=0
   engine=$(pget engine)
-  model=$(pget model)
   GGUF=$(pget gguf)
   CTX=$(pget ctx)
-  MODEL=$model
   KV=$(pget kv)
   KV_V=$(pget kv_v)
   EXTRA=$(pget extra | paste -sd ' ' -)
@@ -1227,6 +1230,13 @@ run_phases() {
   # A floor written during a failed serve is the outcome. load is only the
   # reason when the floor file is still empty.
   if floor_stop_phase; then
+    return
+  fi
+  # A load someone ended with stop is a stopped job, not a failed serve. The log is read whatever the status: a
+  # reload that rolled back returns 0 on another profile.
+  if [ -f "$job/phases/serve.log" ] && [ ! -L "$job/phases/serve.log" ] \
+      && grep -qE 'ended by a stop request|a stop request ended the wait' "$job/phases/serve.log"; then
+    plain_trunc "$job/STOP_REQUESTED" || { fail_job load; return; }
     return
   fi
   if [ "$serve_rc" != 0 ]; then
@@ -1456,6 +1466,8 @@ use_systemd() {
 
 cmd_start() {
   local dry=0 fore=0 arg
+  # before the job: a mistyped limit must not surface hours into the run
+  check_limit_vars || return 2
   for arg in "$@"; do
     [ "$arg" = --dry-run ] && dry=1
     [ "$arg" = --foreground ] && fore=1
@@ -1492,6 +1504,7 @@ cmd_start() {
     die "refusing a symlink in the job path"
   fi
   id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["job_id"])' "$tmp")
+  # shellcheck disable=SC2174  # only the job root takes 0700; its parent already exists (mkdir above)
   mkdir -p -m 0700 "$root"
   job=$root/$id
   if [ -e "$job" ]; then
@@ -1562,7 +1575,8 @@ cmd_wait() {
   [ $# -ge 1 ] || die "wait needs a job"
   local id=$1
   shift
-  local timeout=86400
+  # no limit unless the caller passes --timeout. A runner that died reads as lost.
+  local timeout=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --timeout)
@@ -1573,22 +1587,24 @@ cmd_wait() {
       *) die "unknown qualify option $1" ;;
     esac
   done
-  case "$timeout" in
-    ''|*[!0-9]*) die "timeout must be a positive integer" ;;
-  esac
-  [ "$timeout" -ge 1 ] || die "timeout must be a positive integer"
+  if [ -n "$timeout" ]; then
+    case "$timeout" in
+      *[!0-9]*) die "timeout must be a positive integer" ;;
+    esac
+    [ "$timeout" -ge 1 ] || die "timeout must be a positive integer"
+  fi
   job=$(job_path "$id") || exit 2
   [ -d "$job" ] && [ ! -L "$job" ] || die "no such job"
   local start now state
   start=$(date +%s)
   while true; do
-    state=$(${py[@]} status-show --job "$job" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))')
+    state=$("${py[@]}" status-show --job "$job" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))')
     case "$state" in
       finished) exit 0 ;;
       failed|lost|stopped) exit 4 ;;
     esac
     now=$(date +%s)
-    if [ $((now - start)) -ge "$timeout" ]; then exit 124; fi
+    if [ -n "$timeout" ] && [ $((now - start)) -ge "$timeout" ]; then exit 124; fi
     sleep 0.2
   done
 }
@@ -1718,7 +1734,7 @@ cmd_stop() {
   local start_s now state
   start_s=$(date +%s)
   while true; do
-    state=$(${py[@]} status-show --job "$job" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))')
+    state=$("${py[@]}" status-show --job "$job" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))')
     case "$state" in
       finished|failed|lost|stopped) exit 0 ;;
     esac
@@ -1743,9 +1759,9 @@ cmd_list() {
 }
 
 [ $# -ge 1 ] || usage
-cmd=$1
+sub=$1
 shift
-case "$cmd" in
+case "$sub" in
   start) cmd_start "$@" ;;
   run)
     [ "${1:-}" = --job ] || die "run needs --job"

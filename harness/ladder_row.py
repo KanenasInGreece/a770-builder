@@ -159,7 +159,7 @@ m = re.search(r'depth probe at \d+: (\d)/3', depth_text)
 if m:
     depth_score = int(m.group(1))
 depth_pass = None if depth_score is None else depth_score >= 2
-# "not measured" is not a score of zero: the server turned the prompt down or the deadline cut it off, so the model
+# "not measured" is not a score of zero: the server turned the prompt down or never replied, so the model
 # was never asked. Left as None, it stops the 8,000 cap below from writing a useful_ctx nobody measured.
 m_nm = re.search(r'depth probe at \d+: not measured — (.+)', depth_text)
 depth_not_measured = m_nm.group(1).strip() if m_nm else None
