@@ -971,7 +971,7 @@ doctor(){
 }
 # report_records — what harness/report.py judges, one tab-separated record per line, read through the same loaders
 # serve uses: env.sh's profile variables, _profile_engine, select_serve_envelope and _value_for. Only the named
-# settings leave this shell, so no key or token is passed on.
+# settings are written as records, and report.py prints no key or token; its process still inherits the environment.
 report_records(){ local var p m be
   for var in A770B_CARD A770B_CARD_MODE A770B_CARD_VRAM_TOTAL A770B_VRAM_CAP_GIB A770B_MODELS A770B_PROFILES_FILE \
       A770B_DOCKER A770B_GPU_MATCH A770B_VK_DEVICE_SELECT A770B_HOST A770B_PORT A770B_FRAMEWORK_PORTS A770B_ALLOW_NO_NVTOP; do

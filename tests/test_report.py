@@ -44,7 +44,8 @@ class Host:
         node = tmp_path / "node"
         node.write_text("")
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("A770B_", "DOCKER_", "CONTAINER_HOST", "PYTHONDONTWRITEBYTECODE"))}
+                    if not k.startswith(("A770B_", "DOCKER_", "CONTAINER", "PODMAN_", "NOVICT",
+                                         "PYTHONDONTWRITEBYTECODE"))}
         self.env.update(
             PATH=f"{bin_}:{self.env['PATH']}", HOME=str(tmp_path / "home"), XDG_CONFIG_HOME=str(tmp_path / "xdg"),
             A770B_PROJECT=str(self.project), A770B_DATA=str(tmp_path / "data"), A770B_CARD="a770",
@@ -145,6 +146,65 @@ def test_a_refused_image_is_named_as_refused(host):
     report = host.report(A770B_LLAMA_IMAGE=f"example.invalid/llama@sha256:{REFUSED}")
     assert "serve refuses it" in engine(report, "llama.cpp", "vulkan")["reasons"][0]
     assert host.docker_calls() == []
+
+
+@pytest.mark.parametrize("variable", ["A770B_VLLM_IMAGE", "A770B_SGLANG_IMAGE"])
+def test_a_refused_image_of_another_engine_stops_every_container_engine(host, variable):
+    host.weights(ROWS[QWEN]["model"])
+    report = host.report(**{variable: f"example.invalid/other@sha256:{REFUSED}"})
+    for name, backend in (("llama.cpp", "vulkan"), ("llama.cpp", "sycl"), ("vllm", "vllm"), ("sglang", "sglang")):
+        assert any("serve refuses it" in r for r in engine(report, name, backend)["reasons"]), backend
+    assert names(report, "runnable") == []
+
+
+def test_a_vllm_rows_own_image_replaces_the_default_one(host):
+    rows = json.loads((ROOT / "config" / "registry" / "b70.inference.json").read_text(encoding="utf-8"))["profiles"]
+    own = [n for n, r in rows.items() if r["backend"] == "vllm" and r.get("vllm_image")]
+    default = [n for n, r in rows.items() if r["backend"] == "vllm" and not r.get("vllm_image")]
+    assert own and default
+    report = host.report(A770B_CARD="b70", A770B_CARD_MODE="inference",
+                         A770B_VLLM_IMAGE=f"example.invalid/vllm@sha256:{REFUSED}")
+    reasons = {r["profile"]: r["engine_reasons"] for r in report["profiles"]["weights_missing"]}
+    assert not any("serve refuses it" in r for n in own for r in reasons[n])
+    assert all(any("serve refuses it" in r for r in reasons[n]) for n in default)
+
+
+@pytest.mark.parametrize("env", [
+    {"DOCKER_HOST": "tcp://example.invalid:2375", "DOCKER_CONTEXT": "default"},
+    {"DOCKER_HOST": "unix:///run/docker.sock", "CONTAINER_HOST": "ssh://example.invalid"},
+    {"CONTAINER_HOST": "tcp://example.invalid:2375", "DOCKER_CONTEXT": "default"},
+])
+def test_a_remote_host_variable_wins_over_the_context(host, env):
+    reasons = engine(host.report(**env), "llama.cpp", "vulkan")["reasons"]
+    assert any("is not a local socket" in r for r in reasons)
+    assert host.docker_calls() == []
+
+
+@pytest.mark.parametrize("how", ["variable", "connections", "containers.conf", "unreadable"])
+def test_a_podman_that_may_be_remote_is_not_asked(host, how):
+    shutil.copy(host.root / "bin" / "docker", host.root / "bin" / "podman")
+    config = host.root / "xdg" / "containers"
+    config.mkdir(parents=True)
+    env = {"A770B_DOCKER": "podman"}
+    if how == "variable":
+        env["CONTAINER_CONNECTION"] = "elsewhere"
+    elif how == "connections":
+        (config / "podman-connections.json").write_text(json.dumps({"Connection": {
+            "Default": "far", "Connections": {"far": {"URI": "ssh://example.invalid/run/podman.sock"}}}}))
+    elif how == "containers.conf":
+        (config / "containers.conf").write_text(
+            '[engine]\nactive_service = "far"\n[engine.service_destinations.far]\nuri = "ssh://example.invalid"\n')
+    else:
+        (config / "containers.conf").write_text("not = = toml\n")
+    reasons = engine(host.report(**env), "llama.cpp", "vulkan")["reasons"]
+    assert any("images were not listed" in r for r in reasons)
+    assert host.docker_calls() == []
+
+
+def test_a_local_podman_is_asked(host):
+    shutil.copy(host.root / "bin" / "docker", host.root / "bin" / "podman")
+    assert engine(host.report(A770B_DOCKER="podman"), "llama.cpp", "vulkan")["usable"]
+    assert host.docker_calls()
 
 
 def test_a_remote_docker_endpoint_is_not_asked(host):

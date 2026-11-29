@@ -174,7 +174,9 @@ def prepare_config(path):
         if not isinstance(doc.get(field), str) or not doc[field]:
             raise ValueError(f"prepared config requires {field}")
     exe, cwd, tok = (Path(doc[field]) for field in ("exe", "cwd", "tokenizer"))
-    if not all(p.is_absolute() for p in (exe, cwd, tok)) or not cwd.is_dir() or not os.access(exe, os.X_OK):
+    # is_file: hashing a FIFO would wait for a writer that never comes.
+    if not all(p.is_absolute() for p in (exe, cwd, tok)) or not cwd.is_dir() or not exe.is_file() \
+            or not os.access(exe, os.X_OK):
         raise ValueError("prepared config needs an absolute executable, cwd and tokenizer directory")
     if not all((tok / name).is_file() for name in ("vocab.json", "tokenizer.json")):
         raise ValueError("prepared tokenizer needs vocab.json and tokenizer.json")

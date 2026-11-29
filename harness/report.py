@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent
@@ -63,14 +64,54 @@ def _number(text):
     return value if math.isfinite(value) and value > 0 else None
 
 
-def _remote_docker():
+NOT_LOCAL = "so images were not listed"
+
+
+def _remote_podman():
+    """Why podman may talk to another machine, or "". What cannot be read counts as remote."""
+    if os.environ.get("CONTAINER_CONNECTION"):
+        return f"CONTAINER_CONNECTION names a podman connection, {NOT_LOCAL}"
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "containers"
+    unsure = f"the podman configuration could select a remote connection, {NOT_LOCAL}"
+    connections = Path(os.environ.get("PODMAN_CONNECTIONS_CONF") or config / "podman-connections.json")
+    if connections.is_file():
+        try:
+            table = json.loads(connections.read_text(encoding="utf-8")).get("Connection") or {}
+            name = table.get("Default")
+            if name and not str(table["Connections"][name]["URI"]).startswith("unix://"):
+                return unsure
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return unsure
+    files = [Path("/usr/share/containers/containers.conf"), Path("/etc/containers/containers.conf"),
+             config / "containers.conf"]
+    for base in files[:]:
+        files += sorted(Path(f"{base}.d").glob("*.conf"))
+    files += [Path(os.environ[n]) for n in ("CONTAINERS_CONF", "CONTAINERS_CONF_OVERRIDE") if os.environ.get(n)]
+    for path in files:
+        if not path.is_file():
+            continue
+        try:
+            engine = tomllib.loads(path.read_text(encoding="utf-8")).get("engine") or {}
+            active = engine.get("active_service")
+            if engine.get("remote") or (
+                    active and not str(engine["service_destinations"][active]["uri"]).startswith("unix://")):
+                return unsure
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return unsure
+    return ""
+
+
+def _remote_runtime(docker):
     """Why the container runtime's endpoint is not local, or "". Asking a remote daemon would be a network call."""
+    for name in ("DOCKER_HOST", "CONTAINER_HOST"):
+        value = os.environ.get(name, "")
+        if value and not value.startswith("unix://"):
+            return f"{name} is not a local socket, {NOT_LOCAL}"
+    if "podman" in os.path.basename(os.path.realpath(shutil.which(docker) or docker)) or "podman" in docker:
+        return _remote_podman()
     context = os.environ.get("DOCKER_CONTEXT", "")
-    if not context:
-        for name in ("DOCKER_HOST", "CONTAINER_HOST"):
-            value = os.environ.get(name, "")
-            if value:
-                return "" if value.startswith("unix://") else f"{name} is not a local socket, so images were not listed"
+    if not context and (os.environ.get("DOCKER_HOST") or os.environ.get("CONTAINER_HOST")):
+        return ""
     config = Path(os.environ.get("DOCKER_CONFIG") or Path.home() / ".docker")
     if not context:
         try:
@@ -86,7 +127,7 @@ def _remote_docker():
         endpoint = ""
     if str(endpoint).startswith("unix://"):
         return ""
-    return "the selected docker context is not a local socket, so images were not listed"
+    return f"the selected docker context is not a local socket, {NOT_LOCAL}"
 
 
 class Images:
@@ -100,8 +141,16 @@ class Images:
         return subprocess.run(["bash", "-c", '. "$1"; old_trust_image "$2"', "bash",
                                str(HARNESS / "serve_envelope.sh"), text], check=False).returncode == 0
 
+    @staticmethod
+    def _refused(name):
+        return f"image {name} still trusts a compromised root certificate; serve refuses it"
+
+    def refused_name(self, name):
+        """The name alone is refused, with no question to the runtime."""
+        return self._refused(name) if name and self._old_trust(name) else ""
+
     def _look(self, name):
-        refused = f"image {name} still trusts a compromised root certificate; serve refuses it"
+        refused = self._refused(name)
         if self._old_trust(name):
             return refused
         if name.startswith("-"):
@@ -164,8 +213,8 @@ def container_problems(backend, host, runtime):
         # TCACHE is a writable cache the runtime creates, so it only has to be named.
         paths += tuple(name for name in SGLANG_BINDS if name != "A770B_SGLANG_TCACHE")
         found += _cap_problem(settings)
-        if values.get("EXL3_NVTIER_NO_VICTIM") == "1":
-            found.append("EXL3_NVTIER_NO_VICTIM=1 is refused")
+        if values.get("EXL3_NVTIER_NO_VICTIM") == "1" or os.environ.get("NOVICT") == "1":
+            found.append("NOVICT=1 or EXL3_NVTIER_NO_VICTIM=1 is refused")
         for source, target in (("A770B_DRM_CARD", "A770B_SGLANG_CARD_NODE"),
                                ("A770B_DRM_RENDER", "A770B_SGLANG_RENDER_NODE")):
             if values.get(source) and values.get(target) and os.path.realpath(values[source]) != values[target]:
@@ -279,20 +328,27 @@ def build_report(host):
     runtime = []
     if not shutil.which(docker):
         runtime.append(f"{docker} is not on PATH")
-    elif _remote_docker():
-        runtime.append(_remote_docker())
+    elif _remote_runtime(docker):
+        runtime.append(_remote_runtime(docker))
     images = Images(docker)
     common = common_problems(settings)
 
     def image_problem(backend, row_image=""):
         envelope = host["envelopes"].get(backend, {"env_file": "", "values": {}})
-        name = row_image or envelope["values"].get(IMAGE_VAR[backend], "")
+        values = dict(envelope["values"])
+        # As serve does, a row's own image takes the place of A770B_VLLM_IMAGE for that start.
+        if row_image:
+            values["A770B_VLLM_IMAGE"] = row_image
+        # serve's trust gate refuses a start when any of the three names a refused image, selected or not.
+        found = [images.refused_name(values.get(var, "")) for var in dict.fromkeys(IMAGE_VAR.values())]
+        found = [problem for problem in found if problem]
+        name = values.get(IMAGE_VAR[backend], "")
         if not name:
-            return [f"{IMAGE_VAR[backend]} is not set in {envelope['env_file']} or the environment"]
-        if runtime:
-            return []
-        problem = images.problem(name)
-        return [problem] if problem else []
+            found.append(f"{IMAGE_VAR[backend]} is not set in {envelope['env_file']} or the environment")
+        elif not runtime and not images.refused_name(name):
+            problem = images.problem(name)
+            found += [problem] if problem else []
+        return found
 
     container = {be: common + container_problems(be, host, runtime) for be in IMAGE_VAR}
     strata_common = common + strata_host_problems(settings)
@@ -318,8 +374,7 @@ def build_report(host):
                 reasons += [refused] if refused else []
                 row_problems["strata"].append(reasons)
         else:
-            row_image = row["image"] if backend == "vllm" else ""
-            reasons = container[backend] + image_problem(backend, row_image)
+            reasons = container[backend] + image_problem(backend, row["image"])
             row_problems[backend].append(reasons)
         entry = {"profile": name, "engine": engine, "backend": backend, "model": model}
         if missing:
