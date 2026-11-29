@@ -545,11 +545,11 @@ writes a profile row next to the job. The runner records facts and named checks.
 `needs-review`. Nothing in the runner adds a profile: merging an exported row into the registry is a
 separate, deliberate act.
 
-`--engine` is `llama`, `llama.cpp`, `vllm`, or `sglang`. The name `llama` is recorded as
+`--engine` is `llama`, `llama.cpp`, `vllm`, `sglang`, or `strata`. The name `llama` is recorded as
 `llama.cpp`, and that canonical name is the only one passed to the profiling contract. A bare GGUF is a
-llama.cpp candidate and needs `--ctx`. vLLM and SGLang take a registry profile name. A model
+llama.cpp candidate and needs `--ctx`. vLLM, SGLang and Strata take a registry profile name. A model
 on one of those engines that has no row yet has no kit path from a GGUF: write the candidate row
-outside the checkout, in the registry format, and pass it with `--profiles-file`. Strata is not yet supported by qualify; the manual ladder (`harness/ladder.sh`) is the way to measure it. The measurement
+outside the checkout, in the registry format, and pass it with `--profiles-file`. The measurement
 switches for the engine come from the profiling contract, and the result says whether the start receipt
 confirmed each one. A statistic the engine cannot yield is `unknown`, with the reason, never a zero
 standing in for a missing measurement. vLLM and SGLang print no host-buffer figure, so `ram_gb_extra` is not required
@@ -727,27 +727,50 @@ the pinned terminal's owner guard to close its server and engine.
 Use the [Intel Arc guide](https://github.com/Niko1221/Strata/blob/4560d03793482ef367294cfbd86a4df8d5679e72/docs/INTEL_ARC.md)
 and the [ISTA-DASLab IQ3_S checkpoint](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/tree/ed59f92082b1e93c0e96d60a8b11aab089b52f09/IQ3_S).
 The two GGUF shards occupy 77.9 GiB on disk. Place them on a local SSD and prepare
-the native pack with the pinned Terminal. The measured run used the signed
-SYCL engine 0.1.63 and the `expert-profile-sycl.bin` from the Strata v0.2.17 terminal.
+the native pack with the pinned Terminal. The measured run used the Strata v0.2.23 Terminal,
+SYCL engine 0.1.69 and a 122,880-token context. The engine's SHA-256, which goes in
+`A770B_STRATA_ENGINE_SHA256`, is `e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519`.
+This is its run config:
 
-The run config uses the transformer GGUF for `--native`, the per-layer embedding GGUF for
-`--ple-gguf`, and the prepared directory for `--pack`. Pass the profile above as `--expert-profile`.
-The other measured arguments are
-`--expert-cache auto --stream-experts --spec 2 --prefill 4096 --max-context 32768 --kv int8 --ple-io mmap --vram-reserve-mib 5120`.
-Set `parallel` to 1 in the JSON. The config's engine environment uses
-`STRATA_VERIFY_DEVICE_PLAN=1`, `STRATA_VERIFY_NO_HOST=1`, and
-`STRATA_MIRROR_MIB=28672`. Use the single indexed Level Zero selector verified
-for your host. Keep the existing 28 GiB card cap and a 10 GiB host
-`MemAvailable` floor (`A770B_MIN_AVAIL_MB=10240`). The trial ran in a systemd user scope with
-`MemoryMax=36G` and `MemorySwapMax=0`.
+```json
+{
+  "engine": "strata",
+  "backend": "sycl",
+  "exe": "/path/to/engine/strata",
+  "cwd": "/path/to/pack",
+  "tokenizer": "/path/to/pack/tokenizer",
+  "model_name": "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S",
+  "parallel": 1,
+  "args": [
+    "--pack", "/path/to/pack",
+    "--native", "/path/to/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+    "--ple-gguf", "/path/to/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+    "--expert-profile", "/path/to/clean/Strata-v0.2.23/terminal/data/expert-profile-sycl.bin",
+    "--expert-cache", "auto",
+    "--stream-experts",
+    "--spec", "2",
+    "--prefill", "4096",
+    "--max-context", "122880",
+    "--kv", "int8",
+    "--ple-io", "mmap",
+    "--vram-reserve-mib", "5120"
+  ],
+  "env": {
+    "SYCL_CACHE_PERSISTENT": "0",
+    "ZES_ENABLE_SYSMAN": "1",
+    "ONEAPI_DEVICE_SELECTOR": "level_zero:1",
+    "STRATA_VERIFY_DEVICE_PLAN": "1",
+    "STRATA_VERIFY_NO_HOST": "1",
+    "STRATA_MIRROR_MIB": "28672"
+  }
+}
+```
 
-The engine reported 10,087 resident experts and 14,489 experts mirrored in
-27.70 GiB of pinned host RAM. The measured load read 25.64 GiB of GPU memory at 32,768 served. 
-The native suffix draft path used `--spec 2` without an external draft head.
-Three llama-benchy trials averaged 1,337 tok/s prefill and 28.7 tok/s decode at 8,192
-prompt tokens and 128 generated tokens. The context sweep reached 31,632 input tokens at
-33.5 tok/s decode, 18.9 seconds to first token and zero GPU resets. The 31,522-token
-depth probe passed at 2/3.
+Replace `level_zero:1` with the single indexed Level Zero selector verified for your host, and set
+`A770B_ONEAPI_DEVICE_SELECTOR` to the same value. The native suffix draft path uses `--spec 2` without
+an external draft head. Set the card cap to the measured 28.8 GiB (`A770B_VRAM_CAP_GIB=28.8`). The measured
+run set the host `MemAvailable` floor to `A770B_MIN_AVAIL_MB=10240`. The measurements are in the
+[model ledger](../config/models.md#qwen38-flash-next-gsq-rco-iq3_s-on-strata).
 
 For the named B70 profile, place the prepared JSON at
 `$A770B_MODELS/Qwen3.8-Flash-Next-IQ3_S.strata.json` and use
