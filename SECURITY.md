@@ -26,15 +26,22 @@ The model's process runs inside bubblewrap. Its writable tree is the seat, a sta
 directory, and nothing else of yours: a private empty home, the pre-warmed uv cache mounted read-only, no credentials,
 no other checkout. Inside the seat, the whole `.git` directory is mounted read-only, so no config-driven code path can be planted for
 the host and nothing can be hidden there to outlive the reset. The sandbox has no network access except the model server: the network namespace
-is unshared and a loopback bridge carries only that one port. The only agent configuration inside is a profile rendered
-per run, with a default-deny shell allow-list, no MCP, no web fetch, no skills, and `.env` and key files unreadable.
+is unshared and a loopback bridge carries only that one port. The agent configuration is a profile rendered
+per run, with a default-deny shell allow-list, no MCP, no web fetch, no skills, and `.env` and key files unreadable. OpenCode would also read project configuration
+from the seat, over that profile: `opencode.json`, `opencode.jsonc` and `.opencode` in the seat root can grant
+permissions and load plugins and tools. Every script here that launches OpenCode refuses to start while one of the three
+exists there, as a file, directory or symlink, tracked or not, and the reset removes an untracked one. A repository's
+`AGENTS.md` is still read. An unconfined test run (`SANDBOX=0`, `measure_overhead.sh`) drops `OPENCODE_PERMISSION`,
+`OPENCODE_CONFIG_CONTENT` and `OPENCODE_CONFIG_DIR`, but still reads your own OpenCode configuration. These names are
+those OpenCode 1.19.6 reads; another release has to be checked again.
 
 On the host side, every git command that touches the seat goes through `safe_git`, which neutralises the config-driven
 code paths on the command line: hooks, fsmonitor, pagers, filters, credential helpers, and, on every diff it takes, the
 external diff and textconv programs. The capture executes nothing the model wrote; it records the diff, the new files,
 the names of any ignored files the run left, the pytest line the model reported, and writes the complete change as a
-patch. The reset that follows removes everything the run produced, ignored files included, keeping only the briefs
-directory the harness itself writes, so nothing a run planted waits for the next one. When a reviewer wants proof rather than a claim, `verify` re-applies that patch to a clean seat
+patch. The reset that follows removes what the run produced, ignored files included, keeping only the briefs
+directory the harness itself writes. An untracked directory that is itself a git repository is left, except under the
+three OpenCode names; the seat then reads as dirty and the next run refuses it. When a reviewer wants proof rather than a claim, `verify` re-applies that patch to a clean seat
 and runs the tests inside a fresh sandbox with no model, no bridge and no key; its verdict never comes from a line the
 tests printed (see [`docs/OPERATING.md`](docs/OPERATING.md) for the verdict rules), and file names taken from the patch
 are passed as arguments, never through a shell. What `verify` proves is that the model's own tests pass inside the boundary; whether those tests are the right
@@ -82,7 +89,7 @@ recorded beside the score, so a reader can tell which model graded a row and aga
 | filesystem | the seat read-write; a private empty home; the pre-warmed uv cache read-only; nothing else of yours |
 | the seat's `.git` | the whole directory read-only: the model reads history and status, and can plant nothing there, neither a config-driven code path for host-side git nor a file that would outlive the reset unseen |
 | network | none, except the model server; no LAN, no internet, no other service on the host |
-| tools | one rendered profile: default-deny shell allow-list, no MCP, no web fetch, no skills; `.env` and key files unreadable |
+| tools | one rendered profile: default-deny shell allow-list, no MCP, no web fetch, no skills; `.env` and key files unreadable; a seat with OpenCode project configuration is refused |
 | the model server | reachable with the key the rendered profile carries; the key unlocks nothing else |
 | the host afterwards | the capture is taken with `safe_git` and executes nothing the model wrote; the reset removes ignored files too; `verify` runs the tests in a fresh sandbox without the key |
 | a run specification | read on the host, checked before the server starts, snapshotted; card and context files inside the seat only; hidden tests under one root, copied in after the patch applies; bash additions rendered before the floor, wildcards and wrappers refused; the sandbox, the network and `.git` untouched by it |

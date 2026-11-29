@@ -1063,6 +1063,7 @@ case "${1:-}" in
     # An explicit engine describes the attachment. A named profile selects a managed engine.
     [ -z "$engine" ] || [ -n "$base_url" ] || die "--engine needs --base-url: --engine strata attaches to an externally managed endpoint and never starts a server"
     WT=$(guard_worktree "$WT_RAW") || exit 2                       # BEFORE anything is touched
+    guard_seat_config "$WT"                                        # before the run lock and any server start
     mkdir -p "$A770B_DATA/logs"
     [ -f "$BRIEF" ] || die "brief not found: $BRIEF"
     # the run specification: checked against the seat BEFORE the run lock and before any server starts, then snapshotted

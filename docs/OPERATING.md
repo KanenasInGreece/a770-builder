@@ -57,6 +57,11 @@ The reset after every run removes every uncommitted file in the seat, ignored on
 `Local_Documentation/briefs/`, where the harness copies each brief. Keep no state of your own in the seat: a hand-made
 `.env` or `.venv` there does not survive a run, by design.
 
+A seat whose root holds `opencode.json`, `opencode.jsonc` or `.opencode` is refused (exit 2) by `run`,
+`build_local.sh`, `sandbox_run.sh` for a model run, `run_one.sh` and `measure_overhead.sh`, before anything starts:
+OpenCode reads them over the harness's profile. An untracked one is removed by `reset`. A tracked one has to leave the
+repository the seat is cloned from. `AGENTS.md` is not affected.
+
 `verify <label>` is how a reviewer turns the model's claim into proof. It refuses an empty patch, a seat that is not
 clean (ignored files included), and a patch that does not apply. After the patch passes preflight, `verify` arranges to
 reset the seat on exit, applies the patch, runs each configured phase in a fresh sandbox on the same patched seat with
