@@ -63,12 +63,14 @@ and the run continues, and OpenCode's own tool-output files stay readable.
 A seat whose root holds `opencode.json`, `opencode.jsonc` or `.opencode` is refused (exit 2) by `run`,
 `build_local.sh`, `sandbox_run.sh` for a model run, `run_one.sh` and `measure_overhead.sh`, before anything starts:
 OpenCode reads them over the harness's profile. An untracked one is removed by `reset`. A tracked one has to leave the
-repository the seat is cloned from. `AGENTS.md` is not affected.
+repository the seat is cloned from. `AGENTS.md` is not affected. A managed OpenCode configuration on the host, under
+`/etc/opencode`, would override the profile too, in the sandbox as well, since `/etc` is mounted there; only root can
+write it, and the harness does not look for it.
 
 `verify <label>` is how a reviewer turns the model's claim into proof. It refuses an empty patch, a seat that is not
 clean (ignored files included), a patch that does not apply, and a patch that would create or retarget a symlink. A
-capture leaves such a path out of the patch and names it in the report; a tracked path the model turned into a link is
-therefore absent from the patch, not deleted by it. After the patch passes preflight, `verify` arranges to
+capture leaves such a path out of the patch and names it in the report; a tracked path the model turned into a link, and
+every tracked path below a directory it turned into one, is therefore absent from the patch, not deleted by it. After the patch passes preflight, `verify` arranges to
 reset the seat on exit, applies the patch, runs each configured phase in a fresh sandbox on the same patched seat with
 no model, no bridge and no key (hidden tests run only if the public phase passes or is absent), and writes
 `<label>.verify.md` and `<label>.verify.json` (plus `A770B_VERIFY_OUT` when set). Both phases share one optional
@@ -657,8 +659,10 @@ built here, so once the server is healthy `harness/sglang_key_check.py` asks it:
 wrong one must be refused, `/generate` without a key must be refused or absent, `/server_info` and `/get_server_info` must
 not hand out the key, the key must open `/v1/models`, and no process command line may carry it. Otherwise the container is
 stopped and the start fails (exit 3). A running SGLang server is reused only if it passes the same check. A key must be 8
-or more characters of letters, digits and `._~+/=-`. `--api-key` in `--extra` or a profile's `extra` stops the server at
-launch. A server you started yourself and attach to is not checked.
+or more characters of letters, digits and `._~+/=-`. `--api-key` or `--admin-api-key`, or a shortening of either such as
+`--api` or `--admin`, in `--extra` or a profile's `extra` stops the server at launch. A server you started yourself and
+attach to is not checked. The check samples the routes named above and no others: SGLang may answer its health and
+metrics routes without a key, which has not been verified on a real image, none being present when this was written.
 
 ```text
 bash harness/bench_http.sh --base-url http://127.0.0.1:PORT --served-model-name NAME --tokenizer /path/to/model --dry-run

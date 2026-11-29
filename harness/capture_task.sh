@@ -2,7 +2,7 @@
 # capture_task.sh — after a build run, capture what the model did for review, then reset the worktree.
 #   capture_task.sh <label> <worktree> <build-log>
 # Writes $A770B_DATA/results/<label>.task.md: git status, the tracked diff, every new file (the harness's own brief copy
-# under Local_Documentation/briefs/ excepted; a path that is a symlink, new or tracked, is named and left out), the pytest summary the
+# under Local_Documentation/briefs/ excepted; a path that is a symlink or lies under one is named and left out), the pytest summary the
 # model reported INSIDE the run (never re-executed here), the opencode transcript tail, and the server-side timing
 # distribution; and <label>.patch, the complete change (tracked diff + every new file) that `local-build.sh verify`
 # re-applies to a clean seat to run the tests inside the sandbox. Then resets the worktree to clean. All git here is safe_git: config-driven code paths neutralised,
@@ -80,10 +80,27 @@ capture_timings(){
 }
 # a name or link target with a control character is shell-quoted, so it cannot add lines to the report
 shown(){ case "$1" in *[[:cntrl:]]*) printf '%q' "$1" ;; *) printf '%s' "$1" ;; esac; }
-# Tracked paths the model turned into a symlink, or retargeted: git's own mode for the worktree side. NUL-separated
-# throughout, and excluded as literal pathspecs. A repository's unchanged symlinks are not in the diff.
-LINKS=(); NOLINKS=()
+# the first directory above a path that is now a symlink, in LINKED_DIR
+under_link(){
+  local rest="$1" dir=""
+  while [[ "$rest" == */* ]]; do
+    dir+="${rest%%/*}"; rest="${rest#*/}"
+    if [ -L "$WT/$dir" ]; then LINKED_DIR="$dir"; return 0; fi
+    dir+=/
+  done
+  return 1
+}
+# Tracked paths the model turned into a symlink, or retargeted (git's own mode for the worktree side), and tracked paths
+# below a directory it turned into one: git lists those as deleted, but they were not deleted. NUL-separated throughout,
+# and excluded as literal pathspecs, the linked directory once for all that is below it (git refuses a pathspec beyond
+# a symlink). A repository's unchanged symlinks are not in the diff.
+LINKS=(); BELOW=(); NOLINKS=(); declare -A linked_dirs=()
 while IFS= read -r -d '' meta && IFS= read -r -d '' f; do
+  if under_link "$f"; then
+    BELOW+=("$f")
+    [ -n "${linked_dirs[x$LINKED_DIR]:-}" ] || { linked_dirs[x$LINKED_DIR]=1; NOLINKS+=(":(top,exclude,literal)$LINKED_DIR"); }
+    continue
+  fi
   case "$meta" in :??????\ 120000\ *) LINKS+=("$f"); NOLINKS+=(":(top,exclude,literal)$f") ;; esac
 done < <(safe_git_diff "$WT" --raw -z --no-renames)
 # the complete change, untruncated, for `verify`: tracked diff, then each new file as a creation diff (--binary so binary assets round-trip through git apply)
@@ -101,6 +118,10 @@ echo; echo "## git status (worktree)"; safe_git "$WT" status --porcelain
 if [ ${#LINKS[@]} -gt 0 ]; then
   echo; echo "## changed paths that are now symlinks (not read, not in the diff or the patch)"
   for f in "${LINKS[@]}"; do printf -- '- %s — SYMLINK to %s\n' "$(shown "$f")" "$(shown "$(readlink -- "$WT/$f")")"; done
+fi
+if [ ${#BELOW[@]} -gt 0 ]; then
+  echo; echo "## tracked paths now under a symlinked directory (not read, not in the diff or the patch; not deletions)"
+  for f in "${BELOW[@]}"; do printf -- '- %s\n' "$(shown "$f")"; done
 fi
 echo; echo "## diff (tracked, first 400 lines; the complete change is the patch)"; echo '```diff'; head -400 -- "$DIFF"; echo '```'
 echo; echo "## new files"

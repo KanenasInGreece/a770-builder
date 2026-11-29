@@ -40,9 +40,10 @@ def _seat(tmp_path: Path) -> Path:
     seat = tmp_path / "seat"
     seat.mkdir()
     subprocess.run(["git", "init", "-q", str(seat)], check=True)
-    for name in (ODD, "plain.py", "other.py", "pkg/mod.py"):
+    for name in (ODD, "plain.py", "other.py", "pkg/mod.py", "pkg/deep er/leaf.py", "gone.py", "old/dead.py",
+                 "top/mid/low.py"):
         path = seat / name
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x = 1\n", encoding="utf-8")
     (seat / "kept-link").symlink_to("plain.py")
     (seat / "moved-link").symlink_to("plain.py")
@@ -95,6 +96,37 @@ def test_a_tracked_path_turned_into_a_symlink_is_left_out_and_named(tmp_path):
     subprocess.run(["git", "clone", "-q", str(seat), str(clean)], check=True)
     _git(clean, "apply", str(Path(env["A770B_DATA"]) / "results" / "row.patch"))
     assert not (clean / "plain.py").is_symlink() and (clean / "other.py").read_text() == "x = 2\n"
+
+
+def test_files_under_a_linked_directory_are_not_deletions_and_real_deletions_are(tmp_path):
+    env = _env(tmp_path)
+    seat = _seat(tmp_path)
+    outside = tmp_path / "outside"
+    (outside / "deep er").mkdir(parents=True)
+    (outside / "mod.py").write_text(SECRET + "\n", encoding="utf-8")
+    _link(seat / "pkg", outside)                       # the whole directory
+    _link(seat / "top" / "mid", tmp_path / "nowhere")  # a directory further down, and a dangling link
+    (seat / "gone.py").unlink()
+    shutil.rmtree(seat / "old")
+    patch, report = _capture(tmp_path, seat, env)
+
+    deleted = [ln.split(" b/", 1)[1] for ln in patch.splitlines() if ln.startswith("diff --git ")]
+    assert deleted == ["gone.py", "old/dead.py"], patch
+    assert patch.count("deleted file mode") == 2 and SECRET not in patch + report
+    section = report.split("## tracked paths now under a symlinked directory", 1)[1].split("## diff", 1)[0]
+    for name in ("pkg/mod.py", "pkg/deep er/leaf.py", "top/mid/low.py"):
+        assert f"- {name}\n" in section, section
+    assert "gone.py" not in section and "old/dead.py" not in section
+    diff = report.split("## diff (tracked", 1)[1].split("## new files", 1)[0]
+    assert "pkg/" not in diff and "top/mid" not in diff and "gone.py" in diff
+    clean = tmp_path / "clean"
+    subprocess.run(["git", "clone", "-q", str(seat), str(clean)], check=True)
+    _git(clean, "apply", str(Path(env["A770B_DATA"]) / "results" / "row.patch"))
+    assert (clean / "pkg" / "mod.py").is_file() and (clean / "top" / "mid" / "low.py").is_file()
+    assert not (clean / "gone.py").exists() and not (clean / "old").exists()
+    # the reset put the directories back without writing through the links
+    assert _git(seat, "status", "--porcelain") == "" and not (seat / "pkg").is_symlink()
+    assert (outside / "mod.py").read_text() == SECRET + "\n"
 
 
 def _patch_from(tmp_path: Path, seat: Path, change) -> Path:

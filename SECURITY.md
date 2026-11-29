@@ -35,7 +35,9 @@ permissions and load plugins and tools. Every script here that launches OpenCode
 exists there, as a file, directory or symlink, tracked or not, and the reset removes an untracked one. A repository's
 `AGENTS.md` is still read. An unconfined test run (`SANDBOX=0`, `measure_overhead.sh`) drops `OPENCODE_PERMISSION`,
 `OPENCODE_CONFIG_CONTENT` and `OPENCODE_CONFIG_DIR`, but still reads your own OpenCode configuration. These names are
-those OpenCode 1.19.6 reads; another release has to be checked again.
+those OpenCode 1.19.6 reads; another release has to be checked again. A managed OpenCode configuration under
+`/etc/opencode` on the host would override the profile as well, in the sandbox too, since `/etc` is mounted there. Only
+root can write it, and the harness does not look for it.
 
 On the host side, every git command that touches the seat goes through `safe_git`, which neutralises the config-driven
 code paths on the command line: hooks, fsmonitor, pagers, filters, credential helpers, and, on every diff it takes, the
@@ -55,7 +57,9 @@ renderer take it from a file, a header file or their environment. SGLang takes t
 `harness/sglang_launch.py` adds the flag inside the interpreter and redacts the key from the container's stdout and
 stderr; the running server is then checked from outside, and stopped if a caller without the key is not refused, if it
 hands the key out, or if the key is on a command line. Files SGLang writes into its mounted directories are not covered,
-and the check is made at start and when a running server is reused, not continuously. The guard refuses every live
+and the check is made at start and when a running server is reused, not continuously. It samples particular routes
+(listed in `docs/OPERATING.md`), not every route: SGLang may answer its health and metrics routes without a key, which
+has not been verified on a real image, none being present when this was written. The guard refuses every live
 checkout you list, every linked worktree, symlink, subdirectory and agent home, a seat whose `.git` is a link to
 another repository, and refuses to run at all while that list is empty. `sandbox_run.sh` applies that same path
 policy to the worktree before it bind-mounts it, so a direct call cannot hand an agent home or a live checkout to

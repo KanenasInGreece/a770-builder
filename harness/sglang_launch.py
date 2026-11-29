@@ -48,10 +48,18 @@ def read_key():
     return key
 
 
+def names_a_key_flag(word):
+    """A key flag of SGLang's, or any shortening of one: argparse takes an unambiguous prefix for the whole flag."""
+    name = word.split("=", 1)[0]
+    if name.startswith(("--api-", "--admin-api-")):
+        return True
+    return len(name) > 2 and any(flag.startswith(name) for flag in ("--api-key", "--admin-api-key"))
+
+
 def check_args(argv):
     if argv[:2] != ["-m", MODULE]:
         fail(f"expected -m {MODULE}")
-    if any(word.startswith(("--api-", "--admin-api-")) for word in argv):
+    if any(names_a_key_flag(word) for word in argv):
         fail("the harness owns the API key; remove the key flag from the profile or the extra flags")
 
 

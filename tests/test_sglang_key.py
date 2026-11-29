@@ -130,11 +130,22 @@ def test_no_server_without_a_usable_key(tmp_path, content):
     assert r.returncode == 2 and "sglang_launch:" in r.stderr and "server_args" not in r.stdout, r.stdout + r.stderr
 
 
-@pytest.mark.parametrize("flag", ["--api-key", "--api-key=mine", "--admin-api-key"])
+@pytest.mark.parametrize("flag", ["--api-key", "--api-key=mine", "--admin-api-key", "--api", "--api=mine", "--ap",
+                                  "--a=mine", "--admin", "--admin=mine", "--admin-api", "--admin-api-k=mine"])
 def test_the_key_flag_is_not_taken_from_the_caller(tmp_path, flag):
     cwd, env = _package(tmp_path, _key())
     r = _launch(cwd, env, flag, "mine")
     assert r.returncode == 2 and "harness owns" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("flag", ["--attention-backend", "--allow-auto-truncate", "--admin-port", "--", "api"])
+def test_other_flags_are_not_taken_for_a_key_flag(flag):
+    sys.path.insert(0, str(LAUNCH.parent))
+    try:
+        from sglang_launch import names_a_key_flag
+    finally:
+        sys.path.pop(0)
+    assert not names_a_key_flag(flag)
 
 
 class _Server:
