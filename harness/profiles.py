@@ -190,6 +190,8 @@ OPTIONAL_KEYS = {
 }
 MEASURED_TASK_KEYS = {"quality", "wall_s", "context_tokens", "thinking"}
 ENGINE_VALUES = {"llama.cpp", "vllm", "sglang", "strata"}
+# These print no host-buffer figure. See may_omit_ram_gb_extra.
+NO_HOST_BUFFER_ENGINES = {"vllm", "sglang"}
 CHECKPOINT_FORMATS = {"gguf", "gptq", "awq", "safetensors"}
 CHECKPOINT_REQUIRED_KEYS = {"format", "weight_quant", "activation_quant"}
 CHECKPOINT_KEYS = CHECKPOINT_REQUIRED_KEYS | {"evidence"}
@@ -279,6 +281,11 @@ def _measurement_engine(prof: dict) -> str:
     return "llama.cpp"
 
 
+def may_omit_ram_gb_extra(engine, backend) -> bool:
+    """Only when the engine is also the backend. A vulkan or sycl backend is llama.cpp, whatever engine says."""
+    return isinstance(engine, str) and engine in NO_HOST_BUFFER_ENGINES and backend == engine
+
+
 def validate(data) -> list[str]:
     """Return a list of problem strings (without the `profiles: ` prefix), empty if valid."""
     errors: list[str] = []
@@ -319,6 +326,8 @@ def validate(data) -> list[str]:
             if k not in PROFILE_KEYS:
                 errors.append(f"{name}: unknown key {k}")
         optional = OPTIONAL_KEYS | {"flash_attention"} if prof.get("engine") == "strata" else OPTIONAL_KEYS
+        if may_omit_ram_gb_extra(prof.get("engine"), prof.get("backend")):
+            optional = optional | {"ram_gb_extra"}
         for k in PROFILE_KEYS:
             if k not in optional and k not in prof:
                 errors.append(f"{name}: missing key {k}")

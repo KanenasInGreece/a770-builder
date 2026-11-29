@@ -306,6 +306,67 @@ def _stats():
     return {row["field"]: "recorded" for row in ql.REQUIRED_STATISTICS if row["who"] == "ladder"}
 
 
+def _without_host_buffers(tmp_path, engine, profiles_file=None):
+    """A job whose serve evidence carries no host RAM figure."""
+    if engine == "llama.cpp":
+        args = _gguf_args(["--ctx", "131072"])
+    else:
+        args = [
+            "--engine", engine, "--model", "sample-row",
+            "--profiles-file", str(profiles_file or _write_profiles(tmp_path, engine)),
+            "--tokenizer", "/tmp/tokenizer-dir",
+        ]
+    job = _job(tmp_path, ql.build_plan(args))
+    stats = _stats()
+    del stats["ram_gb_extra"]
+    collected = _measured_collected(stats)
+    collected["ram_gb_extra"] = None
+    (job / "evidence" / "collected.json").write_text(json.dumps(collected))
+    return job, ql.summarise(str(job))
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+def test_export_without_host_ram_figure(kit_env, tmp_path, monkeypatch, engine):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    job, result = _without_host_buffers(tmp_path, engine)
+    assert "ram_gb_extra" not in result["missing_statistics"]
+    assert result["statistics"]["ram_gb_extra"] == "unknown"
+    assert "ram_gb_extra: unknown at served ctx" in (job / "report.md").read_text()
+    out = tmp_path / "outside" / "row.json"
+    out.parent.mkdir()
+    ql.export_job(str(job), str(out), False)
+    assert "ram_gb_extra" not in json.loads(out.read_text())
+    filled = tmp_path / "outside" / "filled.json"
+    ql.export_job(str(job), str(filled), True)
+    assert "ram_gb_extra" not in json.loads(filled.read_text())
+
+
+def test_export_llama_cpp_still_needs_host_ram_figure(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    job, result = _without_host_buffers(tmp_path, "llama.cpp")
+    assert "ram_gb_extra" in result["missing_statistics"]
+    with pytest.raises(ql.QualifyError, match="missing required statistic: .*ram_gb_extra"):
+        ql.export_job(str(job), str(tmp_path / "row.json"), False)
+    assert "ram_gb_extra" in ql.required_statistic_fields("strata")
+
+
+def test_vulkan_row_asked_for_as_vllm_still_needs_host_ram_figure(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    row = _min_row("llama.cpp")
+    del row["engine"]
+    path = tmp_path / "mislabelled.json"
+    path.write_text(json.dumps(_wrap(row, "sample-row")))
+    job, result = _without_host_buffers(tmp_path, "vllm", path)
+    assert "ram_gb_extra" in result["missing_statistics"]
+    with pytest.raises(ql.QualifyError, match="missing required statistic: .*ram_gb_extra"):
+        ql.export_job(str(job), str(tmp_path / "row.json"), False)
+    assert "ram_gb_extra" in ql._sentinel_row({"engine": "vllm", "backend": "vulkan"}, True)
+    assert "ram_gb_extra" not in ql._sentinel_row({"engine": "vllm", "backend": "vllm"}, True)
+
+
 def test_i15_i16_and_verdict(kit_env, tmp_path):
     plan = ql.build_plan(_gguf_args())
     job = _job(tmp_path, plan)
