@@ -136,8 +136,9 @@
       "thinking": {
         "mode": "on",
         "effort": "low",
+        "budget": -1,
         "preserve": true,
-        "source": "the same 27B thinking line as qwen38-27b-iq3s-vulkan; no reasoning budget is recorded for the 2026-11-29 measurement, so none is set"
+        "source": "the 2026-11-29 measurement and its suite were served at reasoning effort low with --reasoning-budget -1 (no thinking cap)"
       },
       "sampling": {
         "temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0,
@@ -183,7 +184,7 @@
         "think": "GPQA-Diamond 89.39, AIME25 100 (the quantiser's card, IQ3_S vs BF16 89.90 / 100)",
         "write": "not measured"
       },
-      "use_for": "The 27B's IQ3_S file on SYCL, beside the qwen38-27b-iq3s-vulkan row (different instrument and measured_on, so the two are not compared): 122,880-token window (32,000-token output limit, 90,880 usable), q4_0 KV, 13.76 GiB after load and 14.08 GiB peak at 122,880 served under a 15.3 GiB cap (each VRAM figure is a whole-card percentage times the card total). With llama-benchy it decodes 13.0 tok/s at 8k, 9.8 at 32k, 7.3 at 64k and 5.9 at 100k, and prefills 547 tok/s at 8k and 359 at 100k; the 99,875-token request took 265.1 s to its first token and the load took 264 s. Cleared SUITE-1@2 3/3 counted stages, all three reference exercises and the depth probe 3/3. Counted stages took 387 to 2098 s (mean 1289 s).",
+      "use_for": "The 27B's IQ3_S file on SYCL, beside the qwen38-27b-iq3s-vulkan row (different instrument and measured_on, so the two are not compared): 122,880-token window (32,000-token output limit, 90,880 usable), q4_0 KV, reasoning effort low with no thinking cap, 13.76 GiB after load and 14.08 GiB peak at 122,880 served under a 15.3 GiB cap (each VRAM figure is a whole-card percentage times the card total). With llama-benchy it decodes 13.0 tok/s at 8k, 9.8 at 32k, 7.3 at 64k and 5.9 at 100k, and prefills 547 tok/s at 8k and 359 at 100k; the 99,875-token request took 265.1 s to its first token and the load took 264 s. Cleared SUITE-1@2 3/3 counted stages, all three reference exercises and the depth probe 3/3. Counted stages took 387 to 2098 s (mean 1289 s).",
       "measured_tasks": {
         "s1-frontend": {"quality": "pass", "wall_s": 2098, "context_tokens": 12531, "thinking": "on"},
         "s2-backend": {"quality": "pass", "wall_s": 387, "context_tokens": 7923, "thinking": "on"},

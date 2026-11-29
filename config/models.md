@@ -197,8 +197,9 @@ five in 664 s, so the display row carries the line too.
 ## Qwen3.8-27B GSQ-RCO IQ3_S on llama.cpp SYCL, Arc A770
 
 The `qwen38-27b-iq3s-sycl` row was re-measured on 2026-11-29 on the Arc A770 16 GB: llama.cpp SYCL in the full-intel
-container, ctx 122,880, K/V q4_0, reasoning on, `SUITE-1@2`. VRAM at 122,880 served tokens was 13.76 GiB after load
-and 14.08 GiB at peak, under a 15.3 GiB cap; on this card each VRAM figure is a whole-card percentage times the card
+container, ctx 122,880, K/V q4_0, `SUITE-1@2`. It was served with reasoning on at effort low and
+`--reasoning-budget -1` (no thinking cap) for the measurement and the suite. VRAM at 122,880 served tokens was 13.76 GiB after load and
+14.08 GiB at peak, under a 15.3 GiB cap; on this card each VRAM figure is a whole-card percentage times the card
 total. The load took 264 s. llama-benchy measured 12.97 / 546.77 tok/s decode/prefill at 8k, 9.75 / 493.42 at 32k,
 7.35 / 418.34 at 64k and 5.86 / 359.20 at 100k. The window sweep's 99,875-token request ran at 5.9 / 349 tok/s with
 265.1 s to first token and no reset. The depth probe scored 3/3. The usable window is 90,880 tokens with the
