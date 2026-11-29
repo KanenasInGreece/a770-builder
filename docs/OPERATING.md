@@ -211,6 +211,17 @@ on a fresh measurement of what else the card holds, never by hand.
 card in `nvtop -s`, which the VRAM readings and the cap depend on (supplied from `config/cards.json` by `A770B_CARD`). `A770B_UBATCH` (512) stays the same in both modes:
 it keeps the GPU's job watchdog quiet. The server refuses to stay up past the mode's cap after load.
 
+**VRAM readings** all come from `harness/vram.py`. nvtop's byte figures are used when it gives any. Some cards and
+drivers (an Arc A770 under `xe`) give only a percentage; then used VRAM is the larger of the resident VRAM in
+`/proc/<pid>/fdinfo` of the processes this user can read (each DRM client once) and nvtop's percentage of the card
+total, which also covers the processes it cannot read. The percentage is a whole number, so that side is only good to
+about 1 percent of the card. If nvtop gives no percentage either, the fdinfo sum alone is used and can miss other
+users' processes. This needs `A770B_CARD`: its PCI id in `config/cards.json` finds the card (exactly one device may
+carry it) and `A770B_CARD_VRAM_TOTAL` gives the total. Such a figure is marked `VRAM source: fdinfo` or `mem_util` in
+the serve output, status and the qualification evidence; an unmarked figure is nvtop's bytes. nvtop must still be
+installed and list exactly one matching card. With no reading, the refusals apply as before, and
+`A770B_ALLOW_NO_NVTOP=1` is only for a host that has none.
+
 **Speculative decoding.** Qualify each method for the exact checkpoint, engine build, backend and card. Record
 the draft method and settings, hardware and memory limits, and the workload. Compare against speculation off
 when the same configuration supports it. Measure prefill, decode at representative depths, peak VRAM and host RAM,

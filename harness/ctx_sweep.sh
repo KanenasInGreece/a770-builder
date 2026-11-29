@@ -204,6 +204,7 @@ try:
 except Exception:
     print("NO_ANSWER")
 PY
+vram_source_note
 printf '%-8s %-8s %-9s %-11s %-10s %-9s %-8s\n' target tokens ttft_s prefill_tps decode_tps vram_max resets
 for want in "${SIZES[@]}"; do
   toks_expected="${EXPECTED_FOR[$want]}"

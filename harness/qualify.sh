@@ -533,12 +533,15 @@ if os.path.isfile(idle_path) and not os.path.islink(idle_path):
             body["idle_gib"] = float(idle_text[-1])
     except (OSError, ValueError):
         pass
-script = "source " + json.dumps(os.path.join(here, "env.sh")) + " && source " + json.dumps(os.path.join(here, "guard.sh")) + " && gpu_used_gib"
+script = "source " + json.dumps(os.path.join(here, "env.sh")) + " && source " + json.dumps(os.path.join(here, "guard.sh")) + " && gpu_used_gib tagged"
 try:
     used = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=15)
     text = (used.stdout or "").strip()
     if used.returncode == 0 and text and text != "unavailable":
-        body["vram_gib"] = float(text)
+        *source, figure = text.split()
+        body["vram_gib"] = float(figure)
+        if source:
+            body["vram_source"] = source[0]
 except (OSError, subprocess.TimeoutExpired, ValueError):
     pass
 path = os.path.join(job, "evidence", "card.json")
@@ -837,8 +840,9 @@ write_engine_evidence() {
 note_serve_vram() {
   # llama.cpp already prints this line. Strata and a reused container do not.
   [ -f "$job/phases/serve.log" ] && [ ! -L "$job/phases/serve.log" ] && grep -q "VRAM after load:" "$job/phases/serve.log" && return 0
-  local used cap pointer target from_file
-  used=$(gpu_used_gib 2>/dev/null || true)
+  local used cap pointer target from_file src_note=""
+  used=$(gpu_used_gib tagged 2>/dev/null || true)
+  case "$used" in *" "*) src_note=" (VRAM source: ${used% *})"; used=${used##* } ;; esac
   case "$used" in
     ''|unavailable|*[!0-9.]*) return 0 ;;
   esac
@@ -853,7 +857,7 @@ note_serve_vram() {
   fi
   [ -n "$cap" ] || return 0
   refuse_link "$job/phases/serve.log" || return 0
-  printf 'VRAM after load: %s GiB ≤ configured %s GiB\n' "$used" "$cap" >> "$job/phases/serve.log"
+  printf 'VRAM after load: %s GiB ≤ configured %s GiB%s\n' "$used" "$cap" "$src_note" >> "$job/phases/serve.log"
   "${py[@]}" apply-phase --job "$job" --phase serve --rc 0 < "$job/phases/serve.log" >/dev/null || true
 }
 
@@ -937,7 +941,7 @@ start_observers() {
     trap - TERM INT EXIT
     exec 7>&- 9>&-
     while [ -f "$job/VRAM_SAMPLE" ]; do
-      used=$(gpu_used_gib 2>/dev/null || true)
+      used=$(gpu_used_gib tagged 2>/dev/null || true)
       printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${used:-unavailable}" >> "$job/evidence/vram-samples.txt"
       sleep 5
     done
@@ -1078,7 +1082,7 @@ record_unmeasured() {
 sample_idle() {
   local used
   refuse_link "$job/evidence/idle.txt" || return 0
-  used=$(gpu_used_gib 2>/dev/null || true)
+  used=$(gpu_used_gib tagged 2>/dev/null || true)
   printf '%s\n' "${used:-unavailable}" > "$job/evidence/idle.txt"
 }
 
