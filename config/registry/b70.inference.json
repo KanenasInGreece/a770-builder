@@ -1284,16 +1284,16 @@
         "total": 30.5,
         "active": 3.3
       },
-      "ctx": 101024,
-      "useful_ctx": 100000,
+      "ctx": 122880,
+      "useful_ctx": 122880,
+      "useful_ctx_rule": "prefill-absorb-v1",
       "kv": "bf16",
       "flash_attention": "on",
       "reasoning": "off",
-      "extra": "--enforce-eager --tensor-parallel-size 1 --max-num-seqs 1 --gpu-memory-utilization 0.84 --hf-overrides {\"quantization_config\":{\"quant_method\":\"gptq\",\"bits\":4,\"group_size\":128,\"sym\":true,\"desc_act\":false,\"lm_head\":false}}",
-      "timeout_s": 1500,
-      "vram_gib_after_load": 26.771,
-      "ram_gb_extra": 5.16,
-      "measured_on": "Arc Pro B70, Intel LLM Scaler 1.5 CA-refreshed derivative d321efe647fb, vLLM 0.26.1.dev0+g568afb3a1.d20260907, 2026-11-18",
+      "extra": "--enforce-eager --tensor-parallel-size 1 --max-num-seqs 1 --gpu-memory-utilization 0.90 --hf-overrides {\"quantization_config\":{\"quant_method\":\"gptq\",\"bits\":4,\"group_size\":128,\"sym\":true,\"desc_act\":false,\"lm_head\":false}}",
+      "timeout_s": 319,
+      "vram_gib_after_load": 28.76,
+      "measured_on": "Arc Pro B70 32 GB, Intel LLM Scaler 1.5 CA-refreshed derivative d321efe647fb, vLLM 0.26.1.dev0+g568afb3a1.d20260907, 2026-11-29",
       "card": "b70",
       "backend": "vllm",
       "placement": "container",
@@ -1313,69 +1313,212 @@
       },
       "speed": {
         "prefill_tps": {
-          "8k": 8995.45,
-          "32k": 4874.5,
-          "64k": 3078.96,
-          "100k": 2214.99
+          "8k": 8883.06,
+          "32k": 4837.37,
+          "64k": 3065.99,
+          "100k": 2216.87
         },
         "decode_tps": {
-          "8k": 19.45,
-          "32k": 19.49,
-          "64k": 19.59,
-          "100k": 19.42
+          "8k": 19.4,
+          "32k": 19.48,
+          "64k": 19.62,
+          "100k": 19.38
+        },
+        "delivered": {
+          "prefill_tps": 37911.0,
+          "decode_tps": 19.5,
+          "source": "intel-qwen3-coder-30b-a3b-w4a16-vllm-suite-20261129-064318-2402865.json"
         },
         "bench": {
           "tool": "llama-benchy",
           "prompt": 8192,
           "gen": 128,
-          "flags": "uvx llama-benchy --base-url http://127.0.0.1:7890/v1 --served-model-name local-builder --model local-builder --tokenizer \"${A770B_MODELS}\"/Qwen3-Coder-30B-A3B-Instruct-int4-AutoRound --api-key from-key-file --pp 8192 32768 65536 100000 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence --latency-mode generation --extra-body return_token_ids=false --format json --save-result results/intel-qwen3-coder/speed.json",
+          "flags": "--pp 8192 32768 65536 100000 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence --latency-mode generation --extra-body return_token_ids=false",
           "at_depth": {
             "8192": {
-              "pp": 8995.448260305537,
-              "tg": 19.451608529524368
+              "pp": 8883.06,
+              "tg": 19.4
             },
             "32768": {
-              "pp": 4874.499954144804,
-              "tg": 19.49341610101507
+              "pp": 4837.37,
+              "tg": 19.48
             },
             "65536": {
-              "pp": 3078.9624413342704,
-              "tg": 19.58508250618446
+              "pp": 3065.99,
+              "tg": 19.62
             },
             "100000": {
-              "pp": 2214.9937896438173,
-              "tg": 19.42250158700281
+              "pp": 2216.87,
+              "tg": 19.38
             }
           },
-          "source": "speed.json"
+          "source": "speed-bench.mapped.json (llama-benchy, qualification of 2026-11-29); the 100k column is the llama-benchy 100,000-token prompt, while far_end is the window sweep's 99,846-token request: two different measures."
         },
         "far_end": {
           "tokens": 99846,
-          "ttft_s": 43.4,
-          "prefill_tps": 2302,
-          "decode_tps": 20.5
+          "prefill_tps": 2258.0,
+          "decode_tps": 20.4,
+          "ttft_s": 44.2
+        },
+        "absorb_s": {
+          "8k": 1.0,
+          "far_end": 44.2
         }
       },
       "capability": {},
       "capability_source": "Local functional smoke, context sweep, depth probe and coding kit. No external quant-specific capability scores used.",
-      "depth_probe_100k": "PASS 2/3 at 99,756 prompt tokens",
+      "depth_probe_100k": "pass (2/3)",
       "task": "code-edit",
-      "instrument": "SUITE-1@1",
-      "evidence": "Counted JavaScript, Python and C++ optimisation accepted by hidden graders and conformance. See the suite JSON for reference outcomes. Design passed. All three reference exercises failed their public graders; hidden phases did not run. Forth and POV calls were interrupted after repeated failures, then captured and graded.",
+      "instrument": "SUITE-1@2",
+      "evidence": "SUITE-1@2 qualification of 2026-11-29 (OpenCode 1.19.6, nothing else on the card): 3 of 3 counted stages and the design stage passed, all three reference exercises failed their public graders, depth probe 2/3 at 100,000 tokens, no new reset in the window sweep. GPU memory was 28.76 GiB after load and 29.58 GiB at peak: the 28.8 GiB cap is checked after load, and the run went above it. Two earlier runs at the same serve settings passed 2 of 3 counted stages (2026-11-27, recorded as SUITE-1@1; 2026-11-28, SUITE-1@2).",
       "suite": {
         "briefs": 3,
         "runs": 3,
         "passed": 3,
+        "source": "intel-qwen3-coder-30b-a3b-w4a16-vllm-suite-20261129-064318-2402865.json",
         "timeouts": 0,
-        "mean_wall_s": 305.67,
-        "source": "candidate-suite-20261118-115550-2201506.json",
-        "instrument": "SUITE-1@1"
+        "mean_wall_s": 283.0,
+        "instrument": "SUITE-1@2",
+        "stages": [
+          {
+            "id": "s0-design",
+            "working": true,
+            "conformance": null,
+            "lines": 29,
+            "budget_lines": 60,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 220,
+            "axes": [
+              "maintainable",
+              "usable"
+            ],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "s1-frontend",
+            "working": true,
+            "conformance": null,
+            "lines": 64,
+            "budget_lines": 180,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 306,
+            "axes": [
+              "maintainable",
+              "usable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "s2-backend",
+            "working": true,
+            "conformance": null,
+            "lines": 101,
+            "budget_lines": 120,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 319,
+            "axes": [
+              "maintainable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "s3-optimise",
+            "working": true,
+            "conformance": null,
+            "lines": 101,
+            "budget_lines": 150,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 224,
+            "axes": [
+              "maintainable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "ref-cpp-binary-search-tree",
+            "working": false,
+            "conformance": null,
+            "lines": 94,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 351,
+            "axes": [],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "ref-javascript-forth",
+            "working": false,
+            "conformance": null,
+            "lines": 117,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 470,
+            "axes": [],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "ref-python-pov",
+            "working": false,
+            "conformance": null,
+            "lines": 114,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 912,
+            "axes": [],
+            "counts_toward_pass": false
+          }
+        ]
       },
       "fit": {
-        "code": "3/3 counted stages, 305.67 s mean; design passed. Reference exercises 0/3, with two calls interrupted after repeated failures.",
+        "code": "SUITE-1@2: 3 of 3 counted stages passed, mean wall 283.0 s, all three reference exercises failed (qualification 2026-11-29; two earlier runs at the same serve settings passed 2 of 3 counted stages)",
         "write": "not measured"
       },
-      "use_for": "Bounded coding tasks with tests on one B70. Uses the configured Intel Scaler 1.5 CA-refreshed image. Host RAM overhead is a sampled drop in system MemAvailable, not process RSS."
+      "use_for": "Bounded coding tasks with tests on one B70, using the Intel LLM Scaler 1.5 CA-refreshed image. Served at 122,880 tokens with a 32,000-token output limit, which leaves a 90,880-token prompt window, and one request at a time. Counted stages took 224 to 319 s; the largest request of a counted stage was 46,718 prompt tokens (56,789 in a reference exercise), so the 100,000-token depth rests on the depth probe and speed readings, not on a coding task. Check the result: all three reference exercises failed, and the counted stages passed 3 of 3 here but 2 of 3 in each of two earlier runs at the same serve settings. GPU memory was 28.76 GiB after load and reached 29.58 GiB during the run, above the 28.8 GiB cap. Host RAM overhead was not measured.",
+      "requests": {
+        "max_prompt_tokens": 46718,
+        "max_completion_tokens": 1096,
+        "length_stops": 0,
+        "prefill_tps": null,
+        "decode_tps": null,
+        "source": "intel-qwen3-coder-30b-a3b-w4a16-vllm-suite-20261129-064318-2402865.json"
+      },
+      "measured_tasks": {
+        "s1-frontend": {
+          "quality": "pass",
+          "wall_s": 306,
+          "context_tokens": 162828,
+          "thinking": "off"
+        },
+        "s2-backend": {
+          "quality": "pass",
+          "wall_s": 319,
+          "context_tokens": 560130,
+          "thinking": "off"
+        },
+        "s3-optimise": {
+          "quality": "pass",
+          "wall_s": 224,
+          "context_tokens": 91397,
+          "thinking": "off"
+        }
+      },
+      "profiling": {
+        "contract": 1,
+        "engine": "vllm",
+        "flags": [
+          "--enable-per-request-metrics"
+        ],
+        "confirmed": {
+          "--enable-per-request-metrics": true
+        }
+      }
     }
   }
 }
