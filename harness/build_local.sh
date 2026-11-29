@@ -26,6 +26,7 @@ _clear_stale_capture_markers_if_unlocked(){
 }
 _clear_stale_capture_markers_if_unlocked
 WT=$(guard_worktree "${1:?worktree path}"); BRIEF="${2:?brief file or task text}"
+guard_seat_config "$WT"
 PROFILE="${PROFILE:?PROFILE is required — there is no default profile; pass a name from A770B_PROFILES}"
 a770b_is_profile "$PROFILE" || { echo "⛔ PROFILE must be one of: $A770B_PROFILES" >&2; exit 2; }
 card_lock; seat_lock "$WT"
@@ -154,7 +155,9 @@ if [ "${SANDBOX:-1}" = 1 ]; then
       opencode run --dir "$WT" -m "$MODEL" "${AGENT_ARGS[@]}" "$PROMPT" < /dev/null 7>&- 9>&- ) 2>&1 | tee "$LOG" 7>&- 9>&-
 else
   echo "⚠ SANDBOX=0: running opencode UNCONFINED (testing only)" | tee -a "$LOG" 7>&- 9>&-
-  ( cd "$WT" && printf '%s\n' "$BASHPID" > "$RUNPID" && exec_lead "$(a770b_opencode_bin)/opencode" run --dir "$WT" -m "$MODEL" "${AGENT_ARGS[@]}" "$PROMPT" < /dev/null 7>&- 9>&- ) 2>&1 | tee "$LOG" 7>&- 9>&-
+  # Unconfined, the caller's environment would reach OpenCode. These three override the rendered profile.
+  ( unset OPENCODE_PERMISSION OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR
+    cd "$WT" && printf '%s\n' "$BASHPID" > "$RUNPID" && exec_lead "$(a770b_opencode_bin)/opencode" run --dir "$WT" -m "$MODEL" "${AGENT_ARGS[@]}" "$PROMPT" < /dev/null 7>&- 9>&- ) 2>&1 | tee "$LOG" 7>&- 9>&-
 fi
 rc=${PIPESTATUS[0]}
 # 137: the leader was SIGKILL'd and could not forward. The other arm: it is already dead and the worker file

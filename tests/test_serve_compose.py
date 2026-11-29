@@ -1756,14 +1756,16 @@ def test_sglang_envelope_pins_the_trial_contract():
     assert SGLANG_DIGEST in example
     assert "a770-builder/sglang-flashnext-ca:2026-10-25" in text
     assert "a770-builder/sglang-flashnext-ca:2026-10-25" in example
-    assert 'entrypoint: ["python3"]' in text
+    assert 'entrypoint: ["python3", "/run/a770b/sglang_launch.py"]' in text
     assert "127.0.0.1:${A770B_PORT}:${A770B_PORT}" in text
     assert "mem_limit: 40g" in text and "memswap_limit: 40g" in text
     assert 'cpuset: "8-23"' in text
     assert "shm_size: 8g" in text
     assert "label=disable" in text
     assert "card0" not in text and "renderD128" not in text
-    assert "api.key" not in text and "--api-key" not in text
+    # the key file is a read-only mount; the key is never a word of the envelope or the argv
+    assert "${A770B_API_KEY_FILE:-/dev/null}:/run/a770b/api.key:ro" in text
+    assert not [ln for ln in text.splitlines() if "--api-key" in ln and not ln.lstrip().startswith("#")]
     for target in (
         "/xfs:ro",
         "/opt/trellis-serve/xpu/exl3xpu/sglang_plugin.py:ro",
@@ -1840,7 +1842,7 @@ def test_plan_sglang_carries_the_trial_server_flags(tmp_path):
     (Path(env["A770B_MODELS"]) / SGLANG_MODEL).mkdir()
     r, _model = _plan_sglang_from_fixture(tmp_path, env)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "entrypoint: python3" in r.stdout
+    assert "entrypoint: python3 /run/a770b/sglang_launch.py" in r.stdout
     argv = _argv_lines(r.stdout)
     assert argv[0] == "-m"
     assert argv[1] == "sglang.launch_server"
@@ -1986,13 +1988,20 @@ def test_start_sglang_keeps_a_load_above_the_llama_cap_and_below_the_card(tmp_pa
         EXL3_NVTIER_NO_VICTIM="0",
         **nodes,
     )
-    r = _run(env, "start", GGUF, "8192")
+    # a healthy server is then asked whether it is closed behind the key
+    from test_sglang_key import _Server
+
+    key = "a770b-" + os.urandom(24).hex()      # a fixed word could sit on some other command line
+    Path(env["A770B_API_KEY_FILE"]).write_text(key + "\n", encoding="utf-8")
+    with _Server(key) as server:
+        env["A770B_PORT"] = str(server.port)
+        r = _run(env, "start", GGUF, "8192")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "the card total" in r.stdout
     assert "VRAM after load" in r.stdout
     assert "STOPPED" not in r.stderr
     ov = json.loads((Path(env["A770B_DATA"]) / "logs" / "compose-argv.override.json").read_text(encoding="utf-8"))
-    assert ov["services"]["llama"]["entrypoint"] == ["python3"]
+    assert ov["services"]["llama"]["entrypoint"] == ["python3", "/run/a770b/sglang_launch.py"]
     assert ov["services"]["llama"]["command"][0] == "-m"
     assert "python3" not in ov["services"]["llama"]["command"]
 

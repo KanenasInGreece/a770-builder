@@ -225,7 +225,7 @@ _refuse_sglang_parser(){
 }
 
 # _build_argv_sglang <model-in-container> <ctx> [extra…] — launch_server argv.
-# The binary is the entrypoint (python3). extra carries the trial flags that
+# The entrypoint is python3 with harness/sglang_launch.py, which adds the server key. extra carries the trial flags that
 # are not the profile's model, context, name, quant, or parsers.
 _build_argv_sglang(){
   local model="$1" ctx="$2"; shift 2
@@ -942,9 +942,10 @@ case "${A770B_SERVED_BACKEND:-}" in
     _build_argv_vllm "$MODEL_IN_CONTAINER" "$CTX" "$@"
     ;;
   sglang)
-    # python3 is the entrypoint alone. The module stays in command so
-    # compose_override does not run the interpreter twice.
-    ENTRYPOINT="python3"
+    # python3 and the launcher are the entrypoint. The module stays in command so
+    # compose_override does not run the interpreter twice. Set here as well as in the envelope,
+    # so another envelope file cannot start the server without its key.
+    ENTRYPOINT="python3 /run/a770b/sglang_launch.py"
     _build_argv_sglang "$MODEL_IN_CONTAINER" "$CTX" "$@"
     ;;
   "")
@@ -998,6 +999,7 @@ if [ "${A770B_SERVED_BACKEND:-}" = "sglang" ]; then
   A770B_SGLANG_MODEL_DIR="$MODEL"
   EXL3_MODEL_PATH="/models/${A770B_SGLANG_MODEL_NAME}"
   export A770B_SGLANG_MODEL_NAME A770B_SGLANG_MODEL_DIR EXL3_MODEL_PATH
+  export A770B_SGLANG_LAUNCHER="$A770B_PROJECT/harness/sglang_launch.py"
 fi
 # a start is a recreate: take the exclusive card lock first, then take any existing container of this project down, so
 # the budget gate reads the card free (a running container's VRAM is this project's, not a foreign server) and
@@ -1170,6 +1172,13 @@ limit_note=""
 if [ "$limit_why" != cap ] || [ "$limit" != "$A770B_VRAM_CAP_GIB" ]; then
   limit_note=" · ${limit_why} ${limit} GiB"
 fi
+# The SGLang image is not built here, so ask the server whether it is closed rather than trust the flag.
+if [ "${A770B_SERVED_BACKEND:-}" = "sglang" ]; then
+  if ! _key_seen=$(python3 -I -B "$A770B_PROJECT/harness/sglang_key_check.py" "$A770B_HOST" "$A770B_PORT" "$A770B_API_KEY_FILE"); then
+    _fail_started 3 "⛔ SGLang is not closed behind the server key (${_key_seen:-the check did not run}) — container STOPPED; this image cannot be served"
+  fi
+fi
+
 # Confirmation runs once the server is healthy and the cap has accepted it.
 # A failed read records false and does not fail the start. pending is unused:
 # both proofs are on the log or on /metrics at this moment.

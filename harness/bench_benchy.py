@@ -5,6 +5,7 @@ llama-benchy opens its HTTP session with a one-hour total timeout and has no opt
 its own entry point with that session's limit taken from A770B_BENCH_HTTP_MAX_TIME (seconds); unset or
 0 is no limit. bench_http.sh runs it inside llama-benchy's environment, with llama-benchy's arguments.
 It refuses to run when llama-benchy no longer builds its one timeout where the replacement reaches it.
+A770B_BENCH_KEY_FILE names the server's key file: --api-key is added to sys.argv here, not to the command line.
 """
 import os
 import re
@@ -44,4 +45,8 @@ if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", raw):
 LIMIT = float(raw) or None
 refuse_unless_replaceable()
 runner.aiohttp = _Aiohttp()
+key_file = os.environ.get("A770B_BENCH_KEY_FILE")
+if key_file:
+    with open(key_file, encoding="utf-8") as handle:
+        sys.argv += ["--api-key", handle.readline().strip()]
 benchy.main()

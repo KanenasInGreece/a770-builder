@@ -97,9 +97,19 @@ def _patch_docker(bin_dir: Path) -> None:
 class _Engine(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     tokenizer = None
+    key_file = None                     # set: a server that is closed behind the key in this file
 
     def log_message(self, fmt, *args):
         return
+
+    def _closed_to_this_caller(self) -> bool:
+        if self.key_file is None or self.path in ("/health", "/metrics"):
+            return False
+        try:
+            key = Path(self.key_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            key = None
+        return self.headers.get("Authorization") != f"Bearer {key}"
 
     def _send(self, payload: bytes, status: int = 200) -> None:
         self.send_response(status)
@@ -110,7 +120,9 @@ class _Engine(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        if path == "/health":
+        if self._closed_to_this_caller():
+            self._send(b'{"error":"unauthorized"}', 401)
+        elif path == "/health":
             hold = os.environ.get("E2E_HEALTH_HOLD")
             if hold and os.path.exists(hold):
                 self._send(b'{"loading":true}', 503)
@@ -126,6 +138,9 @@ class _Engine(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw = self.rfile.read(length)
+        if self._closed_to_this_caller():
+            self._send(b'{"error":"unauthorized"}', 401)
+            return
         try:
             body = json.loads(raw.decode("utf-8"))
         except ValueError:
@@ -496,10 +511,13 @@ def _full(tmp_path, engine):
     try:
         env = _world(tmp_path, port=9, engine=engine)
         server = _serve_engine()
+        # The harness serves SGLang only behind its key, so this fake refuses a caller without it.
+        _Engine.key_file = env["A770B_API_KEY_FILE"] if engine == "sglang" else None
         env["A770B_PORT"] = str(server.server_address[1])
         code, out, err = _run(env, _argv(env, stages="s0-design"), 240)
         return _assert_full(env, code, out, err)
     finally:
+        _Engine.key_file = None
         if server is not None:
             server.shutdown()
             server.server_close()

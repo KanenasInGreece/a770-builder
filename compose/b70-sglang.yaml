@@ -1,7 +1,7 @@
 # SGLang container server — the container ENVELOPE only.
 # The measured Flash-Next start, translated into the compose envelope serve_compose.sh
 # already uses for vLLM. No model, no context, and no launch argv live here: the
-# profile row becomes `python3 -m sglang.launch_server` at serve time. This file
+# profile row becomes `-m sglang.launch_server …` at serve time. This file
 # does not package the image. The trial ran
 # ghcr.io/0xsero/sglang-exl3-xpu-flashnext@sha256:24c872759256d4b0d3b9d0419ebdf6f3547e0fdbd3891fbb9f90e32ad255c94f.
 # That image vendors certifi 2026.07.22 and uv 0.12.16, which still trust the compromised
@@ -55,6 +55,10 @@ services:
       - "${A770B_SGLANG_QSA_BASE}:/opt/trellis-serve/xpu/exl3xpu/qsa_xpu_base.py:ro"
       - "${A770B_SGLANG_QSA_OVERLAY}:/opt/trellis-serve/xpu/exl3xpu/qsa_xpu.py:ro"
       - "${A770B_SGLANG_TCACHE}:/tcache"
+      # The key file and the launcher that reads it. /dev/null stands in for a key file on `ps` and `down`;
+      # the launcher refuses to start the server from it.
+      - "${A770B_API_KEY_FILE:-/dev/null}:/run/a770b/api.key:ro"
+      - "${A770B_SGLANG_LAUNCHER:-../harness/sglang_launch.py}:/run/a770b/sglang_launch.py:ro"
     # Trial container environment. A value in the env file overrides the default.
     # HOME is the literal /tmp, not the host's ${HOME}.
     environment:
@@ -100,4 +104,5 @@ services:
       EXL3_QSA_SYCL_LIB: "${EXL3_QSA_SYCL_LIB:-/n104/qsa_row_sycl.so}"
     ports:
       - "127.0.0.1:${A770B_PORT}:${A770B_PORT}"
-    entrypoint: ["python3"]
+    # The launcher adds the key inside the interpreter, off every command line, and redacts it from the log.
+    entrypoint: ["python3", "/run/a770b/sglang_launch.py"]

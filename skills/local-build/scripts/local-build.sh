@@ -296,6 +296,15 @@ _running_image_matches(){
   esac
   [ "$running" = "$wanted" ]
 }
+# An SGLang server that is already answering may have been started without a key. It is kept only when it refuses a
+# caller who has none.
+_sglang_keyed(){
+  local seen
+  [ "${A770B_SERVED_BACKEND:-}" = sglang ] || return 0
+  seen=$(python3 -I -B "$A770B_PROJECT/harness/sglang_key_check.py" "$A770B_HOST" "$A770B_PORT" "$A770B_API_KEY_FILE") && return 0
+  echo "↻ the running SGLang server is not closed behind the key (${seen:-the check did not run}) — restarting it"
+  return 1
+}
 # The sidecar does not name this pid. Keep the container when the mark is this model,
 # this context, and this argv signature, the override file hashes the same, the compose
 # file is this envelope, and /health is ready. A missing mark line or a missing override
@@ -359,6 +368,7 @@ except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
   [ "$found" = 1 ] || return 1
   health_word=$(bash "$SERVE" health 2>/dev/null) || true
   [ "$health_word" = ready ] || return 1
+  if ! _sglang_keyed; then return 1; fi
   if ! a770b_curl -sf --max-time 3 "http://$A770B_HOST:$A770B_PORT/v1/models" >/dev/null; then
     echo "↻ the running server does not accept the key in $A770B_API_KEY_FILE (rotated?) — restarting it"
     return 1
@@ -515,7 +525,9 @@ PY
     if [ "$live_backend" = "$req_backend" ] && [ "$live_model" = "$req_model" ] && [ "$live_profile" = "$p" ]; then
       health_word=$(bash "$SERVE" health 2>/dev/null) || true
       if [ "$health_word" = ready ]; then
-        if a770b_curl -sf --max-time 3 "http://$A770B_HOST:$A770B_PORT/v1/models" >/dev/null; then
+        if ! _sglang_keyed; then
+          skip_unmarked_keep=1
+        elif a770b_curl -sf --max-time 3 "http://$A770B_HOST:$A770B_PORT/v1/models" >/dev/null; then
           cid=$(_compose_container_id)
           crc=$?
           if [ "$crc" -ne 0 ]; then
@@ -1063,6 +1075,7 @@ case "${1:-}" in
     # An explicit engine describes the attachment. A named profile selects a managed engine.
     [ -z "$engine" ] || [ -n "$base_url" ] || die "--engine needs --base-url: --engine strata attaches to an externally managed endpoint and never starts a server"
     WT=$(guard_worktree "$WT_RAW") || exit 2                       # BEFORE anything is touched
+    guard_seat_config "$WT"                                        # before the run lock and any server start
     mkdir -p "$A770B_DATA/logs"
     [ -f "$BRIEF" ] || die "brief not found: $BRIEF"
     # the run specification: checked against the seat BEFORE the run lock and before any server starts, then snapshotted
@@ -1277,6 +1290,12 @@ PY
       [ ${#pub_files[@]} -gt 0 ] || [ ${#HIDDEN[@]} -gt 0 ] || _verify_infra_die "the patch adds or changes no tests/*.py file — pass --test '<command to run inside the sandbox>'"
     fi
     safe_git "$WT" apply --check "$PATCH" || _verify_infra_die "patch does not apply cleanly to $WT"
+    link_rc=0; linked=$(patch_symlinks "$WT" "$PATCH") || link_rc=$?
+    case "$link_rc" in
+      0) ;;
+      1) _verify_infra_die "patch creates or retargets a symlink, refused: $(printf '%s' "$linked" | tr '\n' ' ')" ;;
+      *) _verify_infra_die "could not check the patch for symlinks against $WT" ;;
+    esac
     trap 'reset_worktree "$WT" >/dev/null; _verify_abort_trap' EXIT; trap 'reset_worktree "$WT" >/dev/null; exit 130' INT TERM   # clean again whatever happens
     safe_git "$WT" apply "$PATCH" || _verify_infra_die "patch failed to apply"
     if [ ${#HIDDEN[@]} -gt 0 ]; then
