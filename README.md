@@ -68,7 +68,7 @@ The registry lists the exact artifacts and engines measured on each card. The ca
 | b70 | inference | qwen38-27b-exl3-4bpw-vllm | Qwen3.8-27B-exl3-4.00bpw | 100,000 (~100k) | 28.15 GiB at 100,000 served | — / 1893.1 tok/s at 8k | 27.6 / 1320.6 tok/s at 98.7k | Arc Pro B70 32 GB, vLLM 0.26.1.dev0+g568afb3a1 XPU, exl3xpu 15ded2f | SUITE-1@1 |
 | b70 | inference | qwen38-27b-q6k-oq8-sycl | Qwen3.8-27B-Q6_K-OQ8.gguf | 100,000 (~100k) | 24.46 GiB at 100,000 served | 19.5 / 805.0 tok/s at 8k | 9.0 / 665.0 tok/s at 98.9k | Arc Pro B70 32 GB, llama.cpp full-intel SYCL container, build 10920 | SUITE-1@1 |
 | b70 | inference | qwen38-27b-q6k-qkv8-mtp-sycl | Qwen3.8-27B-Q6_K-QKV8-MTP.gguf | 100,000 (~100k) | 24.71 GiB at 100,000 served | 19.1 / 762.9 tok/s at 8k | 8.9 / 624.0 tok/s at 98.9k | Arc Pro B70 32 GB, llama.cpp full-intel SYCL container, build 10920 | SUITE-1@1 |
-| b70 | inference | qwen38-27b-udq6k-sycl | Qwen3.8-27B-UD-Q6_K.gguf | 100,000 (~100k) | 23.35 GiB at 100,000 served | 19.1 / 806.4 tok/s at 8k | 8.9 / 674.0 tok/s at 98.9k | Arc Pro B70 32 GB, llama.cpp full-intel SYCL container, build 10920 | SUITE-1@1 |
+| b70 | inference | qwen38-27b-udq6k-sycl | Qwen3.8-27B-UD-Q6_K.gguf | 122,880 (~122k) | 24.32 GiB at 122,880 served | 23.3 / 1102.1 tok/s at 8k | 19.0 / 800.0 tok/s at 99.9k | Arc Pro B70 32 GB, llama.cpp full-intel SYCL container (CA-refreshed local build), build b12815, commit 2a8bf0f, 2026-11-29 | SUITE-1@2 |
 | b70 | inference | qwen38-flash-next-iq3s-strata | Qwen3.8-Flash-Next-IQ3_S.strata.json | 122,880 (~122k) | 26.98 GiB at 122,880 served | 30.3 / 868.6 tok/s at 8k | 36.2 / 1686.0 tok/s at 99.9k | Arc Pro B70 32 GB, Strata v0.2.23 with SYCL engine 0.1.69, 2026-11-28 | SUITE-1@2 |
 <!-- catalogue:end -->
 
