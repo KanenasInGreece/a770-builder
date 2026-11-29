@@ -2479,6 +2479,51 @@ def _export_tasks(result: dict, plan: dict) -> dict | None:
     return tasks or None
 
 
+# The llama-benchy options that describe a measurement: the value each accepts, and
+# whether it takes several. None means a switch. An exported row is published, so
+# anything not named here (paths, URL, key words, result file) stays in the job.
+_BENCH_COUNT = r"[0-9]+"
+_BENCH_OPTIONS = {
+    "--pp": (_BENCH_COUNT, True),
+    "--tg": (_BENCH_COUNT, True),
+    "--depth": (_BENCH_COUNT, True),
+    "--runs": (_BENCH_COUNT, False),
+    "--concurrency": (_BENCH_COUNT, True),
+    "--no-cache": None,
+    "--skip-coherence": None,
+    "--latency-mode": (r"[a-z_]+", False),
+    "--extra-body": (r"[a-z_]+=(?:true|false|null|[0-9]+(?:\.[0-9]+)?)", True),
+}
+
+
+def _public_bench_flags(flags) -> str:
+    """The measurement options of a benchmark command line, or "default" if none."""
+    if not isinstance(flags, str):
+        return "default"
+    try:
+        words = shlex.split(flags)
+    except ValueError:
+        words = flags.split()
+    kept = []
+    index = 0
+    while index < len(words):
+        name = words[index]
+        index += 1
+        if name not in _BENCH_OPTIONS:
+            continue
+        if _BENCH_OPTIONS[name] is None:
+            kept.append(name)
+            continue
+        pattern, several = _BENCH_OPTIONS[name]
+        values = []
+        while index < len(words) and (several or not values) and re.fullmatch(pattern, words[index]):
+            values.append(words[index])
+            index += 1
+        if values:
+            kept += [name, *values]
+    return " ".join(kept) or "default"
+
+
 def _base_row(plan: dict, result: dict) -> dict:
     """Copy measured fields. A missing measurement is omitted, never a stand-in number."""
     ctx = int(plan["ctx"])
@@ -2597,7 +2642,7 @@ def _base_row(plan: dict, result: dict) -> dict:
             "tool": bench.get("tool"),
             "prompt": bench.get("prompt"),
             "gen": bench.get("gen"),
-            "flags": bench.get("flags") if isinstance(bench.get("flags"), str) and bench.get("flags") else "default",
+            "flags": _public_bench_flags(bench.get("flags")),
             "at_depth": bench.get("at_depth"),
             "source": bench.get("source") if isinstance(bench.get("source"), str) else "bench",
         }
@@ -3692,8 +3737,8 @@ def _unmeasured(serve, smoke, speed, window, depth, suite) -> list:
     return found
 
 
-def _tasks_from_stages(stages: list) -> dict | None:
-    return _export_tasks({"suite": {"stages": stages}}, {})
+def _tasks_from_stages(stages: list, plan: dict) -> dict | None:
+    return _export_tasks({"suite": {"stages": stages}}, plan)
 
 
 def _profiling_recorded(job: str) -> bool:
@@ -3795,7 +3840,9 @@ def assemble(job: str) -> None:
     collected["unmeasured"] = _unmeasured(serve, smoke, speed, window, depth, suite)
     if _profiling_recorded(job):
         collected["profiling_ok"] = True
-    tasks = _tasks_from_stages(suite.get("stages") if isinstance(suite.get("stages"), list) else [])
+    plan_path = os.path.join(job, "plan.json")
+    plan = _load_json(plan_path) if os.path.isfile(plan_path) else {}
+    tasks = _tasks_from_stages(suite.get("stages") if isinstance(suite.get("stages"), list) else [], plan)
     if tasks:
         collected["measured_tasks"] = tasks
     write_note(job, "collected.json", collected)
