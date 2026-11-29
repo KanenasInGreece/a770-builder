@@ -1330,6 +1330,49 @@ def test_i15_export_nulls_unconfirmed_request_fields(kit_env, tmp_path, monkeypa
     assert row["requests"]["max_prompt_tokens"] == 15514
 
 
+def test_export_requests_come_from_counted_stages_only(kit_env, tmp_path, monkeypatch):
+    """A design or reference stage with the largest request does not set the row's requests."""
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    job = _job(tmp_path, ql.build_plan(_gguf_args(["--ctx", "131072"])))
+    base, instrument = _counted_stage()
+
+    def stage(name, counts, prompt, completion, stops, prefill, decode):
+        capture = job / "evidence" / (name + ".task.md")
+        capture.write_text(
+            "## server-side timings during the run\n"
+            f"prefill tok/s over all prompts={prefill}\ndecode tok/s median={decode}\n"
+        )
+        return dict(
+            base, id=name, label=name, counts_toward_pass=counts, capture=str(capture),
+            max_prompt_tokens=prompt, max_completion_tokens=completion, length_stops=stops,
+        )
+
+    attempts = [
+        [stage("s0-design", False, 90000, 9000, 3, 100, 10), stage("s1-frontend", True, 3000, 300, 0, 500, 20)],
+        [stage("s2-backend", True, 4000, 200, 1, 600, 30), stage("ref-python-pov", False, 99000, 9900, 5, 900, 90)],
+        [stage("ref-javascript-forth", False, 95000, 9500, 7, 950, 95)],
+    ]
+    for number, stages in enumerate(attempts):
+        results = job / "evidence" / f"suite-{number}.json"
+        results.write_text(json.dumps({"instrument": instrument, "stages": stages}))
+        ql.apply_phase(str(job), "suite", f"suite complete: {results}\n", 0)
+    collected = _assemble_from_suite(job, json.loads((job / "evidence" / "suite.json").read_text()))
+    assert collected["requests"]["max_prompt_tokens"] == 4000
+    assert collected["requests"]["max_completion_tokens"] == 300
+    assert collected["requests"]["length_stops"] == 1
+    # A later attempt with a reading replaces the rate; maxima and stops accumulate.
+    assert collected["requests"]["prefill_tps"] == 600
+    assert collected["requests"]["decode_tps"] == 30
+    assert collected["peak_prompt_tokens"] == 99000
+    ql.summarise(str(job))
+    out = tmp_path / "counted.json"
+    ql.export_job(str(job), str(out), True)
+    row = json.loads(out.read_text())
+    assert row["requests"]["max_prompt_tokens"] == 4000
+    assert row["requests"]["max_completion_tokens"] == 300
+
+
 def test_export_collision_warning_and_card_name(kit_env, tmp_path, monkeypatch):
     monkeypatch.setenv("A770B_CARD", "a770")
     monkeypatch.setenv("A770B_CARD_MODE", "inference")
