@@ -78,7 +78,7 @@ def test_percent_only_takes_the_larger(world):
     proc, read = world
     _client(proc, 100, 3, 57753, 11110676)
     _client(proc, 100, 4, 57754, 0)
-    got = read(_percent("60%"))
+    got = read(_percent("65%"))
     assert (got["used"], got["source"]) == (11110676 * 1024, "fdinfo")
     assert got["total"] == 16 * GIB and got["free"] == 16 * GIB - got["used"]
     got = read(_percent("90%"))
@@ -92,7 +92,19 @@ def test_a_client_counts_once_and_other_cards_are_ignored(world):
     _client(proc, 101, 5, 7, 0)
     _client(proc, 102, 3, 8, 2 * 2**20)
     _client(proc, 103, 3, 9, 8 * 2**20, pdev=OTHER)
-    assert read(_percent("1%"))["used"] == 3 * GIB
+    assert read(_percent("17%"))["used"] == 3 * GIB
+
+
+def test_a_percentage_far_below_the_visible_sum_is_unknown(world, capsys):
+    proc, read = world
+    _client(proc, 100, 3, 1, 8 * 2**20)  # half of the 16 GiB card
+    assert read(_percent("48%"))["source"] == "fdinfo", "two points over is still accepted"
+    capsys.readouterr()
+    for shown in ("47%", "10%", "0%"):
+        assert read(_percent(shown)) is None, shown
+        err = capsys.readouterr().err
+        assert err.startswith("⛔") and "not device-wide" in err
+    assert read(BYTES)["used"] == GIB, "byte figures are not compared with fdinfo"
 
 
 def test_without_a_percentage_the_reading_is_unknown(world):
@@ -168,7 +180,7 @@ def _guard(copy, env, command):
 def test_shell_readers_follow_the_fallback(tmp_path):
     copy, proc = _project(tmp_path)
     bin_ = tmp_path / "bin"
-    _nvtop(bin_, _percent("25%"))
+    _nvtop(bin_, _percent("48%"))
     _client(proc, 100, 3, 1, 8 * 2**20)
     env = _env(tmp_path, copy, bin_)
     out = _guard(copy, env, "require_vram_readings && gpu_used_gib && gpu_used_gib tagged && gpu_free_mb")
@@ -186,7 +198,7 @@ def test_no_environment_variable_redirects_the_roots():
     assert "os.environ" not in text and "getenv" not in text
 
 
-@pytest.mark.parametrize("kib,percent,source", [(16 * 2**20, "10%", "fdinfo"), (0, "100%", "mem_util")])
+@pytest.mark.parametrize("kib,percent,source", [(16 * 2**20, "99%", "fdinfo"), (0, "100%", "mem_util")])
 def test_an_over_cap_fallback_reading_stops_the_server(tmp_path, kib, percent, source):
     copy, proc = _project(tmp_path)
     bin_, log = compose._fake_runtime(tmp_path)

@@ -217,7 +217,9 @@ drivers (an Arc A770 under `xe`) give only a percentage; then used VRAM is the l
 total, which also covers the processes it cannot read. nvtop truncates that percentage, so one point is added (at most
 100): the figure may read up to one point of the card high, never low, and every cap, free and idle check uses it.
 This needs `A770B_CARD`: its PCI id in `config/cards.json` finds the card (exactly one device may carry it) and its
-`vram_gib` there is the total. The reading is unknown without a usable percentage, if `A770B_CARD_VRAM_TOTAL` differs
+`vram_gib` there is the total. The fallback reads the project's own `config/cards.json` and ignores `A770B_CARDS_FILE`.
+The reading is unknown without a usable percentage, if the fdinfo sum exceeds the percentage by more than two points
+of the card (it is then not a device-wide figure), if `A770B_CARD_VRAM_TOTAL` differs
 from that total, if `nvtop -s` exits non-zero, or if fdinfo states the card's memory in a form the reader does not
 know. Such a figure is marked `VRAM source: fdinfo` or `mem_util` in the serve output, status and the qualification
 evidence; an unmarked figure is nvtop's bytes. nvtop must still be installed and list exactly one matching card. With

@@ -12,6 +12,8 @@ nvtop's byte figures are used whenever it gives any for the card. Only when it g
   mem_util  nvtop's percentage plus one point (it truncates), at most 100, of the card total; it also covers processes
             this user cannot see
 and total and free follow from the card total in config/cards.json. Without a usable percentage there is no reading.
+Nor is there one when the fdinfo sum exceeds the percentage by more than two points of the card: the kernel may tell an
+unprivileged caller that nothing is used, so such a percentage is not a device-wide figure.
 
 The /proc, PCI and cards-file paths are parameters of the functions only. No argument or environment variable of this
 command sets them, so a caller of the harness cannot point the cap check at a made-up tree; a test calls the functions, or
@@ -160,6 +162,9 @@ def reading(match, card, env_gib, proc_root=None, pci_root=None, cards_file=None
         resident = fdinfo_used(address, proc_root) if address else None
     except ValueError as exc:
         _refuse(str(exc))
+        return None
+    if resident is not None and resident > total * (percent + 2) / 100:
+        _refuse(f"fdinfo shows more than nvtop's {percent:g}% plus two points, so that percentage is not device-wide")
         return None
     if resident is not None:
         found.insert(0, (resident, "fdinfo"))
