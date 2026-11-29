@@ -395,7 +395,7 @@
     },
     "qwen38-27b-udq6k-sycl": {
       "task": "code-edit",
-      "evidence": "SUITE-1@1: 3 of 3 counted stages passed, all three reference exercises passed, depth probe 3/3 at 98,976 tokens (full ladder 2026-09-20)",
+      "evidence": "SUITE-1@2: 3 of 3 counted stages passed, all three reference exercises passed, depth probe 3/3 at 100,000 tokens (qualification 2026-11-29, OpenCode 1.19.6, no reasoning budget)",
       "model": "Qwen3.8-27B-UD-Q6_K.gguf",
       "source": "unsloth/Qwen3.8-27B-GGUF",
       "family": "qwen3.8",
@@ -407,83 +407,225 @@
         "total": 27,
         "active": 27
       },
-      "ctx": 100000,
-      "useful_ctx": 100000,
+      "ctx": 122880,
+      "useful_ctx": 122880,
+      "useful_ctx_rule": "prefill-absorb-v1",
       "kv": "q8_0",
       "flash_attention": "on",
       "reasoning": "on",
       "extra": "",
       "thinking": {
         "mode": "on",
-        "budget": 2048,
+        "budget": -1,
         "preserve": true,
-        "source": "the task budget the full ladder ran with (2026-09-20); the kit queue of 2026-09-24 without a budget timed out on the dense 27B files"
+        "source": "served with --reasoning-budget -1 (no thinking cap) on 2026-11-29 for the serve and the suite; a reply is limited only by the client's 32,000-token output limit"
       },
-      "timeout_s": 2100,
-      "vram_gib_after_load": 23.35,
-      "ram_gb_extra": 1.09,
+      "timeout_s": 1277,
+      "vram_gib_after_load": 24.32,
+      "ram_gb_extra": 1.13,
       "speed": {
         "decode_tps": {
-          "8k": 19.11,
-          "32k": 14.63,
-          "64k": null,
-          "100k": 8.91
+          "8k": 23.34,
+          "32k": 21.88,
+          "64k": 20.36,
+          "100k": 18.98
         },
         "prefill_tps": {
-          "8k": 806.44,
-          "32k": 702.96,
-          "64k": null,
-          "100k": 530.49
-        },
-        "far_end": {
-          "tokens": 98855,
-          "decode_tps": 8.9,
-          "prefill_tps": 674.0,
-          "ttft_s": 135.6
+          "8k": 1102.11,
+          "32k": 1013.63,
+          "64k": 900.97,
+          "100k": 807.71
         },
         "delivered": {
-          "prefill_tps": 615.0,
-          "decode_tps": 17.6,
-          "source": "candidate-suite-20260920-155350-847015.json"
+          "prefill_tps": 793.0,
+          "decode_tps": 22.8,
+          "source": "qwen38-27b-udq6k-sycl-suite-20261129-005605-331300.json"
         },
         "bench": {
-          "tool": "llama-bench",
+          "tool": "llama-benchy",
           "prompt": 8192,
           "gen": 128,
-          "flags": "-ngl 99 -fa on -ctk q8_0 -ctv q8_0 -b 2048 -ub 512 -d 0,8192,32768,98976",
+          "flags": "--pp 8192 32768 65536 100000 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence --latency-mode generation --extra-body return_token_ids=false",
           "at_depth": {
-            "0": {
-              "pp": 1008.53,
-              "tg": 21.38
-            },
             "8192": {
-              "pp": 806.44,
-              "tg": 19.11
+              "pp": 1102.11,
+              "tg": 23.34
             },
             "32768": {
-              "pp": 702.96,
-              "tg": 14.63
+              "pp": 1013.63,
+              "tg": 21.88
             },
-            "98976": {
-              "pp": 530.49,
-              "tg": 8.91
+            "65536": {
+              "pp": 900.97,
+              "tg": 20.36
+            },
+            "100000": {
+              "pp": 807.71,
+              "tg": 18.98
             }
           },
-          "source": "Qwen3.8-27B-UD-Q6_K-sycl-bench-20260920-154124.json (build 10920, SYCL); the 100k column is depth 98,976 — far_end is the server's own average over the prompt it processed (674 tok/s over 135.6 s, about 91,400 of the 98,855 tokens; the rest were reused from the 8k request's cached prefix), while this 100k column is an 8,192-token prompt on top of 98,976 tokens of context (530 tok/s): two different measures."
+          "source": "speed-bench.mapped.json (llama-benchy, b12815 SYCL, qualification of 2026-11-29); the 100k column is the llama-benchy 100,000-token prompt, while far_end is the window sweep's 99,887-token request: two different measures."
+        },
+        "far_end": {
+          "tokens": 99887,
+          "prefill_tps": 800.0,
+          "decode_tps": 19.0,
+          "ttft_s": 115.5
+        },
+        "absorb_s": {
+          "8k": 7.3,
+          "far_end": 115.5
         }
       },
       "depth_probe_100k": "pass (3/3)",
-      "instrument": "SUITE-1@1",
+      "instrument": "SUITE-1@2",
       "suite": {
         "briefs": 3,
         "runs": 3,
         "passed": 3,
+        "source": "qwen38-27b-udq6k-sycl-suite-20261129-005605-331300.json",
         "timeouts": 0,
-        "source": "candidate-suite-20260920-155350-847015.json",
-        "mean_wall_s": 871.7,
-        "instrument": "SUITE-1@1"
+        "mean_wall_s": 907.3,
+        "instrument": "SUITE-1@2",
+        "stages": [
+          {
+            "id": "s0-design",
+            "working": true,
+            "conformance": null,
+            "lines": 37,
+            "budget_lines": 60,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 381,
+            "axes": [
+              "maintainable",
+              "usable"
+            ],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "s1-frontend",
+            "working": true,
+            "conformance": null,
+            "lines": 50,
+            "budget_lines": 180,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 995,
+            "axes": [
+              "maintainable",
+              "usable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "s2-backend",
+            "working": true,
+            "conformance": null,
+            "lines": 69,
+            "budget_lines": 120,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 450,
+            "axes": [
+              "maintainable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "s3-optimise",
+            "working": true,
+            "conformance": null,
+            "lines": 64,
+            "budget_lines": 150,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 1277,
+            "axes": [
+              "maintainable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "ref-cpp-binary-search-tree",
+            "working": true,
+            "conformance": null,
+            "lines": 112,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 2611,
+            "axes": [],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "ref-javascript-forth",
+            "working": true,
+            "conformance": null,
+            "lines": 108,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 461,
+            "axes": [],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "ref-python-pov",
+            "working": true,
+            "conformance": null,
+            "lines": 33,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 693,
+            "axes": [],
+            "counts_toward_pass": false
+          }
+        ]
       },
-      "measured_on": "Arc Pro B70 32 GB, llama.cpp full-intel SYCL container, build 10920",
+      "requests": {
+        "max_prompt_tokens": 85298,
+        "max_completion_tokens": 13414,
+        "length_stops": 0,
+        "prefill_tps": 793.0,
+        "decode_tps": 22.8,
+        "source": "qwen38-27b-udq6k-sycl-suite-20261129-005605-331300.json"
+      },
+      "measured_tasks": {
+        "s1-frontend": {
+          "quality": "pass",
+          "wall_s": 995,
+          "context_tokens": 12819,
+          "thinking": "on"
+        },
+        "s2-backend": {
+          "quality": "pass",
+          "wall_s": 450,
+          "context_tokens": 10371,
+          "thinking": "on"
+        },
+        "s3-optimise": {
+          "quality": "pass",
+          "wall_s": 1277,
+          "context_tokens": 60052,
+          "thinking": "on"
+        }
+      },
+      "profiling": {
+        "contract": 1,
+        "engine": "llama.cpp",
+        "flags": [
+          "--metrics",
+          "-lv",
+          "4"
+        ],
+        "confirmed": {
+          "--metrics": true,
+          "-lv 4": true
+        }
+      },
+      "measured_on": "Arc Pro B70 32 GB, llama.cpp full-intel SYCL container (CA-refreshed local build), build b12815, commit 2a8bf0f, 2026-11-29",
       "card": "b70",
       "backend": "sycl",
       "placement": "container",
@@ -497,10 +639,10 @@
       "capability": {},
       "capability_source": "not published for this quant by its maker (Unsloth); the base model's card scores are not this file's",
       "fit": {
-        "code": "SUITE-1@1: 3 of 3 counted stages passed, mean wall 871.7 s, all three reference exercises passed (full ladder 2026-09-20)",
+        "code": "SUITE-1@2: 3 of 3 counted stages passed, mean wall 907.3 s, all three reference exercises passed (qualification 2026-11-29)",
         "write": "not measured"
       },
-      "use_for": "The B70's first measured builder: Qwen3.8-27B in Unsloth's dynamic Q6_K (by bytes 63% Q6_K, 22% Q5_K, 13% Q8_0) on SYCL, 100,000-token window, 23.4 GiB of the 28.0 GiB cap. Decodes 21.4 tok/s at depth 0, 19.1 at 8k, 14.6 at 32k and 8.9 at 99k; prefills 806 tok/s at 8k. Cleared the kit 3/3 with all references and the depth probe 3/3 at 99k, with a 2,048-token task budget. Served at the harness's default sampling (the ladder carried no sampling line). llama.cpp keeps about 1.1 GiB of host buffers by design; every layer is on the card."
+      "use_for": "The B70's first measured builder, re-measured: Qwen3.8-27B in Unsloth's dynamic Q6_K (by bytes 63% Q6_K, 22% Q5_K, 13% Q8_0) on SYCL, 122,880-token window (32,000-token output limit, 90,880 usable), 24.3 GiB after load and 24.6 GiB peak under a 28.8 GiB cap. With llama-benchy it decodes 23.3 tok/s at 8k, 21.9 at 32k, 20.4 at 64k and 19.0 at 100k, and prefills 1102 tok/s at 8k; the 99,887-token request took 115.5 s to its first token. Cleared SUITE-1@2 3/3 with all three references and the depth probe 3/3 at 100,000 tokens, with no reasoning budget; counted stages took 450 to 1277 s and the largest request was 85,298 prompt tokens. Served at the harness's default sampling. llama.cpp keeps about 1.1 GiB of host buffers; all 66 layers are on the card."
     },
     "qwen38-27b-q6k-oq8-sycl": {
       "task": "code-edit",
