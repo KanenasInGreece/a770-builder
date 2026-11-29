@@ -61,9 +61,13 @@ case "${1:-}" in
     fi
     evidence=$("${managed[@]}" start "$config" --ctx "$ctx" --timeout "${A770B_STRATA_READY_S:-300}") || exit $?
     id=$("${managed[@]}" id) || exit $?
-    if ! used=$(gpu_used_gib) || ! python3 -c 'import sys; used,cap=map(float,sys.argv[1:]); sys.exit(not (0 <= used <= cap))' \
-      "$used" "$A770B_VRAM_CAP_GIB"; then
-      echo "owned Strata exceeded the configured VRAM cap or telemetry was unavailable (used: ${used:-unavailable} GiB)" >&2
+    src=""
+    if used=$(gpu_used_gib tagged); then
+      case "$used" in *" "*) src=${used% *}; used=${used##* } ;; esac
+    fi
+    if ! python3 -c 'import sys; used,cap=map(float,sys.argv[1:]); sys.exit(not (0 <= used <= cap))' \
+      "$used" "$A770B_VRAM_CAP_GIB" 2>/dev/null; then
+      echo "owned Strata exceeded the configured VRAM cap or telemetry was unavailable (used: ${used:-unavailable} GiB${src:+, VRAM source: $src})" >&2
       refuse_instance
     fi
     if ! "${managed[@]}" admit; then
@@ -83,6 +87,7 @@ profiling_contract.write_receipt(
 )
 profiling_contract.merge_receipt_file(evidence, receipt_path)
 PY
+    [ -z "$src" ] || echo "✓ VRAM after load: $used GiB ≤ cap $A770B_VRAM_CAP_GIB GiB (VRAM source: $src)" >&2
     printf '%s\n' "$evidence"
     ;;
   *) echo "usage: serve_strata.sh start <config> <ctx> | stop | stop-id <id> | stop-owned <id> | status | id | pid | model | tokenizer <config> | config-model <config> | gate <config> | verify <model> --ctx <n>" >&2; exit 2 ;;

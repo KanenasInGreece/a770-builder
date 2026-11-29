@@ -761,11 +761,12 @@ status(){ local c cid strata_rc=0; c=$(current); version 2>&1
     else echo "server: down"; fi
   fi
   curl -s --max-time 3 "http://$A770B_HOST:$A770B_PORT/health" 2>/dev/null | head -c 80; echo
-  local _vram_s; _vram_s=$(gpu_used_gib 2>/dev/null) || _vram_s="unavailable"
+  local _vram_s _vram_src=""; _vram_s=$(gpu_used_gib tagged 2>/dev/null) || _vram_s="unavailable"
+  case "$_vram_s" in *" "*) _vram_src=" (VRAM source: ${_vram_s% *})"; _vram_s=${_vram_s##* } ;; esac
   if [ "$_vram_s" = "unavailable" ] || [ -z "$_vram_s" ]; then
     echo "builder card: $A770B_DEVICE ($A770B_GPU_MATCH) · mode $A770B_CARD_MODE · registry $A770B_PROFILES_FILE · VRAM used unavailable · cap $A770B_VRAM_CAP_GIB"
   else
-    echo "builder card: $A770B_DEVICE ($A770B_GPU_MATCH) · mode $A770B_CARD_MODE · registry $A770B_PROFILES_FILE · VRAM used $_vram_s GiB · cap $A770B_VRAM_CAP_GIB"
+    echo "builder card: $A770B_DEVICE ($A770B_GPU_MATCH) · mode $A770B_CARD_MODE · registry $A770B_PROFILES_FILE · VRAM used $_vram_s GiB$_vram_src · cap $A770B_VRAM_CAP_GIB"
   fi
   if [ -n "$A770B_PROFILES" ]; then printf 'profiles:'; for p in $A770B_PROFILES; do printf ' %s = %s ctx %s ·' "$p" "$(a770b_profile_var "$p" MODEL)" "$(a770b_profile_var "$p" CTX)"; done; echo " models in $A770B_MODELS"; else empty_registry_line; fi
   echo "project $A770B_PROJECT · data $A770B_DATA · seat $A770B_SEAT"

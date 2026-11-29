@@ -1133,11 +1133,13 @@ elif [ "${A770B_SERVED_BACKEND:-}" = "sglang" ]; then
   limit="$A770B_CARD_VRAM_TOTAL"
   limit_why="the card total"
 fi
-if used=$(gpu_used_gib); then
+if used=$(gpu_used_gib tagged); then
+  src_note=""
+  case "$used" in *" "*) src_note=" (VRAM source: ${used% *})"; used=${used##* } ;; esac
   if python3 -c "import sys; sys.exit(0 if float('$used') > float('$limit') else 1)"; then
-    _fail_started 3 "⛔ VRAM after load ${used} GiB > ${limit_why} ${limit} GiB — container STOPPED; use a smaller context, q4 KV, or, on a card that draws no desktop, A770B_CARD_MODE=inference"
+    _fail_started 3 "⛔ VRAM after load ${used} GiB > ${limit_why} ${limit} GiB${src_note} — container STOPPED; use a smaller context, q4 KV, or, on a card that draws no desktop, A770B_CARD_MODE=inference"
   fi
-  vram_note="✓ VRAM after load: ${used} GiB ≤ ${limit_why} ${limit} GiB"
+  vram_note="✓ VRAM after load: ${used} GiB ≤ ${limit_why} ${limit} GiB${src_note}"
 elif [ "${A770B_ALLOW_NO_NVTOP:-0}" = 1 ]; then
   vram_note="⚠ VRAM after load: unavailable (A770B_ALLOW_NO_NVTOP=1, the VRAM cap is NOT enforced)"
 else

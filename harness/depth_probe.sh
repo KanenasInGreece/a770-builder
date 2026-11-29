@@ -89,6 +89,7 @@ else
   deadline=$(python3 "$here/prompt_budget.py" time --tokens "$toks_expected" --gen "$GEN" ${BENCH:+--bench "$BENCH"})
 fi
 b0=$(kernel_resets_since '-1min')
+vram_source_note
 ( while :; do gpu_used_gib 2>/dev/null || true; sleep 2; done ) 7>&- 9>&- > "$T/vram" & VP=$!
 t0=$(date +%s); R=$(a770b_curl -s --max-time "$deadline" -H 'Content-Type: application/json' -d @"$T/body" "$URL/v1/chat/completions"); t1=$(date +%s)
 kill $VP 2>/dev/null; wait $VP 2>/dev/null

@@ -447,37 +447,55 @@ sys.exit(0 if ok else 1)
 ' "$seat" "$A770B_DATA"
 }
 
-# VRAM on the builder card via nvtop. Refuses to fail open: without nvtop the caller must have set A770B_ALLOW_NO_NVTOP=1.
+# VRAM on the builder card. harness/vram.py is the one reader of it. Refuses to fail open: without a reading the caller must have set A770B_ALLOW_NO_NVTOP=1.
 # -1 (not just when nvtop is absent) when the number of matching devices is not exactly one or A770B_GPU_MATCH is empty — an ambiguous match never picks d[0].
-_nvtop_field(){
-  [ -n "${A770B_GPU_MATCH:-}" ] || { echo -1; return 0; }
-  nvtop -s 2>/dev/null | python3 -c "import sys,json; m=sys.argv[1]; f=sys.argv[2]; d=[x for x in json.load(sys.stdin) if m in x.get('device_name','')]; print(int(d[0][f]) if len(d) == 1 else -1)" "$A770B_GPU_MATCH" "$1" 2>/dev/null || echo -1
+# Absolute from the moment this file is sourced, so a later cd cannot point it elsewhere.
+_VRAM_PY="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)/vram.py"
+# A value from a `nvtop -s` that exited non-zero (reader exit 3) is followed by -1 under pipefail, which no caller
+# accepts as a figure, and stands alone without it.
+_vram_field(){
+  local rc=0
+  python3 "$_VRAM_PY" "$1" "${A770B_GPU_MATCH:-}" "${A770B_CARD:-}" "${A770B_CARD_VRAM_TOTAL:-}" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) if [[ -o pipefail ]]; then echo -1; fi ;;
+    *) echo -1 ;;
+  esac
+  return 0
 }
 # gpu_match_count — the number of nvtop devices whose device_name contains A770B_GPU_MATCH; -1 without readings (nvtop absent, match empty, or JSON unreadable).
-gpu_match_count(){
-  [ -n "${A770B_GPU_MATCH:-}" ] || { echo -1; return 0; }
-  nvtop -s 2>/dev/null | python3 -c "import sys,json; m=sys.argv[1]; print(len([x for x in json.load(sys.stdin) if m in x.get('device_name','')]))" "$A770B_GPU_MATCH" 2>/dev/null || echo -1
-}
+gpu_match_count(){ _vram_field count; }
 require_vram_readings(){
-  [ -n "${A770B_GPU_MATCH:-}" ] && command -v nvtop >/dev/null && [ "$(_nvtop_field mem_total)" -gt 0 ] && return 0
+  [ -n "${A770B_GPU_MATCH:-}" ] && command -v nvtop >/dev/null && [ "$(_vram_field total)" -gt 0 ] && return 0
   [ "$A770B_ALLOW_NO_NVTOP" = 1 ] && { echo "⚠ no VRAM readings (nvtop absent or card '$A770B_GPU_MATCH' not found) — A770B_ALLOW_NO_NVTOP=1, the VRAM cap is NOT enforced" >&2; return 0; }
   echo "⛔ no VRAM readings: install nvtop and make A770B_GPU_MATCH match the builder card in 'nvtop -s' (or set A770B_ALLOW_NO_NVTOP=1 on a card that draws no desktop)" >&2; return 1
 }
+# gpu_used_gib [tagged] — used GiB. With `tagged`, a figure that did not come from nvtop's byte figures is printed as
+# "<source> <GiB>" (source: fdinfo or mem_util), from the same read as the figure.
 gpu_used_gib(){
-  local u
-  u=$(_nvtop_field mem_used)
+  local r u src
+  r=$(_vram_field reading)
+  case "$r" in *$'\n'*) r=-1 ;; esac
+  u=${r%% *}; src=${r#* }
   case "$u" in
     ''|*[!0-9]*) echo "unavailable"; return 1 ;;
-    *) python3 -c "print($u/2**30)" ;;
   esac
+  if [ "${1:-}" = tagged ] && [ "$src" != nvtop ]; then printf '%s ' "$src"; fi
+  python3 -c "print($u/2**30)"
 }
 gpu_free_mb(){
   local f
-  f=$(_nvtop_field mem_free)
+  f=$(_vram_field free)
   case "$f" in
     ''|*[!0-9]*) echo "unavailable"; return 1 ;;
     *) echo $((f/1048576)) ;;
   esac
+}
+# vram_source_note — one stderr line naming the source when nvtop's byte figures are not it; for sampled peaks.
+vram_source_note(){
+  local r
+  r=$(gpu_used_gib tagged 2>/dev/null) || return 0
+  case "$r" in *" "*) echo "VRAM source: ${r% *} (nvtop gives no byte figures; each sample is the larger of fdinfo and mem_util)" >&2 ;; esac
 }
 
 # kernel_resets_since <journalctl --since ARG> — count of kernel-log lines since ARG matching A770B_RESET_PATTERN
