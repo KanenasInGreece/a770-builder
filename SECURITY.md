@@ -45,8 +45,15 @@ three OpenCode names; the seat then reads as dirty and the next run refuses it. 
 and runs the tests inside a fresh sandbox with no model, no bridge and no key; its verdict never comes from a line the
 tests printed (see [`docs/OPERATING.md`](docs/OPERATING.md) for the verdict rules), and file names taken from the patch
 are passed as arguments, never through a shell. What `verify` proves is that the model's own tests pass inside the boundary; whether those tests are the right
-ones is still the reviewer's reading of the capture. The model server requires an API key, kept in a file only the
-operator can read, so a process outside the harness cannot use the card unnoticed. The guard refuses every live
+ones is still the reviewer's reading of the capture. A model server the harness starts requires an API key, kept in a
+file only the operator can read, so a process outside the harness cannot use the card unnoticed (managed Strata and an
+attached server are described in [`docs/OPERATING.md`](docs/OPERATING.md)). The harness does not put the key on a command
+line, which other users of the host can read: servers read the mounted key file, the harness's clients and the profile
+renderer take it from a file, a header file or their environment. SGLang takes the key only as a flag and may log it, so
+`harness/sglang_launch.py` adds the flag inside the interpreter and redacts the key from the container's stdout and
+stderr; the running server is then checked from outside, and stopped if a caller without the key is not refused, if it
+hands the key out, or if the key is on a command line. Files SGLang writes into its mounted directories are not covered,
+and the check is made at start and when a running server is reused, not continuously. The guard refuses every live
 checkout you list, every linked worktree, symlink, subdirectory and agent home, a seat whose `.git` is a link to
 another repository, and refuses to run at all while that list is empty. `sandbox_run.sh` applies that same path
 policy to the worktree before it bind-mounts it, so a direct call cannot hand an agent home or a live checkout to
