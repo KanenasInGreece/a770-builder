@@ -15,6 +15,8 @@
 # script writes sets entrypoint ["/app/llama-server"]; a bare `docker compose up` must not be a start path.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
+# shellcheck source=serve_envelope.sh
+. "$(dirname "$0")/serve_envelope.sh"
 [ "$A770B_SERVE" = compose ] || { echo "⛔ serve_compose.sh is for A770B_SERVE=compose (it is '$A770B_SERVE')" >&2; exit 2; }
 PIDFILE="$A770B_DATA/logs/llamacpp-a770.pid"; MARK="$A770B_DATA/logs/llamacpp-a770.model"; SIDECAR="$A770B_DATA/logs/live-backend.json"
 CIDFILE="$A770B_DATA/logs/llamacpp-a770.cid"
@@ -255,32 +257,11 @@ _build_argv_sglang(){
   )
 }
 
-# _value_for <NAME> — an exported value wins; otherwise the gitignored env file,
-# which is the copy compose interpolates. Host paths stay in that file.
-_value_for(){
-  local key="$1" line val
-  val="${!key:-}"
-  if [ -n "$val" ]; then printf '%s\n' "$val"; return 0; fi
-  [ -f "$A770B_COMPOSE_ENV_FILE" ] || return 0
-  line=$(grep -E "^[[:space:]]*${key}=" "$A770B_COMPOSE_ENV_FILE" | tail -n 1 || true)
-  val="${line#*=}"
-  val="${val%\"}"; val="${val#\"}"; val="${val%\'}"; val="${val#\'}"
-  printf '%s\n' "$val"
-}
-
-# Published images that still trust emSign ECC Root CA - G3. The value is the
-# one compose will interpolate: an export wins, then the gitignored env file.
+# _refuse_old_trust <image text> — exit when old_trust_image (serve_envelope.sh) names it.
 _refuse_old_trust() {
-  case "$1" in
-    *33ed2a8936e94ac893a50eed3d2958141d352198233d107e58c1c7ee3b96a9b4*|\
-    *7b4905e41d2720bfccf390e78e938e8148329b3da9467d3f1b008f0efc44cd97*|\
-    *52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b*|\
-    *24c872759256d4b0d3b9d0419ebdf6f3547e0fdbd3891fbb9f90e32ad255c94f*|\
-    *b763b3587a8fd40f7575d8a12b38071cc2ed8a88086925e6936da7727723412f*)
-      echo "⛔ $1 still trusts the compromised emSign ECC Root CA - G3 root. Rebuild it with compose/refresh-ca.Dockerfile and pin that image." >&2
-      exit 2
-      ;;
-  esac
+  old_trust_image "$1" || return 0
+  echo "⛔ $1 still trusts the compromised emSign ECC Root CA - G3 root. Rebuild it with compose/refresh-ca.Dockerfile and pin that image." >&2
+  exit 2
 }
 
 # Scan the id serve will start. The measured name is not the only tag that
