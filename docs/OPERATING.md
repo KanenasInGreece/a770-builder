@@ -57,6 +57,9 @@ The reset after every run removes every uncommitted file in the seat, ignored on
 `Local_Documentation/briefs/`, where the harness copies each brief. Keep no state of your own in the seat: a hand-made
 `.env` or `.venv` there does not survive a run, by design.
 
+The profile sets `external_directory` to `deny`: a tool call on a path outside the seat is refused, the model is told so
+and the run continues, and OpenCode's own tool-output files stay readable.
+
 A seat whose root holds `opencode.json`, `opencode.jsonc` or `.opencode` is refused (exit 2) by `run`,
 `build_local.sh`, `sandbox_run.sh` for a model run, `run_one.sh` and `measure_overhead.sh`, before anything starts:
 OpenCode reads them over the harness's profile. An untracked one is removed by `reset`. A tracked one has to leave the

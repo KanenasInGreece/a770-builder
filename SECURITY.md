@@ -27,7 +27,9 @@ directory, and nothing else of yours: a private empty home, the pre-warmed uv ca
 no other checkout. Inside the seat, the whole `.git` directory is mounted read-only, so no config-driven code path can be planted for
 the host and nothing can be hidden there to outlive the reset. The sandbox has no network access except the model server: the network namespace
 is unshared and a loopback bridge carries only that one port. The agent configuration is a profile rendered
-per run, with a default-deny shell allow-list, no MCP, no web fetch, no skills, and `.env` and key files unreadable. OpenCode would also read project configuration
+per run, with a default-deny shell allow-list, no MCP, no web fetch, no skills, and `.env` and key files unreadable. A tool call that OpenCode sees reaching outside the
+seat is refused and the run continues; OpenCode's own saved tool output stays readable. That is the client's own check on
+paths in a call, not the boundary: a program the model runs is held by the sandbox alone. OpenCode would also read project configuration
 from the seat, over that profile: `opencode.json`, `opencode.jsonc` and `.opencode` in the seat root can grant
 permissions and load plugins and tools. Every script here that launches OpenCode refuses to start while one of the three
 exists there, as a file, directory or symlink, tracked or not, and the reset removes an untracked one. A repository's
