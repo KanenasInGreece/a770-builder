@@ -322,7 +322,8 @@ speculative decoding implementation; its draft counters read zero during the spe
 21.14 / 1016.12 at 32k, 19.70 / 903.47 at 64k and 18.39 / 809.80 at 100k. The window sweep's 99,887-token request ran
 at 18.4 / 802 tok/s with 115.3 s to first token and no reset. The depth probe scored 3/3 at 100,000 tokens. Counted
 stages passed 3/3 (mean wall 868.3 s) and the design stage passed. The JavaScript and Python reference exercises
-passed; the C++ one (`ref-cpp-binary-search-tree`) ended with an empty change, so there was nothing to verify.
+passed; the C++ one (`ref-cpp-binary-search-tree`) ended with an empty change after a reply reached the 32,000-token
+output limit, so there was nothing to verify.
 
 History, the measurement this replaced (ladder of 2026-10-05, build 10920, `SUITE-1@1`, not comparable with
 `SUITE-1@2`): ctx 100,000, K/V q8_0, task budget 2,048, speculation off, 24.71 GiB after load, 1.09 GiB of host
