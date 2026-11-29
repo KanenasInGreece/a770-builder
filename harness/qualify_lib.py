@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -3356,37 +3357,45 @@ def _parse_suite(job: str, text: str) -> dict:
             "passed": sum(1 for stage in refs if stage.get("working") is True),
             "attempts": len(refs),
         }
-    prompts = [
-        stage.get("max_prompt_tokens")
-        for stage in stages
-        if isinstance(stage.get("max_prompt_tokens"), int) and not isinstance(stage.get("max_prompt_tokens"), bool)
-    ]
-    gens = [
-        stage.get("max_completion_tokens")
-        for stage in stages
-        if isinstance(stage.get("max_completion_tokens"), int) and not isinstance(stage.get("max_completion_tokens"), bool)
-    ]
-    stops = [
-        stage.get("length_stops")
-        for stage in stages
-        if isinstance(stage.get("length_stops"), int) and not isinstance(stage.get("length_stops"), bool)
-    ]
     import suite_report
 
-    _pairs, medians = suite_report.delivered({"stages": raw_stages}, os.environ.get("A770B_DATA") or "")
-    prefill = medians.get("prefill_tps") if isinstance(medians, dict) else None
-    decode = medians.get("decode_tps") if isinstance(medians, dict) else None
-    if prompts or gens or stops or medians:
+    def _whole(items: list[dict], key: str) -> list[int]:
+        return [
+            stage[key]
+            for stage in items
+            if isinstance(stage.get(key), int) and not isinstance(stage.get(key), bool)
+        ]
+
+    # requests is what a row publishes and the window check reads back: counted stages only.
+    counted = [stage for stage in stages if stage.get("counts_toward_pass", True) is not False]
+    prompts = _whole(counted, "max_prompt_tokens")
+    gens = _whole(counted, "max_completion_tokens")
+    stops = _whole(counted, "length_stops")
+    data = os.environ.get("A770B_DATA") or ""
+    readings = [
+        suite_report.delivered_for_stage(stage, data)
+        for stage in raw_stages
+        if stage.get("counts_toward_pass", True) is not False
+    ]
+    rates = {}
+    for index, key in enumerate(("prefill_tps", "decode_tps")):
+        values = [pair[index] for pair in readings if pair[index] is not None and pair[index] > 0]
+        rates[key] = round(statistics.median(values), 1) if values else None
+    if prompts or gens or stops or any(rates.values()):
         body["requests"] = {
             "max_prompt_tokens": max(prompts) if prompts else None,
             "max_completion_tokens": max(gens) if gens else None,
             "length_stops": sum(stops) if stops else None,
-            "prefill_tps": prefill,
-            "decode_tps": decode,
+            **rates,
             "source": os.path.basename(path),
         }
-        if prompts:
-            body["peak_prompt_tokens"] = max(prompts)
+    # The run's observed peak and its as-delivered speed cover every stage that ran.
+    peaks = _whole(stages, "max_prompt_tokens")
+    if peaks:
+        body["peak_prompt_tokens"] = max(peaks)
+    _pairs, medians = suite_report.delivered({"stages": raw_stages}, data)
+    prefill = medians.get("prefill_tps") if isinstance(medians, dict) else None
+    decode = medians.get("decode_tps") if isinstance(medians, dict) else None
     if isinstance(medians, dict) and prefill and decode:
         body["delivered"] = {
             "prefill_tps": prefill,
