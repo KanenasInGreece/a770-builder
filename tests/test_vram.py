@@ -1,7 +1,7 @@
-"""harness/vram.py: nvtop byte figures unchanged; with a percentage only, the larger of fdinfo and mem_util.
+"""harness/vram.py: nvtop byte figures unchanged; with a percentage only, the larger of fdinfo and mem_util plus one.
 
 Offline: a fake nvtop on PATH and fake /proc and PCI trees. Shell cases run a copy of the harness whose two root
-constants are rewritten, because nothing in the environment can redirect them.
+constants are rewritten (its cards file is the copy's own), because nothing in the environment can redirect them.
 """
 import json
 import os
@@ -21,7 +21,6 @@ import test_serve_compose as compose  # noqa: E402
 
 CARD, PDEV, OTHER = "a770", "0000:03:00.0", "0000:07:00.0"
 GIB = 2**30
-CARDS = ROOT / "config" / "cards.json"
 BYTES = {"device_name": "Intel Arc A770 DG2", "mem_total": "17179869184", "mem_used": "1073741824",
          "mem_free": "16106127360"}
 
@@ -63,7 +62,7 @@ def world(tmp_path, monkeypatch):
 
     def read(*devices, card=CARD, total="16"):
         _nvtop(bin_, *devices)
-        return vram.reading("DG2", card, str(CARDS), total, str(proc), str(pci))
+        return vram.reading("DG2", card, total, str(proc), str(pci))
 
     return proc, read
 
@@ -79,11 +78,11 @@ def test_percent_only_takes_the_larger(world):
     proc, read = world
     _client(proc, 100, 3, 57753, 11110676)
     _client(proc, 100, 4, 57754, 0)
-    got = read(_percent("66%"))
+    got = read(_percent("60%"))
     assert (got["used"], got["source"]) == (11110676 * 1024, "fdinfo")
     assert got["total"] == 16 * GIB and got["free"] == 16 * GIB - got["used"]
     got = read(_percent("90%"))
-    assert (got["used"], got["source"]) == (int(16 * GIB * 0.9), "mem_util")
+    assert (got["used"], got["source"]) == (int(16 * GIB * 91 / 100), "mem_util")
 
 
 def test_a_client_counts_once_and_other_cards_are_ignored(world):
@@ -96,19 +95,45 @@ def test_a_client_counts_once_and_other_cards_are_ignored(world):
     assert read(_percent("1%"))["used"] == 3 * GIB
 
 
-def test_one_side_alone_and_nothing_readable(world):
+def test_without_a_percentage_the_reading_is_unknown(world):
     proc, read = world
+    _client(proc, 100, 3, 1, 2**20)
     assert read(_percent(None)) is None
     assert read(_percent("junk")) is None
-    _client(proc, 100, 3, 1, 0)
-    assert read(_percent(None)) is None, "a zero sum with no percentage is not a reading"
-    assert read(_percent("0%"))["used"] == 0
-    _client(proc, 101, 3, 2, 2**20)
-    assert read(_percent(None))["source"] == "fdinfo"
-    assert read(_percent("50%"), card="")["source"] == "mem_util"
-    assert read(_percent("50%"), total="") is None
+    assert read(_percent("101%")) is None
+
+
+def test_the_percentage_is_raised_one_point_and_capped(world):
+    _, read = world
+    for shown, upper in (("0%", 1), ("66%", 67), ("99%", 100), ("100%", 100)):
+        got = read(_percent(shown))
+        assert got["used"] == int(16 * GIB * upper / 100), shown
+        assert got["free"] == 16 * GIB - got["used"]
+
+
+def test_no_card_or_no_single_device_is_unknown(world):
+    _, read = world
+    assert read(_percent("50%"), card="") is None
     assert read(_percent("50%"), _percent("50%")) is None, "an ambiguous match never picks one"
     assert read() is None
+
+
+def test_an_environment_total_that_differs_is_unknown_and_says_why(world, capsys):
+    _, read = world
+    for total in ("32", "8", "junk"):
+        assert read(_percent("50%"), total=total) is None
+        assert "A770B_CARD_VRAM_TOTAL" in capsys.readouterr().err
+    assert read(_percent("50%"), total="16.0")["total"] == 16 * GIB
+    assert read(_percent("50%"), total="")["total"] == 16 * GIB
+    assert read(BYTES, total="32")["used"] == GIB, "byte figures do not depend on the card total"
+
+
+@pytest.mark.parametrize("value", ["4 TiB", "4 kB", "x KiB", "1 2 3"])
+def test_an_unrecognised_fdinfo_unit_is_unknown(world, value):
+    proc, read = world
+    _client(proc, 100, 3, 1, 2**20)
+    (proc / "100" / "fdinfo" / "4").write_text(f"drm-pdev:\t{PDEV}\ndrm-client-id:\t2\ndrm-resident-vram0:\t{value}\n")
+    assert read(_percent("50%")) is None
 
 
 def _project(tmp_path):
@@ -185,3 +210,61 @@ def test_the_source_reaches_the_qualify_evidence(tmp_path):
     (evidence / "vram-samples.txt").write_text("t 1.0\nt mem_util 10.5\nt unavailable\n")
     assert qualify_lib._vram_peak(str(tmp_path)) == 10.5
     assert qualify_lib._vram_peak_source(str(tmp_path)) == "mem_util"
+
+
+ALL = ('gpu_used_gib; gpu_free_mb; gpu_match_count; _vram_field total; '
+       'require_vram_readings && echo ready || echo refused')
+
+
+@pytest.mark.parametrize("pipefail,expected", [
+    ("set +o pipefail", ["1.0", "15360", "1", "17179869184", "ready"]),
+    ("set -o pipefail", ["unavailable", "unavailable", "1", "-1", "17179869184", "-1", "refused"]),
+])
+def test_a_failing_nvtop_with_json_behaves_as_the_pipeline_did(tmp_path, pipefail, expected):
+    copy, _ = _project(tmp_path)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    compose._make_bin(bin_, "nvtop", f"echo '{json.dumps([BYTES])}'; exit 1")
+    out = _guard(copy, _env(tmp_path, copy, bin_), f"{pipefail}; {ALL}")
+    assert out.stdout.split("\n")[:-1] == expected, out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("pipefail", ["set +o pipefail", "set -o pipefail"])
+def test_a_failing_nvtop_gives_no_fallback_reading(tmp_path, pipefail):
+    copy, proc = _project(tmp_path)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    compose._make_bin(bin_, "nvtop", f"echo '{json.dumps([_percent('10%')])}'; exit 1")
+    _client(proc, 100, 3, 1, 2**20)
+    out = _guard(copy, _env(tmp_path, copy, bin_),
+                 f"{pipefail}; gpu_used_gib; require_vram_readings || echo refused")
+    assert out.stdout == "unavailable\nrefused\n", out.stdout + out.stderr
+
+
+def test_the_shell_says_why_a_different_total_is_refused(tmp_path):
+    copy, _ = _project(tmp_path)
+    bin_ = tmp_path / "bin"
+    _nvtop(bin_, _percent("10%"))
+    env = dict(_env(tmp_path, copy, bin_), A770B_CARD_VRAM_TOTAL="32")
+    out = _guard(copy, env, "require_vram_readings || echo refused")
+    assert out.stdout == "refused\n" and "A770B_CARD_VRAM_TOTAL=32 differs" in out.stderr, out.stdout + out.stderr
+
+
+def test_the_reader_is_found_after_a_relative_source_and_a_cd(tmp_path):
+    copy, _ = _project(tmp_path)
+    bin_ = tmp_path / "bin"
+    _nvtop(bin_, BYTES)
+    script = '. harness/env.sh; . harness/guard.sh; cd /; gpu_used_gib'
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=copy,
+                         env=_env(tmp_path, copy, bin_))
+    assert out.stdout == "1.0\n", out.stdout + out.stderr
+
+
+def test_a_percentage_one_point_under_the_cap_stops_the_server(tmp_path):
+    copy, _ = _project(tmp_path)
+    bin_, _log = compose._fake_runtime(tmp_path)
+    _nvtop(bin_, _percent("95%"))
+    env = _env(tmp_path, copy, bin_, A770B_MIN_VRAM_MB="0")
+    got = subprocess.run(["bash", str(copy / "harness" / "serve_compose.sh"), "start", compose.GGUF, "8192"],
+                         capture_output=True, text=True, cwd=copy, env=env)
+    assert got.returncode == 3 and "> cap 15.3 GiB (VRAM source: mem_util)" in got.stderr, got.stdout + got.stderr

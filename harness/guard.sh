@@ -449,9 +449,19 @@ sys.exit(0 if ok else 1)
 
 # VRAM on the builder card. harness/vram.py is the one reader of it. Refuses to fail open: without a reading the caller must have set A770B_ALLOW_NO_NVTOP=1.
 # -1 (not just when nvtop is absent) when the number of matching devices is not exactly one or A770B_GPU_MATCH is empty — an ambiguous match never picks d[0].
+# Absolute from the moment this file is sourced, so a later cd cannot point it elsewhere.
+_VRAM_PY="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)/vram.py"
+# A value from a `nvtop -s` that exited non-zero (reader exit 3) is followed by -1 under pipefail, which no caller
+# accepts as a figure, and stands alone without it.
 _vram_field(){
-  python3 "$(dirname "${BASH_SOURCE[0]}")/vram.py" "$1" "${A770B_GPU_MATCH:-}" "${A770B_CARD:-}" \
-    "${A770B_CARDS_FILE:-${A770B_PROJECT:-}/config/cards.json}" "${A770B_CARD_VRAM_TOTAL:-}" 2>/dev/null || echo -1
+  local rc=0
+  python3 "$_VRAM_PY" "$1" "${A770B_GPU_MATCH:-}" "${A770B_CARD:-}" "${A770B_CARD_VRAM_TOTAL:-}" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) if [[ -o pipefail ]]; then echo -1; fi ;;
+    *) echo -1 ;;
+  esac
+  return 0
 }
 # gpu_match_count — the number of nvtop devices whose device_name contains A770B_GPU_MATCH; -1 without readings (nvtop absent, match empty, or JSON unreadable).
 gpu_match_count(){ _vram_field count; }
@@ -465,6 +475,7 @@ require_vram_readings(){
 gpu_used_gib(){
   local r u src
   r=$(_vram_field reading)
+  case "$r" in *$'\n'*) r=-1 ;; esac
   u=${r%% *}; src=${r#* }
   case "$u" in
     ''|*[!0-9]*) echo "unavailable"; return 1 ;;

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """vram.py: the one reader of the builder card's VRAM.
 
-usage: vram.py <count|used|total|free|reading> <gpu-match> <card-id> <cards-file> <card-vram-gib>
+usage: vram.py <count|used|total|free|reading> <gpu-match> <card-id> <environment-card-vram-gib>
 
 Prints bytes, or -1 for no reading; `reading` prints "<used-bytes> <source>"; `count` prints the matching devices.
+Exit 3 means a value was printed from a `nvtop -s` that exited non-zero; the shell caller then applies its pipefail
+setting. The fallback below gives no reading from such a run.
 
 nvtop's byte figures are used whenever it gives any for the card. Only when it gives none, used is the larger of
   fdinfo    the sum of drm-resident-vram0 over the readable processes' DRM clients on the card
-  mem_util  nvtop's percentage of the card total; it also covers processes this user cannot see
-and total and free follow from the card total.
+  mem_util  nvtop's percentage plus one point (it truncates), at most 100, of the card total; it also covers processes
+            this user cannot see
+and total and free follow from the card total in config/cards.json. Without a usable percentage there is no reading.
 
-The /proc and PCI roots are parameters of the functions only. No argument or environment variable of this command
-sets them, so a caller of the harness cannot point the cap check at a made-up tree; a test calls the functions, or
-runs a copy of the harness whose two constants it rewrote.
+The /proc, PCI and cards-file paths are parameters of the functions only. No argument or environment variable of this
+command sets them, so a caller of the harness cannot point the cap check at a made-up tree; a test calls the functions, or
+runs a copy of the harness whose constants it rewrote.
 """
 import json
 import os
@@ -21,13 +24,14 @@ import sys
 
 PROC_ROOT = "/proc"
 PCI_ROOT = "/sys/bus/pci/devices"
+CARDS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "config", "cards.json")
 _UNITS = {"": 1, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
 
 
 def _devices(match):
-    """The nvtop devices whose name contains match. Raises without a clean `nvtop -s`."""
-    run = subprocess.run(["nvtop", "-s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
-    return [d for d in json.loads(run.stdout) if match in d.get("device_name", "")]
+    """(the nvtop devices whose name contains match, whether `nvtop -s` exited non-zero). Raises without JSON."""
+    run = subprocess.run(["nvtop", "-s"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    return [d for d in json.loads(run.stdout) if match in d.get("device_name", "")], run.returncode != 0
 
 
 def _int(value):
@@ -71,7 +75,8 @@ def card_address(card, cards_file, pci_root=None):
 def fdinfo_used(pdev, proc_root=None):
     """Resident VRAM bytes of every readable DRM client on pdev, or None when no client is readable.
 
-    A client is counted once, at the largest figure any of its fds shows.
+    A client is counted once, at the largest figure any of its fds shows. A figure for pdev that cannot be understood
+    raises ValueError: skipping it would make the sum smaller.
     """
     root = proc_root or PROC_ROOT
     clients = {}
@@ -96,61 +101,85 @@ def fdinfo_used(pdev, proc_root=None):
             fields = dict((k.strip(), v.strip()) for k, sep, v in (line.partition(":") for line in text.splitlines()) if sep)
             if fields.get("drm-pdev") != pdev:
                 continue
-            parts = fields.get("drm-resident-vram0", "").split()
-            if len(parts) not in (1, 2) or not parts[0].isdigit():
+            if "drm-resident-vram0" not in fields:
                 continue
+            parts = fields["drm-resident-vram0"].split()
             unit = parts[1] if len(parts) == 2 else ""
-            if unit not in _UNITS:
-                continue
+            if len(parts) not in (1, 2) or not parts[0].isdigit() or unit not in _UNITS:
+                raise ValueError(f"unrecognised drm-resident-vram0 value {fields['drm-resident-vram0']!r}")
             key = fields.get("drm-client-id") or (pid, fd)
             clients[key] = max(clients.get(key, 0), int(parts[0]) * _UNITS[unit])
     return sum(clients.values()) if clients else None
 
 
-def reading(match, card, cards_file, card_gib, proc_root=None, pci_root=None):
-    """{"used", "total", "free", "source"} in bytes (None = unknown) for the one device matching match, else None."""
+def _refuse(why):
+    print(f"⛔ no VRAM reading: {why}", file=sys.stderr)
+
+
+def reading(match, card, env_gib, proc_root=None, pci_root=None, cards_file=None):
+    """{"used", "total", "free", "source"} in bytes (None = unknown) for the one device matching match, else None.
+
+    env_gib is the environment's card total; the fallback refuses when it differs from the cards file. "failed" is
+    set on byte figures from a `nvtop -s` that exited non-zero.
+    """
     if not match:
         return None
-    devices = _devices(match)
+    devices, failed = _devices(match)
     if len(devices) != 1:
         return None
     device = devices[0]
     out = {key: _int(device.get("mem_" + key)) for key in ("used", "total", "free")}
     if any(value is not None for value in out.values()):
         out["source"] = "nvtop"
+        if failed:
+            out["failed"] = True
         return out
+    percent = _percent(device.get("mem_util"))
+    if failed or percent is None:
+        return None
+    cards = cards_file or CARDS_FILE
     try:
-        total = int(float(card_gib) * 2**30)
-    except (ValueError, OverflowError):
+        with open(cards, encoding="utf-8") as fh:
+            card_gib = float(json.load(fh)["cards"][card]["vram_gib"])
+        total = int(card_gib * 2**30)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return None
     if total <= 0:
         return None
-    found = []
-    address = card_address(card, cards_file, pci_root)
-    resident = fdinfo_used(address, proc_root) if address else None
-    percent = _percent(device.get("mem_util"))
-    # Without a percentage, a zero sum says nothing about processes this user cannot see.
-    if resident is not None and (resident > 0 or percent is not None):
-        found.append((resident, "fdinfo"))
-    if percent is not None:
-        found.append((int(total * percent / 100), "mem_util"))
-    if not found:
+    if env_gib:
+        try:
+            same = float(env_gib) == card_gib
+        except ValueError:
+            same = False
+        if not same:
+            _refuse(f"A770B_CARD_VRAM_TOTAL={env_gib} differs from the {card_gib:g} GiB config/cards.json gives card {card}")
+            return None
+    found = [(int(total * min(percent + 1, 100) / 100), "mem_util")]
+    address = card_address(card, cards, pci_root)
+    try:
+        resident = fdinfo_used(address, proc_root) if address else None
+    except ValueError as exc:
+        _refuse(str(exc))
         return None
+    if resident is not None:
+        found.insert(0, (resident, "fdinfo"))
     used, source = max(found, key=lambda item: item[0])
     return {"used": used, "total": total, "free": max(total - used, 0), "source": source}
 
 
 def main(argv):
     try:
-        field, match, card, cards_file, card_gib = argv
+        field, match, card, env_gib = argv
         if field == "count":
-            print(len(_devices(match)) if match else -1)
+            devices, failed = _devices(match) if match else (None, False)
+            print(len(devices) if match else -1)
+            return 3 if failed else 0
+        got = reading(match, card, env_gib)
+        if not got or got["used" if field == "reading" else field] is None:
+            print(-1)
             return 0
-        got = reading(match, card, cards_file, card_gib)
-        if field == "reading":
-            print(f"{got['used']} {got['source']}" if got and got["used"] is not None else -1)
-        else:
-            print(got[field] if got and got[field] is not None else -1)
+        print(f"{got['used']} {got['source']}" if field == "reading" else got[field])
+        return 3 if got.get("failed") else 0
     except Exception:  # any failure is "no reading": the shell callers refuse on it
         print(-1)
     return 0

@@ -214,13 +214,14 @@ it keeps the GPU's job watchdog quiet. The server refuses to stay up past the mo
 **VRAM readings** all come from `harness/vram.py`. nvtop's byte figures are used when it gives any. Some cards and
 drivers (an Arc A770 under `xe`) give only a percentage; then used VRAM is the larger of the resident VRAM in
 `/proc/<pid>/fdinfo` of the processes this user can read (each DRM client once) and nvtop's percentage of the card
-total, which also covers the processes it cannot read. The percentage is a whole number, so that side is only good to
-about 1 percent of the card. If nvtop gives no percentage either, the fdinfo sum alone is used and can miss other
-users' processes. This needs `A770B_CARD`: its PCI id in `config/cards.json` finds the card (exactly one device may
-carry it) and `A770B_CARD_VRAM_TOTAL` gives the total. Such a figure is marked `VRAM source: fdinfo` or `mem_util` in
-the serve output, status and the qualification evidence; an unmarked figure is nvtop's bytes. nvtop must still be
-installed and list exactly one matching card. With no reading, the refusals apply as before, and
-`A770B_ALLOW_NO_NVTOP=1` is only for a host that has none.
+total, which also covers the processes it cannot read. nvtop truncates that percentage, so one point is added (at most
+100): the figure may read up to one point of the card high, never low, and every cap, free and idle check uses it.
+This needs `A770B_CARD`: its PCI id in `config/cards.json` finds the card (exactly one device may carry it) and its
+`vram_gib` there is the total. The reading is unknown without a usable percentage, if `A770B_CARD_VRAM_TOTAL` differs
+from that total, if `nvtop -s` exits non-zero, or if fdinfo states the card's memory in a form the reader does not
+know. Such a figure is marked `VRAM source: fdinfo` or `mem_util` in the serve output, status and the qualification
+evidence; an unmarked figure is nvtop's bytes. nvtop must still be installed and list exactly one matching card. With
+no reading, the refusals apply as before, and `A770B_ALLOW_NO_NVTOP=1` is only for a host that has none.
 
 **Speculative decoding.** Qualify each method for the exact checkpoint, engine build, backend and card. Record
 the draft method and settings, hardware and memory limits, and the workload. Compare against speculation off
