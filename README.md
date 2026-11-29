@@ -1,10 +1,24 @@
-# A770_Builder
+# a770-builder
 
-<!-- benchy-attribution:begin -->
-We use [llama-benchy](https://github.com/eugr/llama-benchy) for benchmarking models, with thanks to Eugene Rakhmatulin (MIT, Copyright (c) 2026 Eugene Rakhmatulin). This project does not copy or redistribute that program. The B70 Flash-Next serve follows [qwen38-flash-next-b70-offload](https://github.com/sybil-solutions/qwen38-flash-next-b70-offload) (MIT, archived 2026-10-12), and its sparse attention follows [Strata](https://github.com/Niko1221/Strata) (MIT). This project does not copy their speeds or their image.
-<!-- benchy-attribution:end -->
+`a770-builder` turns a local Intel Arc GPU into a sandboxed coding seat for AI coding agents, and ships the profiling kit that measures which models and inference engines earn a place on that card.
 
-a770-builder qualifies a local coding model and hands an orchestrator a skill to call instead of an online seat. It serves llama.cpp, vLLM, SGLang and Strata on the cards and modes named in the registry (`config/registry/<card>.<mode>.json`). A missing rate in the catalogue stays missing.
+Despite the name—a tribute to the Arc A770 that started it—this is an Intel Arc GPU project across cards and generations, whether a card also drives a display or is dedicated to inference. Its aim is to provide useful, measured profiles for every Intel card available to its operator, and a repeatable way for others in the Intel GPU community to measure and submit their own card combinations.
+
+This is for a developer running a coding agent on a Linux workstation with an Intel Arc GPU, a compatible model server, and one account responsible for the card. Online models go down, rate-limit, and spend quotas on bounded work: making a well-specified change to named files, writing tests from a specification, or reading a large file that would crowd the caller's context window. Offloading that work to a local GPU helps only if you know how a model behaves on long prompts, where a checkpoint that fits in memory can still lose details, slow down, reset the driver, or fail a coding brief.
+
+It is one part of an AI-assisted development toolchain and fits any agentic workflow, not a chat interface or a container distribution. If all you want is a working inference endpoint, pre-built Intel GPU containers such as [`intel-b70-ai-toolboxes`](https://github.com/kyuz0/intel-b70-ai-toolboxes) are a shorter route: they isolate the GPU software stack and stop once the server is listening. This project starts one step later: assuming a runtime is available, it measures what a model and engine deliver on that card and gives the local model a sandboxed working copy without touching the live checkouts you list. It is not for open-ended design, editing a live checkout directly, or sharing a card across accounts on one host.
+
+The profiler measures how a model fits on the card, handles long prompts, and performs on coding tasks, and records what it could not measure. Hidden variations check whether a solution also works on unfamiliar inputs, and the operator reviews the evidence before adding a profile. Multiple inference engines are supported because each offers its own strengths and not every engine works on every Intel card: kernels for newer cards may refuse older hardware, backends differ in speed on the same checkpoint, and some models need specific quantization kernels or tiered device-and-host execution. The harness mediates between the agent, the server, and the disk; the `local-build` skill exposes it to the agent.
+
+## A delegated change, from brief to verification
+
+A coding agent needs a parser to handle blank lines instead of failing, and wants a regression test alongside the fix. It writes a brief naming the parser, the test file, and the expected result, then uses the `local-build` skill to delegate the work.
+
+Rather than naming a model, the agent chooses a profile. A model name says little about how a checkpoint behaves on a card: quantization, engine choice, and launch settings alter memory fit, speed, and quality. A context window that loads is not always useful—responses can grow too slow or lose details well before the advertised limit—and coding ability must be measured on real tasks, not assumed. A profile binds the model artifact, engine, backend, launch settings, memory use, useful prompt length, speed, and coding results into one record of what was measured.
+
+The agent checks which model is loaded via `status` or `menu`, then compares profiles for the card and its operating mode, using `menu` for a compact view grouped by the live backend or `profiles` for full details. Each profile describes the work it suits. Where measured, coding results, useful prompt length, speed on long inputs, and memory use show whether switching models is worthwhile. Both the parser and its test file fit comfortably within a smaller profile's useful window, and that profile is already loaded and has passed the kit's coding tasks, so the agent chooses it.
+
+The agent calls `run` with the brief and profile (plus an optional specification to set which paths the agent's edit tool may change, permit extra commands, prepare definition summaries, or name verification checks). Serving a model alone only answers prompts; pointing a coding client directly at a server can let it edit the current directory with full user access. Here, the operator lists the live checkouts to protect and provides a separate standalone Git clone. The harness checks that this clone is clean and outside protected paths, and starts, switches, or reuses the selected server, checking memory limits where available, confirming the live server matches the profile, and attempting rollback on a failed switch. It can also use a separately managed server.
 
 ```text
 your coding agent ── the context, the judgement, the plan
@@ -17,75 +31,35 @@ builder harness ── guard · run lock · budget gate · capture · verify
       └── the model server ────────┘── the runtime the profile selects
 ```
 
-The profile selects a container envelope or the native Strata runtime. The default container envelope is `compose/a770-vulkan.yaml`.
+The harness sets the clone's top-level `AGENTS.md` aside for the run, which keeps the client's opening request small, renders the client configuration, prepares the brief in the clone, and runs OpenCode in bubblewrap. Bubblewrap is used because the model writes unreviewed code and runs shell commands. It mounts selected host paths read-only, gives the client writable project files and private temporary space, and mounts the clone's Git metadata read-only, so the model cannot add hooks or change the repository's Git configuration; the harness's own Git commands on the clone also switch off the programs such configuration could start. A local bridge connects the client only to the model server, and the client receives that server's API key when required. This boundary has limits: the key is present inside the build sandbox (for a server the harness manages, it opens only that server), and path protection depends on the operator listing every live checkout to refuse.
 
-| backend | envelope | what it starts |
-|---|---|---|
-| `vulkan` | `compose/a770-vulkan.yaml` | llama.cpp, `/app/llama-server`, the full-vulkan image |
-| `sycl` | `compose/a770-sycl.yaml` | llama.cpp, `/app/llama-server` after oneAPI, the full-intel image |
-| `vllm` | `compose/vllm.yaml` | `vllm serve`, after oneAPI |
-| `sglang` | `compose/b70-sglang.yaml` | `python3 -m sglang.launch_server` |
-| `strata` | Prepared JSON config and pinned Terminal source | Strata with the Intel SYCL engine |
+Inside the sandbox, the model updates the parser to skip blank lines, adds the regression test, and runs the tests. Afterward, the harness restores `AGENTS.md` and captures a report, available server timings, and a patch without executing model-written code on the host. After a successful capture, the harness resets the clone, removing tracked, untracked, and ignored changes while keeping its brief copy; if capture fails, it leaves the work available for inspection.
 
-For a container, copy the envelope's `.env.example` to the `.env` next to it and set the image, DRM nodes and host group IDs. For the native runtime, follow the [Strata setup](docs/OPERATING.md#managed-strata). The skill starts and stops either path by profile name.
+What the model reported about its tests is only a claim. The caller runs `verify` to apply the captured parser patch to a clean clone, copy in any hidden tests from the specification, and run the selected checks—by default, the Python test files under `tests/` that the patch touches, or a specified command—in a fresh sandbox without the bridge or key, then reset the clone. A passing verdict covers those checks, not whether they cover the brief. The calling agent or a human still reads the patch and decides whether the change is worth merging; nothing is merged for them.
 
-```
-bash skills/local-build/scripts/local-build.sh serve <profile>
-bash skills/local-build/scripts/local-build.sh stop
-```
+## Credits
 
-`serve` recreates the container with the profile's argv, so the registry stays the source. The yaml is the envelope: devices, group ids, mounts, the loopback port, and the entrypoint. The VRAM cap and the live-backend sidecar stay on the host. Do not start it with a bare `docker compose up`: that skips the profile argv, the budget gate, the VRAM cap, and the sidecar, and `--no-recreate` would keep the previous model. Every envelope sets `restart: "no"`, so a reboot does not bring the server back. `doctor` warns, without failing, while the selected image is still a floating tag. The speed rung is `harness/bench_http.sh` (llama-benchy, called and not packaged) against the server the load left up. It does not stop that server.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) — serves GGUF models on Intel Arc GPUs via Vulkan and SYCL.
+- [llama-benchy](https://github.com/eugr/llama-benchy) — called over HTTP to benchmark prefill and decode speeds across prompt depths.
+- [vLLM](https://github.com/vllm-project/vllm) — serves quantized checkpoints on supported Intel XPU cards.
+- [Intel LLM Scaler](https://github.com/intel/llm-scaler) — Intel XPU container runtime used for vLLM.
+- [SGLang](https://github.com/sgl-project/sglang) — serves checkpoints and expert-offloaded models on Intel XPU cards.
+- [Strata](https://github.com/Niko1221/Strata) — Intel SYCL engine for tiered device-and-host execution and source of the sparse attention adapted in [qwen38-flash-next-b70-offload](https://github.com/sybil-solutions/qwen38-flash-next-b70-offload), whose serving recipe is used for SGLang offload profiling.
+- [bubblewrap](https://github.com/containers/bubblewrap) — unprivileged sandbox for build and verification runs.
+- [opencode](https://github.com/anomalyco/opencode) — coding client run inside the sandbox.
+- [Aider polyglot benchmark](https://github.com/Aider-AI/polyglot-benchmark) — supplies three [Exercism](https://github.com/exercism) reference exercises (MIT) paired with hidden variants; the C++ exercise includes [Catch2](https://github.com/catchorg/Catch2) (Boost Software License), and the Python exercise credits 4clojure ([4ever-clojure](https://github.com/oxalorg/4ever-clojure)).
+- [Shared Memory](https://github.com/KanenasInGreece/Shared_Memory) (Apache-2.0) and [Shared Memory Monitor](https://github.com/KanenasInGreece/Shared_Memory_Monitor) (MIT) — supply seeded files in the kit's project tree.
 
-Display and inference are the two modes. Each card's VRAM cap is that host's `A770B_VRAM_CAP_GIB`. The same model may need different profiles across cards and modes. SGLang's Flash-Next measurements used an attached server. The table above describes the managed launch paths.
+## Documentation
 
-## How we qualify a builder
+Details that change with new cards, models, and releases live on the project site:
 
-We look for the strongest configuration measured for a coding workload, card, mode and context target. We shortlist model checkpoints, then test which engine and backend support their architecture and weight format on the target card. Weight quantization affects quality and how much of the model fits on the card. Kernel precision and KV-cache quantization also affect speed, memory use and usable context. The choice can change as engines, drivers and quantized artifacts improve.
+- [catalogue.html](https://kanenasingreece.github.io/a770-builder/catalogue.html) — measured profiles, engines, and backends.
+- [profiling.html](https://kanenasingreece.github.io/a770-builder/profiling.html) — choosing and measuring a model, and submitting a profile.
+- [kit-tests.html](https://kanenasingreece.github.io/a770-builder/kit-tests.html) — the packaged coding suite and reference exercises.
+- [running.html](https://kanenasingreece.github.io/a770-builder/running.html) — installation, configuration, and day-to-day operation.
+- [security.html](https://kanenasingreece.github.io/a770-builder/security.html) — what is protected, what is touched on the host, and operator duties.
 
-The [kit](kit/PROFILE.md) defines how to measure load, throughput, useful context and coding performance. The useful window is the served context unless the operator sets a prefill absorb limit; decode speed is recorded and does not set that window. The harness starts or attaches to the engine, enforces the configured limits on managed runs, and captures results from the context sweep and graded coding tasks. A profile records the selected artifact, runtime settings and measurements so the local-build skill can use the tested configuration.
+## License
 
-The default way to profile a model on llama.cpp, vLLM, SGLang, or Strata is `local-build.sh qualify start`, then `qualify result` and `qualify export`. The rungs of `harness/ladder.sh` are what that command runs for those engines, and that script is how to debug one rung rather than the default profiling step. A result holds the required statistics, the measurement switches for that engine, and whether each switch was confirmed. The runner returns facts and the verdict `needs-review`. Adding a profile stays a deliberate act.
-
-On Arc Pro B70, Inkling 2 Mini qualified with IQ4_NL weights on llama.cpp Vulkan, with a 65,536-token configured window and a 62,949-token context sweep sample. The tested vLLM XPU build could not load the looped architecture, and the tested llama.cpp SYCL build failed in long-context prefill. Qwen3.8 Flash-Next IQ3_S qualified through Strata's Intel SYCL engine, which tiers expert weights across device and host memory. See the [model artifacts](config/models.md) and [operating guide](docs/OPERATING.md).
-
-## The catalogue
-
-The registry lists the exact artifacts and engines measured on each card. The catalogue is generated by `python3 harness/profiles.py render --catalogue`. The current kit is `SUITE-1@2`, and each listed row names the version it was measured on.
-
-<!-- catalogue:begin -->
-| card | mode | profile | model | window (useful) | VRAM at served context | decode / prefill at 8k | decode / prefill at far end | measured_on | instrument |
-|---|---|---|---|---|---|---|---|---|---|
-| a770 | display | gemma4-8b-e4b-q4km-vulkan | gemma-4-E4B-it-Q4_K_M.gguf | 131,072 (~100k) | 8.1 GiB at 131,072 served | 60 / 796 tok/s at 8k | — | Arc A770 16 GB, llama.cpp b10805 Vulkan | seat: Shared_Memory@3c8e2bb |
-| a770 | display | qwen35-9b-q4km-vulkan | Qwen3.5-9B-Q4_K_M.gguf | 262,144 (~65k) | 10.35 GiB at 262,144 served | 36.8 / 571 tok/s at 8k | — | Arc A770 16 GB, llama.cpp b10805 Vulkan | seat: Shared_Memory@3c8e2bb |
-| a770 | display | qwen38-27b-iq3xxs-vulkan | Qwen3.8-27B-GSQ-RCO-IQ3_XXS.gguf | 131,072 (~32k) | 12.25 GiB at 131,072 served | 8.1 / 72 tok/s at 8k | — | Arc A770 16 GB, llama.cpp b10805 Vulkan | seat: Shared_Memory@3c8e2bb |
-| a770 | inference | qwen35-9b-q4km-vulkan | Qwen3.5-9B-Q4_K_M.gguf | 262,144 (~262k) | 9.49 GiB at 262,144 served | 29.3 / 385.9 tok/s at 8k | 9.2 / 117.0 tok/s at 99.8k | Arc A770 16 GB, llama.cpp b10805 Vulkan | SUITE-1@1 |
-| a770 | inference | qwen38-27b-iq3s-sycl | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 100,000 (~100k) | 14.61 GiB at 100,000 served | 9.9 / 358.4 tok/s at 8k | — | Arc A770 16 GB, llama.cpp full-intel SYCL container | SUITE-1@1 |
-| a770 | inference | qwen38-27b-iq3s-vulkan | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 196,608 (~98k) | 14.62 GiB at 196,608 served | 7.9 / 71 tok/s at 8k | 4.9 / 42 tok/s at 64.0k | Arc A770 16 GB, llama.cpp b10805 Vulkan | SUITE-1@1 |
-| b70 | inference | flashnext | Qwen3.8-Flash-Next-exl3-3.05bpw | 131,072 (~100k) | 27.31 GiB at 131,072 served | 9.9 / 1418.3 tok/s at 8k | 11.0 / 891 tok/s at 99.9k | Arc Pro B70 32 GB, SGLang attached, 2026-10-21 | SUITE-1@1 |
-| b70 | inference | flashnext-ram24 | Qwen3.8-Flash-Next-exl3-3.05bpw | 131,072 (~100k) | 31.19 GiB at 131,072 served | 10.7 / 4513.3 tok/s at 8k | 12.9 / 894 tok/s at 99.9k | Arc Pro B70 32 GB, SGLang attached, 2026-10-17 | SUITE-1@1 |
-| b70 | inference | inkling2-mini-iq4nl-vulkan | Inkling-2-Mini-IQ4_NL.gguf | 65,536 (~62k) | 23.71 GiB at 65,536 served | 11.0 / 106.0 tok/s at 8k | 6.8 / 86.0 tok/s at 62.9k | Intel Arc Pro B70 32 GB (Battlemage G31), llama.cpp b12602 Vulkan, 2026-11-21 | SUITE-1@1 |
-| b70 | inference | intel-qwen3-coder-30b-a3b-w4a16-vllm | Qwen3-Coder-30B-A3B-Instruct-int4-AutoRound | 122,880 (~122k) | 28.76 GiB at 122,880 served | 19.4 / 8883.1 tok/s at 8k | 20.4 / 2258.0 tok/s at 99.8k | Arc Pro B70 32 GB, Intel LLM Scaler 1.5 CA-refreshed derivative d321efe647fb, vLLM 0.26.1.dev0+g568afb3a1.d20260907, 2026-11-29 | SUITE-1@2 |
-| b70 | inference | qwen38-27b-exl3-4bpw-vllm | Qwen3.8-27B-exl3-4.00bpw | 100,000 (~100k) | 28.15 GiB at 100,000 served | — / 1893.1 tok/s at 8k | 27.6 / 1320.6 tok/s at 98.7k | Arc Pro B70 32 GB, vLLM 0.26.1.dev0+g568afb3a1 XPU, exl3xpu 15ded2f | SUITE-1@1 |
-| b70 | inference | qwen38-27b-q6k-oq8-sycl | Qwen3.8-27B-Q6_K-OQ8.gguf | 100,000 (~100k) | 24.46 GiB at 100,000 served | 19.5 / 805.0 tok/s at 8k | 9.0 / 665.0 tok/s at 98.9k | Arc Pro B70 32 GB, llama.cpp full-intel SYCL container, build 10920 | SUITE-1@1 |
-| b70 | inference | qwen38-27b-q6k-qkv8-mtp-sycl | Qwen3.8-27B-Q6_K-QKV8-MTP.gguf | 100,000 (~100k) | 24.71 GiB at 100,000 served | 19.1 / 762.9 tok/s at 8k | 8.9 / 624.0 tok/s at 98.9k | Arc Pro B70 32 GB, llama.cpp full-intel SYCL container, build 10920 | SUITE-1@1 |
-| b70 | inference | qwen38-27b-udq6k-sycl | Qwen3.8-27B-UD-Q6_K.gguf | 122,880 (~122k) | 24.32 GiB at 122,880 served | 23.3 / 1102.1 tok/s at 8k | 19.0 / 800.0 tok/s at 99.9k | Arc Pro B70 32 GB, llama.cpp full-intel SYCL container (CA-refreshed local build), build b12815, commit 2a8bf0f, 2026-11-29 | SUITE-1@2 |
-| b70 | inference | qwen38-flash-next-iq3s-strata | Qwen3.8-Flash-Next-IQ3_S.strata.json | 122,880 (~122k) | 26.98 GiB at 122,880 served | 30.3 / 868.6 tok/s at 8k | 36.2 / 1686.0 tok/s at 99.9k | Arc Pro B70 32 GB, Strata v0.2.23 with SYCL engine 0.1.69, 2026-11-28 | SUITE-1@2 |
-<!-- catalogue:end -->
-
-## Why we made it
-
-Online seats go down, rate-limit, or spend credits on bounded work: a change to named files, tests from a specification, or the read of one large file. The harness measures whether a local model does that work, on the card and the engine the registry names. A fit in VRAM is not that measurement. A pre-built llama.cpp or vLLM image is a different job: [`docs/COMPARISON.md`](docs/COMPARISON.md).
-
-## Install
-
-Clone the repository. Copy `config/builder.env.example` to the builder env file named in [`docs/OPERATING.md`](docs/OPERATING.md), and put the profile's weights in `A770B_MODELS`. Install the skill with `npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy`, or copy `skills/local-build/` into the agent's skill directory. The skill needs this project at `A770B_PROJECT`, plus bubblewrap, uv 0.13.4 or newer, and OpenCode 1, qualified at 1.19.6. When `A770B_OPENCODE_BIN` is empty and `PATH` is not OpenCode 1, a profile run installs that release and does not grade the profile for the mismatch. An explicit directory is used as given. OpenCode 2 is not used, because `run` has no `--dir`.
-
-```
-bash <skill-dir>/scripts/local-build.sh run <brief.md> --profile <profile>
-```
-
-Day-to-day running, the knobs, and where the weights come from are in [`docs/OPERATING.md`](docs/OPERATING.md). The project is MIT-licensed (`LICENSE`).
-
-## Security
-
-The worker runs in bubblewrap, with the seat as its only writable tree, no credentials, and no network except the model server on loopback, which requires a key. The guard refuses every live checkout you list, and every linked worktree, symlink, and agent home. Capture executes nothing the model wrote, and `verify` re-runs a capture's tests in a fresh sandbox. The project needs that container, OpenCode 1 (qualified at 1.19.6; a profile run installs it when `PATH` is not OpenCode 1 and `A770B_OPENCODE_BIN` is empty; an explicit directory is used as given), bubblewrap, socat, uv 0.13.4 or newer, and the profile's weights. It needs no database and no account. The seat has no route to any other service on the host. The harness knows of such a service only through two optional knobs, both empty by default: ports the model server must never bind, and a health URL read once before a start. [`SECURITY.md`](SECURITY.md) lists what the harness touches and what you still set yourself.
+Released under the MIT License (see `LICENSE`), with third-party notices in `kit/SOURCES.md`, `kit/reference/SOURCES.md`, and `kit/NOTICE`.

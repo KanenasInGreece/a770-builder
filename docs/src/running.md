@@ -1,0 +1,338 @@
+# Running the seat
+
+This page covers installing, configuring and operating the `local-build` skill day to day. Measured profiles and per-model recipes are on [catalogue.html](catalogue.html); measuring a model and adding a profile are on [profiling.html](profiling.html); the packaged coding suite is on [kit-tests.html](kit-tests.html); the sandbox boundary, image trust checks and what the harness touches on the host are on [security.html](security.html).
+
+## Prerequisites and host requirements
+
+- **Linux with unprivileged user namespaces and the Intel GPU kernel driver.** The sandbox uses `bubblewrap` (`bwrap`), which needs unprivileged user namespaces. Intel Arc cards use the `xe` or `i915` driver (Linux 6.8 or newer). macOS has no `bubblewrap`, and Windows is not a target.
+- **One operator per host.** The account running the skill must belong to `docker` and `render` (usually `video` too) and be able to open `/dev/dri/renderD*`. **Never** install this skill for a second OS account or put a service user in `docker`; `docker` is root-equivalent. Other users who need the model are HTTP clients of a port the operator already served, never callers of `run` or `serve`.
+- **Container runtime.** `docker` with the `docker compose` plugin on `PATH`. Every managed llama.cpp, vLLM and SGLang server runs in a container (`A770B_SERVE=compose` is the only serving mode).
+- **Host binaries.**
+  - Checked by `local-build.sh doctor`: `python3`, `bwrap`, `socat`, `uv` (0.13.4 or newer), `curl`, `git`, `flock`, `timeout`, and `nvtop` (needed for VRAM readings and cap enforcement, unless `A770B_ALLOW_NO_NVTOP=1` on a card that draws no desktop). `harness/env.sh` refuses to start when `uv` or `uvx` on `PATH` is older than 0.13.4, because older bundles trust a compromised root certificate (see [security.html](security.html)).
+  - Required by `harness/sandbox_run.sh`, not checked by `doctor`: `setpriv`.
+  - **OpenCode 1**, qualified at 1.19.6. OpenCode 2 dropped `run --dir` and is refused. `A770B_OPENCODE_BIN` names the directory holding `opencode` and is used as given; when empty and `PATH` has no OpenCode 1 whose `run --help` lists `--dir`, a profile run downloads and verifies the pinned 1.19.6 release into `A770B_OPENCODE_HOME`.
+  - Optional: `systemd-run`, `systemctl` and `journalctl` (out-of-memory tracking, GPU reset checks and detached qualification jobs); `ss` (an attached server's cgroup).
+  - For the profiling kit only: system `node` (a version manager under your home directory is invisible inside the sandbox), `cmake`, `make` and `g++` (see [kit-tests.html](kit-tests.html)).
+- **GPU user-space drivers.** Install `mesa-vulkan-drivers` and `vulkan-loader`. The container images carry their own Vulkan or oneAPI / Level Zero runtimes; managed native Strata uses the host's Level Zero loader (`libze_loader.so.1`) and an operator-prepared Python environment.
+
+## Install
+
+1. **Clone the repository** to the path `A770B_PROJECT` will name (default `~/local-ai/A770_Builder`):
+
+   ```bash
+   git clone https://github.com/KanenasInGreece/a770-builder.git ~/local-ai/A770_Builder
+   ```
+
+2. **Create the seat.** The seat (`A770B_SEAT`, default `~/local-ai/seat`) is the working tree the sandboxed model edits. Make it a standalone Git clone of the target repository:
+
+   ```bash
+   git clone <target-repo-url> ~/local-ai/seat
+   ```
+
+   **Never** point the seat at a live checkout, a subdirectory, a symlink, or a linked worktree (`git worktree add`). A linked worktree shares `.git` with the live checkout; the guard refuses any tree whose `.git` is not its own directory.
+
+3. **Warm the dependency cache on the host.** The sandbox mounts `A770B_UV_CACHE` read-only and runs `uv` offline. During a build, the sandbox reaches only the configured model server, through its bridge; verification runs without that bridge or its key. Sandboxed tests use this cache offline; the host launcher may install pinned OpenCode first. Fill the cache once, again with extra package names whenever a brief's test command needs them:
+
+   ```bash
+   bash harness/warm_cache.sh                  # pytest and pytest-asyncio
+   bash harness/warm_cache.sh httpx pydantic   # extra packages for your tests
+   ```
+
+4. **Create the builder configuration.** Copy `config/builder.env.example` to `~/.config/a770-builder/builder.env` (or `<project>/config/builder.env`) and set at least `A770B_CARD`, `A770B_VRAM_CAP_GIB` and `A770B_REFUSE` (see [Configuration](#configuration)).
+
+5. **Configure the backend envelope.** For each backend you serve, copy its example (`compose/a770-vulkan.env.example`, `compose/a770-sycl.env.example`, `compose/vllm.env.example` or `compose/b70-sglang.env.example`) to the `.env` beside it and set the host's DRM nodes, group ids and pinned image (see [Containerized backends](#containerized-backends)).
+
+   **Never** commit host-specific `builder*.env` or Compose `.env` files, API keys, or Hugging Face tokens. Commit only the example configuration.
+
+6. **Install the `local-build` skill** into your coding agent's skill directory:
+
+   ```bash
+   npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy
+   ```
+
+   Or copy `skills/local-build/` into the agent's skill directory. `scripts/local-build.sh` finds the project from `A770B_PROJECT` in the environment, then the checkout it runs from, then `A770B_PROJECT=` in `${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env`, then `$HOME/local-ai/A770_Builder`. `skills/local-build/CONSTITUTION_SNIPPET.md` is an optional standing-rule block for an orchestrating agent; `python3 harness/profiles.py render --installed --card <card> --mode <mode>` prints the installed card's one-line summary to place between its `local-build:installed` markers.
+
+## First checks
+
+```bash
+bash <skill-dir>/scripts/local-build.sh doctor
+bash <skill-dir>/scripts/local-build.sh status
+```
+
+`doctor` checks every prerequisite without taking the run lock or starting a server, prints every `ok`, `WARN` and `MISSING` line, and exits `1` when any line is `MISSING`. Besides the host tools, cache and OpenCode, it checks the envelope and its `.env`, image pinning, that `A770B_GPU_MATCH` matches one device in `nvtop -s`, idle VRAM with the seat's server down (in `inference` mode more than 0.5 GiB in use is `MISSING`), the registry and every profile's model file, overrides that invert two profiles, and the required settings and seat. A card and mode with no registry file yet shows `MISSING registry`; before its first profile that line is expected (see [profiling.html](profiling.html#submitting-a-profile-for-your-card)).
+
+`status` prints the skill and checkout versions, whether a server is up and its `/health` reply, the card, mode, registry, VRAM in use against the cap, configured profiles, paths, whether the card lock is held, any active run, and whether the seat is clean.
+
+## Commands
+
+Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is no default profile: `serve` and `bench` take `<profile>`, while `run` needs `--profile <profile>` (or `"profile"` in `--spec`).
+
+| Command | What it does |
+|---|---|
+| `doctor` | Checks every host, envelope, card, registry and seat prerequisite (see [First checks](#first-checks)). |
+| `status` | Prints versions, server `/health`, card, VRAM, profiles, locks, active run and seat state. |
+| `menu` | Prints JSON for picking a profile: `ready` (on the live backend) and `also` (needs a backend reload, with its cost) when a server is up, or the cold `slice` when none is. |
+| `profiles [--name <profile>]` | Prints the active registry, with effective `served_*` overrides, the computed `builder_class` and `comparable_with`, and warnings. |
+| `serve <profile>` | Takes the card lock, selects the envelope or managed Strata, runs the trust and budget gates, starts or switches the server, enforces the post-load VRAM limit, and writes the serve evidence. |
+| `stop` | Takes the card lock, saves the container log to `$A770B_DATA/logs/llamacpp-a770.log`, and stops the managed container or Strata server. |
+| `bench <profile> [--pp <sizes...>] [--dry-run]` | Serves the profile and runs `harness/bench_http.sh` (llama-benchy over HTTP; default prompt sizes 8192, 32768, 65536 and 100000, 128 generated tokens, three runs). Needs `tokenizer.json` or `tokenizer_config.json` in `A770B_TOKENIZER_DIR` or the model directory. |
+| `run [<seat>] <brief.md> --profile <profile> [--spec <spec.json>] [--timeout <s>] [--base-url <url> --served-model-name <id> [--engine strata]]` | Checks the seat and spec, takes the locks, starts, switches or attaches to the server, runs OpenCode in the sandbox, writes the capture and patch, and resets the seat. |
+| `verify <label\|patch> [<seat>] [--test "<cmd>"] [--timeout <s>]` | Applies `<label>.patch` to a clean seat, runs the public and hidden test phases in a fresh sandbox with no model server, bridge or key, writes the verdict, and resets the seat. |
+| `stop-run` | Signals the active run. See [Stopping a run](#stopping-a-run). |
+| `qualify start\|status\|wait\|result\|export\|stop\|list` | Profiles a model in a detached job ([profiling.html](profiling.html#profiling-with-qualify)). |
+| `reset [<seat>]` | Removes every tracked, untracked and ignored change in the seat (default `A770B_SEAT`), keeping only the brief copy. |
+| `version` | Prints the skill's and checkout's versions; warns when they differ. |
+| `check-update` | Asks `A770B_UPDATE_URL` once for a newer release: exit `0` current, `1` newer, `2` offline. |
+
+### Choosing a profile
+
+Check `status` or `menu` before `run` or `serve`, compare the brief's edit scope and the token size of the files it names against each profile's `use_for`, `useful_ctx` and `speed`, and pick the least costly profile that covers the work. `profiles` adds `builder_class`, `fit`, `sampling` and `comparable_with`; what makes a row builder-class is on [catalogue.html](catalogue.html#the-bar-a-profile-must-clear), and how the useful window is set is on [profiling.html](profiling.html#the-usable-window). A card with no registry file reports `no measured models for card <card> in <mode> mode — climb one with ladder.sh <gguf> --ctx N`.
+
+### How `run` and `serve` manage the server and the seat
+
+- **Locks and a clean seat.** `run` checks the seat and the spec before taking any lock, takes the card lock before the seat's own lock, and refuses a seat with any uncommitted or ignored file (`local-build.sh reset [<seat>]` clears it).
+- **Timeouts.** A run has no clock unless `--timeout <seconds>` or a spec `"timeout"` sets one (`--timeout 0` also means none). A profile's `timeout_s` is recorded headroom for callers to compare, never a clock the harness applies.
+- **Reuse, switching and rollback.** A running server is reused only when it matches the requested profile, model, backend, context, launch arguments, key and pinned image. A container started for another profile is restarted, not reused under the old name. Switching is refused while a run is active, or when a non-loopback `A770B_HOST` would change backend. If a reload fails, `serve` tries to restore the previous profile; when that happens during `run`, `run` refuses to dispatch (exit `3`).
+- **`AGENTS.md` set aside.** For the run, `run` moves the seat's `AGENTS.md` aside and restores it when OpenCode exits. Left in place, it inflates OpenCode's opening request by tens of thousands of tokens.
+- **Reset after the run.** After the capture is written, the seat is reset: every tracked edit, untracked file and ignored file is removed, except the brief copy under `Local_Documentation/briefs/`. **Never** keep state of your own (such as a hand-made `.env` or `.venv`) in the seat; it does not survive a reset. If the capture fails, the seat is left as it is for inspection.
+
+### Attaching to an existing server
+
+To use a server you manage yourself, pass `--base-url` and `--served-model-name` together:
+
+```bash
+bash <skill-dir>/scripts/local-build.sh run [<seat>] <brief.md> --profile <profile> \
+  --base-url http://127.0.0.1:<port>/v1 --served-model-name <model-id> [--engine strata]
+```
+
+- `--base-url` must be plain `http://<host>:<port>` or `http://<host>:<port>/v1` (no `https`, credentials, extra path, query or fragment).
+- **llama.cpp, vLLM or SGLang:** omit `--engine`. The harness checks `GET /health` and reads `GET /v1/models` (with the key when present) for the engine named in `owned_by`.
+- **Externally managed Strata (v0.2.16 contract):** pass `--engine strata`; the harness never infers Strata. The URL must use numeric loopback `127.0.0.1`. `harness/strata_attach.py attach` checks with GET requests only that `/health` reports the loaded model and its context, and that `/v1/models` lists it as a text model whose context holds the requested one. It tries anonymous access first and sends the key only on `401` or `403`; in unkeyed mode no key file is created.
+
+## Writing a brief and run specification
+
+### Brief rules
+
+A brief ([briefs/TEMPLATE.md](https://github.com/KanenasInGreece/a770-builder/blob/main/briefs/TEMPLATE.md)) names the exact files to edit, quotes verbatim text in fenced blocks, and gives an observable stop condition.
+
+- **Point at specific files, never directories.** Every file the model reads lands in the context window and costs prefill time. Ask for line ranges of large files rather than whole files.
+- **Name one shell command per line**, and in the test command name only the test files the change touches, never the whole repository suite. The model's shell tool stops commands at 120 seconds by default, and the sandbox has no host services or environment. The full suite is the merger's run on the host after reviewing the patch.
+
+### Run specification (`--spec <spec.json>`)
+
+```json
+{
+  "profile": "<profile-name>",
+  "timeout": 900,
+  "card": "Local_Documentation/BUILDER_CARD.md",
+  "scope": { "edit": ["<path>", "<path>"] },
+  "bash_allow": ["make check"],
+  "context": { "definitions_of": ["<path>"] },
+  "verify": {
+    "test": "<test runner command alone>",
+    "hidden": ["<basename under A770B_HIDDEN_ROOT>"]
+  },
+  "fit": { "task": "code-edit", "estimate_s": 300, "context_tokens": 16000, "thinking": "off" }
+}
+```
+
+The spec must be a regular UTF-8 JSON file (not a symlink) of at most 65,536 bytes. It is checked against the seat before any lock or server start, then snapshotted, so the caller's file is never re-read. Every key is optional, and an unknown key is refused.
+
+- `profile`: a profile name. `--profile` overrides it.
+- `timeout`: integer seconds, 1 to 86400. `--timeout` overrides it.
+- `card`: standing instructions replacing the default agent prompt, either a relative path to a regular UTF-8 file inside the seat (not a symlink, not under `.git`) or `{"text": "..."}`, at most 8,000 characters.
+- `scope`: `{"edit": [...]}` with 1 to 50 path globs matching `^[A-Za-z0-9._/*-]+$`, with no `..`. `scope.edit` sets which paths the agent's edit tool may change.
+- `bash_allow`: up to 20 command patterns of 1 to 80 characters matching `^[A-Za-z0-9 ._/*:-]+$`, not `"*"`, with no leading, trailing or doubled spaces. The first word must be a bare command name that is not on the refused list (shells, interpreters, wrappers, `git`, `rm`, package, network, container and privilege tools), which is in [harness/render_profile.py](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/render_profile.py).
+- `context`: `{"definitions_of": [...]}` naming 1 to 8 regular files inside the seat; an index of their definition lines is appended to the brief copy (up to 400 lines per file, 1,200 in all).
+- `verify`: an optional `"test"` command used when `--test` is not given, and `"hidden"`, up to 10 plain file names (`^[A-Za-z0-9][A-Za-z0-9._-]*$`) of regular files of at most 64 KiB under `A770B_HIDDEN_ROOT`.
+- `fit`: `task`, `estimate_s`, `context_tokens` and `thinking` (`"on"` or `"off"`), checked against the profile's `measured_tasks[task]` before any lock: refused unless that entry passed, the estimate is under its wall time, the context is under `useful_ctx`, and `thinking` matches.
+
+**A specification cannot lower the harness floor.** The sandbox, the unshared network, read-only `.git`, the denial of secret files, and the trailing deny block for Git state commands, container and service tools, privilege tools, package installers and network tools are always rendered after `bash_allow`. The security boundary is the sandbox; see [security.html](security.html).
+
+The capture keeps the snapshot as `$A770B_DATA/results/<label>.spec.json` and what was rendered as `<label>.echo.json`, with the key redacted.
+
+## Capture and verification
+
+### What the capture records
+
+After OpenCode exits, `harness/capture_task.sh` inspects the seat without executing anything the model wrote, and writes to `$A770B_DATA/results/`:
+
+- `<label>.patch`: the full tracked diff, including binary changes, plus every new regular file except the brief copy. Symlinks in the seat are named in the report, never followed, and left out of the patch.
+- `<label>.task.md`: `git status`, the start of the diff and of each new file, ignored files left behind, the model's own (unverified) test summary, the specification echo, the end of the build log, server-side timings and token counts, and whether the sandbox ran out of memory.
+- For managed llama.cpp and vLLM runs, `<label>.counters.json`, the `/metrics` difference across the run.
+
+**Always** judge a delegated run by reading `<label>.task.md` and `<label>.patch` and running `local-build.sh verify <label>` (for kit stages, see [profiling.html](profiling.html#submitting-a-profile-for-your-card)), **never** by OpenCode's exit code or the model's own test summary. **Never** execute a builder's test on the host to establish a pass. Run `verify`, then read the patch and the tests it ran.
+
+### How `verify` runs
+
+```bash
+bash <skill-dir>/scripts/local-build.sh verify <label_or_patch> [<seat>] [--test "<cmd>"] [--timeout <seconds>]
+```
+
+1. **Preflight.** `verify` removes the previous `<label>.verify.md` and `<label>.verify.json`, then refuses when the patch is missing or empty, the seat is not clean, a hidden test is missing, a symlink or over 64 KiB, or the patch does not apply.
+2. **The public phase.** `--test "<cmd>"` wins over the spec's `verify.test`; either runs through `bash -c`. **Never** follow the test runner with `echo` or any command that exits `0` after a failure. With neither, `verify` runs pytest on the `test/*.py` and `tests/*.py` files the patch adds or changes; with none of those and no hidden tests, it refuses.
+3. **The hidden phase.** Hidden tests are copied into `tests/_hidden_<name>` after the patch applies and run only if the public phase passed or there was none. They guard against a model that writes tests to its own reading of the brief; a person still reads the patch.
+4. **The sandbox.** Each phase runs in a fresh sandbox with no model server, bridge or key. With `--timeout`, both phases share one deadline. Where a transient user scope can be created, each phase runs in one so an out-of-memory kill is recorded; otherwise the result records `oom` as `unknown`.
+
+### Verdict rules
+
+`verify` writes `<label>.verify.md` and `<label>.verify.json` and resets the seat. The verdict never comes from text the tests printed.
+
+- **`TIMEOUT`** (exit `124`): the `--timeout` deadline expired before or during a phase. A test command that exits `124` on its own is `FAIL`, not `TIMEOUT`.
+- **`INFRA_ERROR`**: preflight, setup or report writing failed; the sandbox process was killed by a signal without a timeout; the sandbox exited before the phase started; or the out-of-memory record could not be written. Nothing was graded; fix the cause and run `verify` again.
+- **`FAIL`** with reason `oom`: the phase ran out of memory. An exit code of `0` is reported as `137`.
+- **`PASS`** (exit `0`) or **`FAIL`** (the command's exit code): the phase ran to completion.
+- With both phases configured, `PASS` needs both. If the public phase does not pass, the hidden phase is `not_run` and the verdict is the public phase's.
+
+After `FAIL` or `TIMEOUT`, read the patch and the tests before deciding whether to rerun the brief, give it a different profile, or do the work another way.
+
+## Stopping a run
+
+```bash
+bash <skill-dir>/scripts/local-build.sh stop-run
+```
+
+`stop-run` signals only a run leader this harness started and verified, and refuses to signal anything it cannot verify. A stopped run is reported as interrupted and is never graded. Wait for the owning `run` to finish, then check its capture and seat status. If the capture failed, keep the seat for inspection before resetting it.
+
+**Never** end a run by process name (such as `pkill bwrap` or `killall bwrap`): `bwrap` is also every Flatpak application on the desktop.
+
+## Configuration
+
+### Load order
+
+All paths and settings are defined in `harness/env.sh` and layered, later winning:
+
+1. defaults in `harness/env.sh`
+2. `<project>/config/builder.env`
+3. `${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env`
+4. `<project>/config/builder.<mode>.env`
+5. `${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.<mode>.env`
+6. the calling environment
+
+`<mode>` is `A770B_CARD_MODE` after the two plain files and the environment are read. **Never** set a different `A770B_CARD_MODE` inside `builder.<mode>.env`; `env.sh` refuses it. Quote values with spaces, and single-quote values containing `!` (for example `A770B_VK_DEVICE_SELECT='8086:e223!'`).
+
+### Required host settings
+
+These have **no default**; `doctor`, `serve` and `run` refuse while one is unset.
+
+- `A770B_CARD`: the one builder card on this host (`a770` or `b70` in [config/cards.json](https://github.com/KanenasInGreece/a770-builder/blob/main/config/cards.json), or `b580` with `A770B_CARD_ROLE=builder`). It supplies the defaults for the device selectors, `A770B_GPU_MATCH` and `A770B_CARD_VRAM_TOTAL`.
+- `A770B_VRAM_CAP_GIB`: the measured VRAM cap for the card in the active mode. Measure it before setting it: run `nvtop -s` (on a display card, while something such as a video is drawing it), add up every process on the card that is not the server, and subtract that share, an allowance for growth during prefill, and a reserve from the total. **Never** raise it without a fresh measurement.
+  - Enforcement after load: llama.cpp (Vulkan and SYCL) and managed Strata stop the server above the cap (Strata also needs the cap no larger than the card's total); vLLM runs at `--gpu-memory-utilization 0.9` and stops above 0.9 of the card's total; SGLang stops above the card's total.
+- `A770B_REFUSE`: colon-separated paths of every live checkout on the machine that the seat must never touch.
+
+### Card, device and safety settings
+
+- `A770B_CARD_MODE`: `display` (default; a card that also drives a display) or `inference` (a card that draws nothing else). It selects `config/registry/<card>.<mode>.json`.
+- `A770B_CARD_ROLE`: set `builder` to use a card filed under another role, such as `b580`.
+- `A770B_VK_DEVICE_SELECT`: Mesa's Vulkan device selector, `<vendor>:<device>!` from `lspci -nn`. It pins the server by PCI id so a change of boot display cannot move it; the trailing `!` hides other cards.
+- `A770B_GPU_MATCH`: a string matching only the builder card in `nvtop -s`.
+- `A770B_ONEAPI_DEVICE_SELECTOR`: the Level Zero selector (`level_zero:gpu` by default for the SYCL envelope; for managed Strata, the single verified index `level_zero:<n>`).
+- `A770B_UBATCH` (default 512) and `A770B_BATCH` (default 2048). Keep `A770B_UBATCH=512` in both modes to stay under the Intel GPU job watchdog; **never** raise it by hand.
+- `GGML_VK_DISABLE_COOPMAT` (default `1`): disables Vulkan cooperative-matrix shaders, which freeze the A770.
+- `A770B_ALLOW_NO_NVTOP` (default `0`): set `1` only on a card that draws no desktop when `nvtop` is unavailable; it disables VRAM cap enforcement. **Never** set it on a display card.
+- `A770B_RESET_PATTERN` (default `'engine reset|timedout'`): the pattern matched in `journalctl -k` for GPU resets.
+
+### Paths, server, key and gates
+
+- `A770B_PROJECT`, `A770B_DATA` (`$HOME/local-ai`), `A770B_SEAT`, `A770B_MODELS` (`$HOME/LLM/tested`), `A770B_HIDDEN_ROOT`, `A770B_PROFILES_FILE`, `A770B_UV_CACHE`.
+- `A770B_HOST` (`127.0.0.1`), `A770B_PORT` (`7890`), `A770B_ALIAS` (`local-builder`).
+- `A770B_API_KEY_FILE` (`${XDG_CONFIG_HOME:-~/.config}/a770-builder/api.key`): created on first `serve`, mode `0600`. Delete it to rotate; the next `serve` makes a new key and restarts the server.
+- `A770B_MIN_AVAIL_MB` (default 20000) and `A770B_MIN_VRAM_MB` (default 3000): the budget gate's floors for available host memory and free VRAM. For containers the memory floor is checked before launch and is a page-cache floor, not a budget for weights held in host RAM; managed Strata checks it throughout serving. Before serving a model that keeps weights or experts in host RAM (`--n-cpu-moe`, SGLang tiers, Strata's host mirror), check free memory and keep memory-heavy work off the machine.
+- `A770B_FRAMEWORK_PORTS` (ports the server must never bind), `A770B_HEALTH_URL` (read once before a start, for information only), `A770B_BUDGET_GATE` (an external script replacing the built-in gate), `A770B_ABSORB_MAX_S` (see [profiling.html](profiling.html#the-usable-window)).
+- `A770B_OUTPUT_TOKENS` (by default half the context, kept between 4,096 and 32,000); the OpenCode, Docker and Compose settings are in [config/builder.env.example](https://github.com/KanenasInGreece/a770-builder/blob/main/config/builder.env.example).
+
+### Per-profile overrides
+
+Each registry profile exports `A770B_<PROFILE>_<FIELD>` defaults (the profile name uppercased, `-` as `_`), such as `MODEL`, `CTX`, `KV`, `EXTRA` and the thinking settings, overridable in `builder.env` or `builder.<mode>.env`; `python3 harness/profiles.py env` prints the full set. An override changes what is served, not what was measured.
+
+**Never** set one profile's `A770B_<PROFILE>_MODEL` to another profile's file: the environment wins over the registry and silently swaps the two (`doctor` fails and `profiles` warns). **Never** add speculative-decoding flags unless that exact method and setting were qualified for the checkpoint, engine build, backend and card (see [profiling.html](profiling.html#speculative-decoding)).
+
+## Getting weights and engines
+
+### Downloading and placing weights
+
+Each profile's file and source are in its registry row (`model`, `source`) and on [catalogue.html](catalogue.html). A GGUF quant label names only the weight encoding; activations stay at the engine's working precision unless the checkpoint quantises them. Download public weights into `A770B_MODELS`:
+
+```bash
+uvx --from huggingface_hub hf download <org>/<repo> [<filename>] --local-dir ~/LLM/tested
+```
+
+For containerized llama.cpp, set `A770B_MODELS` to the directory containing the intended GGUF and use its file name in the profile; the container sees only that directory, by file name. A read-only share can be that directory. For vLLM, place the checkpoint directory beneath the mounted models root. The sandbox never mounts `A770B_MODELS`. For `bench` and the ladder, keep `tokenizer.json` or `tokenizer_config.json` beside the weights or in `A770B_TOKENIZER_DIR`.
+
+### Containerized backends
+
+`serve` picks the envelope from the profile's `backend` and pairs it with the `.env` beside it:
+
+| Backend | Envelope | Env file | Engine |
+|---|---|---|---|
+| `vulkan` | `compose/a770-vulkan.yaml` | `compose/a770-vulkan.env` | llama.cpp, `full-vulkan` image |
+| `sycl` | `compose/a770-sycl.yaml` | `compose/a770-sycl.env` | llama.cpp, `full-intel` image, after oneAPI setup |
+| `vllm` | `compose/vllm.yaml` | `compose/vllm.env` | `vllm serve`, after oneAPI setup |
+| `sglang` | `compose/b70-sglang.yaml` | `compose/b70-sglang.env` | `python3 -m sglang.launch_server` |
+
+1. **Find the card's DRM nodes and the host group ids.** **Never** assume `/dev/dri/card0` or `/dev/dri/renderD128` (the numbers move between boots), and **never** pass all of `/dev/dri` into a container (that exposes other GPUs):
+
+   ```bash
+   lspci -nn | grep -i vga
+   ls -l /dev/dri/by-path/
+   getent group render; getent group video
+   ```
+
+2. **Fill in the env file**: `A770B_DRM_CARD`, `A770B_DRM_RENDER`, `A770B_RENDER_GID` and `A770B_VIDEO_GID`.
+   - **vLLM:** also set `A770B_BY_PATH_DIR`. **Never** point it at `/dev/dri/by-path` on a host with more than one GPU; point it at a directory holding only the builder card's two `pci-<bdf>-card` and `pci-<bdf>-render` links.
+   - **SGLang:** set `A770B_SGLANG_CARD_NODE` and `A770B_SGLANG_RENDER_NODE` to what `readlink -f` prints for the two by-path nodes (remapping onto `card0`/`renderD128` is refused), fill in the host paths, and keep `EXL3_NVTIER_NO_VICTIM=0` (serve refuses `1`).
+   - **Parsers (vLLM and SGLang):** name the tool parser, and the reasoning parser where reasoning is on, explicitly (`^[a-z0-9_]+$`). **Never** set a parser or reasoning mode to `auto`; it is refused, because a log line naming a parser does not turn it on.
+3. **Build or pull the image and pin it** by digest or image id. For llama.cpp use `full-vulkan` or `full-intel`, **never** `server-*` (no `llama-bench`). Before every start or bench, the trust gate refuses known compromised base images and scans the image it is about to start; where an `.env.example` gives a `docker build -f compose/refresh-ca.Dockerfile ...` command, run it and pin the result (see [security.html](security.html)).
+4. **Start and stop only through `local-build.sh serve <profile>` and `local-build.sh stop`.** **Never** run a bare `docker compose up` (or `--no-recreate`): it skips the profile's arguments, the trust gate, the budget gate, the VRAM check and the record of what is served.
+
+### Managed native Strata (`engine: strata`)
+
+Managed Strata runs the pinned Strata v0.2.23 terminal (commit `4560d03793482ef367294cfbd86a4df8d5679e72`, a clean checkout) on the host.
+
+1. **Prepare the runtime and the JSON config.** Set `A770B_STRATA_ROOT` (the clean checkout), `A770B_STRATA_PYTHON` (its prepared Python) and `A770B_STRATA_ENGINE_SHA256` (the engine binary's SHA-256). The tokenizer directory needs both `vocab.json` (for Strata) and `tokenizer.json` (for the harness). The config (the profile's `model`, or `A770B_STRATA_CONFIG` with `A770B_STRATA_CTX` for the temporary `strata-candidate` profile) sets `backend` (`intel` or `sycl`), `parallel` 1, absolute `exe`, `cwd` and `tokenizer`, `model_name`, and an `args` array holding every engine flag. Flags that select devices, slots, batches, splits or serving modes are refused; keep replicas, splitting, fallback, vision, MCP, before-load commands and `vram_elastic` disabled. `args` must state the VRAM reserve as `--vram-reserve-mib <MiB>`. Pin every draft file (`--draft-model`, `--mtp-draft-vocab`, `--mtp`, or an MTP directory's `draft_vocab.bin`) by absolute path and SHA-256 in `draft_asset_sha256`.
+2. **What the harness holds the engine to.** At start and on reuse it compares the running engine's command line with the config: the executable, every configured flag and value, and no `--vram-reserve-mib` or `--kv-resident` the config does not state. A mismatch stops a fresh start; a reused instance is refused and left running. Other flags the terminal adds are recorded in the launch evidence as `engine_args_added`. A config that would make the terminal start a different, model-specific engine in place of a generic `strata` executable is refused. The harness stops the terminal from raising the conversation-cache budget above the engine's own limit; the engine's automatic cache stays on and uses host memory.
+3. **Loopback and one device.** Set `A770B_HOST=127.0.0.1` and `A770B_ONEAPI_DEVICE_SELECTOR=level_zero:<index>`, the single Level Zero device matching the card's PCI id, and clear any ambient `ZE_*`, `UR_*` and SYCL device filter variables.
+4. **One GPU server at a time.** Stop a running builder container before starting managed Strata, and stop Strata before starting a container.
+
+## Reading logs and diagnosing slow runs
+
+### Where to look
+
+`<label>.task.md` keeps request timings and token counts only. Device and kernel lines are in the container log (`docker logs`, or `$A770B_DATA/logs/llamacpp-a770.log` after `stop`), in `$A770B_DATA/results/serve-<profile>-<stamp>.evidence.json`, in the Strata server and engine logs under `$A770B_DATA/logs/`, and in llama-bench output from `bash harness/serve_compose.sh bench -- -m /models/<file.gguf> -ngl 99 -c <ctx> -n 128` (run with the server stopped).
+
+Run device diagnostics with the resolved builder environment and the same pinned image and runtime initialization as the profile; for SYCL, keep the oneAPI initialization. Confirm that the device list names the intended card before benchmarking.
+
+### What llama.cpp logs say on Intel Arc
+
+- **Device list:** `Vulkan0` or `SYCL0` must name the builder card. If the list is empty or names the desktop GPU, stop: the DRM nodes or `A770B_VK_DEVICE_SELECT` are wrong.
+- **Vulkan banner (llama-bench):** `matrix cores: none` and `int dot: 1` are normal on Intel Arc with Mesa. `int dot: 1` means the capability exists, not that a file used it; `fp4: 0` means no native fp4, so `Q4_*` files stay weight-only.
+- **SYCL:** there is no `matrix cores:` line. The CPU backend library always loads beside the GPU one; that is not CPU fallback. At `-lv 4` (the default on every managed start), the log names the GPU on its `SYCL0` line, and llama-bench JSON reports `"backends": "SYCL"` and `"n_gpu_layers"`.
+- **Offload and host buffers:** llama.cpp on Intel Arc does not print `falling back to CPU`, `FlashInfer`, `CUTLASS` or `Marlin`; do not look for them. Partial offload shows as `offloaded N/M layers to GPU` with N below M. `*_Host ... buffer size` lines (`ram_gb_extra`) are normal host buffers. `model has unused tensor ...` means the file has heads the engine does not use, such as an MTP head.
+
+### What vLLM logs say on Intel Arc
+
+vLLM's Intel XPU build runs on Xe2 cards and refuses Xe1 (A770). It names the kernel it selected:
+
+| Log line | Meaning |
+|---|---|
+| `Using XPUwNa16LinearKernel` / `int4_gemm_w4a16` | The native XPU W4A16 kernel for this checkpoint. |
+| `Using gptq_gemm` | The working Intel XPU GPTQ / AutoRound W4A16 path. |
+| `Please switch to gptq_marlin` | A CUDA warning. Marlin is NVIDIA-only; do **not** chase a Marlin flag or file. |
+| `gptq_marlin_repack`, or `vllm._C` missing during kernel setup | The checkpoint selected a CUDA kernel: wrong file or `--quantization`. |
+| `Failed to import from vllm._C` at import | Expected on the Intel XPU image. |
+
+GGUF files are not supported on vLLM XPU.
+
+### What to do when a run is slow
+
+A slow run is usually the wrong file or backend for the card, not the wrong model family. In order:
+
+1. Confirm the device and backend lines above.
+2. Confirm the weights are on the GPU: VRAM after load in `status` or `nvtop -s`, and `offloaded N/M layers to GPU` with N equal to M.
+3. Look for a kernel miss: decode in a CPU-like range while VRAM is full. Try the same file on the other llama.cpp backend at the same prompt depth. **Never** run `llama-server -ngl 0` on a large model on the host as a CPU test.
+4. Try a checkpoint with a native kernel on that card, such as AutoRound W4A16 on vLLM on Xe2.
+5. Check prompt size and flash attention. Point briefs at files, not directories. If long prefill slows sharply or `journalctl -k` shows a GPU engine reset, measure the model with `-fa off` and an `f16` V cache (see [profiling.html](profiling.html#the-speed-screen)).
+
+## What the harness touches on the host
+
+The harness runs as you, outside the sandbox, starts one model server on the loopback port, and writes under `A770B_DATA` and `A770B_API_KEY_FILE`. Host paths, mounts, network access and your security duties are on [security.html](security.html).
