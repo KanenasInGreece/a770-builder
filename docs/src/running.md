@@ -74,11 +74,11 @@ Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is
 | `menu` | Prints JSON for picking a profile: `ready` (on the live backend) and `also` (needs a backend reload, with its cost) when a server is up, or the cold `slice` when none is. |
 | `profiles [--name <profile>]` | Prints the active registry, with effective `served_*` overrides, the computed `builder_class` and `comparable_with`, and warnings. |
 | `serve <profile>` | Takes the card lock, selects the envelope or managed Strata, runs the trust and budget gates, starts or switches the server, enforces the post-load VRAM limit, and writes the serve evidence. |
-| `stop` | Takes the card lock, saves the container log to `$A770B_DATA/logs/llamacpp-a770.log`, and stops the managed container or Strata server. |
+| `stop` | Takes the card lock, saves the container log to `$A770B_DATA/logs/llamacpp-a770.log`, and stops the managed container or Strata server. While a start is still waiting for its model, it asks that start to end instead (see [Ending a hung load or reply](#ending-a-hung-load-or-reply)). |
 | `bench <profile> [--pp <sizes...>] [--dry-run]` | Serves the profile and runs `harness/bench_http.sh` (llama-benchy over HTTP; default prompt sizes 8192, 32768, 65536 and 100000, 128 generated tokens, three runs). Needs `tokenizer.json` or `tokenizer_config.json` in `A770B_TOKENIZER_DIR` or the model directory. |
 | `run [<seat>] <brief.md> --profile <profile> [--spec <spec.json>] [--timeout <s>] [--base-url <url> --served-model-name <id> [--engine strata]]` | Checks the seat and spec, takes the locks, starts, switches or attaches to the server, runs OpenCode in the sandbox, writes the capture and patch, and resets the seat. |
 | `verify <label\|patch> [<seat>] [--test "<cmd>"] [--timeout <s>]` | Applies `<label>.patch` to a clean seat, runs the public and hidden test phases in a fresh sandbox with no model server, bridge or key, writes the verdict, and resets the seat. |
-| `stop-run` | Signals the active run. See [Stopping a run](#stopping-a-run). |
+| `stop-run` | Signals the active run, or ends a waiting start. See [Stopping a run](#stopping-a-run). |
 | `qualify start\|status\|wait\|result\|export\|stop\|list` | Profiles a model in a detached job ([profiling.html](profiling.html#profiling-with-qualify)). |
 | `reset [<seat>]` | Removes every tracked, untracked and ignored change in the seat (default `A770B_SEAT`), keeping only the brief copy. |
 | `version` | Prints the skill's and checkout's versions; warns when they differ. |
@@ -91,7 +91,7 @@ Check `status` or `menu` before `run` or `serve`, compare the brief's edit scope
 ### How `run` and `serve` manage the server and the seat
 
 - **Locks and a clean seat.** `run` checks the seat and the spec before taking any lock, takes the card lock before the seat's own lock, and refuses a seat with any uncommitted or ignored file (`local-build.sh reset [<seat>]` clears it).
-- **Timeouts.** A run has no clock unless `--timeout <seconds>` or a spec `"timeout"` sets one (`--timeout 0` also means none). A profile's `timeout_s` is recorded headroom for callers to compare, never a clock the harness applies.
+- **Timeouts.** A run has no clock unless `--timeout <seconds>` or a spec `"timeout"` sets one (`--timeout 0` also means none). A profile's `timeout_s` is recorded headroom for callers to compare, never a clock the harness applies. The other waits are covered under [Time limits](#time-limits).
 - **Reuse, switching and rollback.** A running server is reused only when it matches the requested profile, model, backend, context, launch arguments, key and pinned image. A container started for another profile is restarted, not reused under the old name. Switching is refused while a run is active, or when a non-loopback `A770B_HOST` would change backend. If a reload fails, `serve` tries to restore the previous profile; when that happens during `run`, `run` refuses to dispatch (exit `3`).
 - **`AGENTS.md` set aside.** For the run, `run` moves the seat's `AGENTS.md` aside and restores it when OpenCode exits. Left in place, it inflates OpenCode's opening request by tens of thousands of tokens.
 - **Reset after the run.** After the capture is written, the seat is reset: every tracked edit, untracked file and ignored file is removed, except the brief copy under `Local_Documentation/briefs/`. **Never** keep state of your own (such as a hand-made `.env` or `.venv`) in the seat; it does not survive a reset. If the capture fails, the seat is left as it is for inspection.
@@ -196,6 +196,21 @@ bash <skill-dir>/scripts/local-build.sh stop-run
 
 **Never** end a run by process name (such as `pkill bwrap` or `killall bwrap`): `bwrap` is also every Flatpak application on the desktop.
 
+## Time limits
+
+A local run fails on the work done, not on elapsed time. Time limits are opt-in: replies, long prompts, model loads, tokenizer counts and `qualify wait` have none unless the caller sets one.
+
+- The environment variables, one per kind of wait, are listed under "Time limits" in [config/builder.env.example](https://github.com/KanenasInGreece/a770-builder/blob/main/config/builder.env.example). A value that is not a number is refused, so a typing error never means "no limit".
+- Some limits are flags: `--timeout` on `run`, `verify` and `qualify wait`, and `--post-timeout` and `--abort-timeout` on `strata_attach.py probe`.
+- What still ends work without a limit: a server or container that exits, a GPU reset or driver error, the qualification watchdog's rules ([profiling.html](profiling.html#before-and-during-the-run)), and the short bounds on health, model-list and tool calls. The agent's shell tool inside the sandbox also keeps its own default command limit (see [Brief rules](#brief-rules)).
+
+### Ending a hung load or reply
+
+A hang does not end by itself.
+
+- **A load that never turns ready** while its container or Strata process lives: run `local-build.sh stop` (or `stop-run`). The waiting start holds the card lock; it reads the request, removes what it started and fails. A reload then rolls back to the previous profile, so run `stop` again to take that server down. `stop` exits `3` when the card cannot be called free, for example when the waiting start could not remove what it started. A qualification whose load is ended this way is recorded as stopped.
+- **A hung reply:** use `stop-run` for a build, `qualify stop <job>` for a qualification, or interrupt the script that is waiting.
+
 ## Configuration
 
 ### Load order
@@ -219,6 +234,18 @@ These have **no default**; `doctor`, `serve` and `run` refuse while one is unset
 - `A770B_VRAM_CAP_GIB`: the measured VRAM cap for the card in the active mode. Measure it before setting it: run `nvtop -s` (on a display card, while something such as a video is drawing it), add up every process on the card that is not the server, and subtract that share, an allowance for growth during prefill, and a reserve from the total. **Never** raise it without a fresh measurement.
   - Enforcement after load: llama.cpp (Vulkan and SYCL) and managed Strata stop the server above the cap (Strata also needs the cap no larger than the card's total); vLLM runs at `--gpu-memory-utilization 0.9` and stops above 0.9 of the card's total; SGLang stops above the card's total.
 - `A770B_REFUSE`: colon-separated paths of every live checkout on the machine that the seat must never touch.
+
+### VRAM readings
+
+The start gate, the cap, the free-memory floor and the idle check all take the card's memory from one reader, [harness/vram.py](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/vram.py). `nvtop` must be installed and list exactly one card matching `A770B_GPU_MATCH`.
+
+- When `nvtop -s` gives byte figures for the card, they are used.
+- Some cards and drivers (an Arc A770 under `xe`) give only a percentage. Used memory is then the larger of two figures: the resident VRAM that `/proc/<pid>/fdinfo` shows for the processes your user can read (each DRM client once), and `nvtop`'s percentage of the card's total, which also covers the processes you cannot read. `nvtop` truncates that percentage, so one point is added (at most 100): the figure may read up to one point of the card high.
+- This fallback needs `A770B_CARD`. The card's PCI id in [config/cards.json](https://github.com/KanenasInGreece/a770-builder/blob/main/config/cards.json) finds the device (exactly one device may carry it), and its `vram_gib` there is the total. It reads the project's own `config/cards.json` and ignores `A770B_CARDS_FILE`.
+- The reading is unknown when there is no usable percentage, when the `fdinfo` sum exceeds the percentage by more than two points of the card, when `A770B_CARD_VRAM_TOTAL` differs from the card's total, when `nvtop -s` exits non-zero, or when `fdinfo` states the card's memory in a form the reader does not know.
+- A figure from the fallback is marked `VRAM source: fdinfo` or `VRAM source: mem_util` in the serve output, `status` and the qualification evidence. An unmarked figure is `nvtop`'s bytes.
+
+With no reading, a server start is refused. `A770B_ALLOW_NO_NVTOP=1` is only for a host that has none, and it leaves the cap unenforced.
 
 ### Card, device and safety settings
 

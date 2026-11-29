@@ -203,7 +203,7 @@ The reference system ran with SELinux enforcing. The llama.cpp and vLLM compose 
 
 ## nvtop and cards without memory readings
 
-The harness takes the card's total, used and free memory from `nvtop -s`. If `nvtop` lists your card but reports no memory byte counts for it, there is nothing to enforce the VRAM cap with: a server start is refused, and `doctor` can report `MISSING mode: VRAM reading unavailable`. Run `nvtop -s` and look for numbers in `mem_total`, `mem_used` and `mem_free`.
+The harness needs `nvtop -s` to list your card. Run it and look for numbers in `mem_total`, `mem_used` and `mem_free`, or at least a percentage in `mem_util`: where `nvtop` reports only a percentage, the harness reads the memory another way, described with its conditions on [running.html](running.html#vram-readings). If neither gives a reading there is nothing to enforce the VRAM cap with: a server start is refused, and `doctor` can report `MISSING mode: VRAM reading unavailable`.
 
 `A770B_ALLOW_NO_NVTOP=1` starts a container server without readings and **leaves the VRAM cap unenforced**. Use it only on a card that draws no desktop. Managed Strata still requires `nvtop` to match exactly one card.
 
