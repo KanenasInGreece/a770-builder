@@ -139,6 +139,32 @@ reset_worktree(){ local wt="$1"
   echo "worktree reset: $(seat_dirty "$wt" | wc -l) entries remain"
 }
 
+# patch_symlinks <worktree> <patch> — apply the patch to a throwaway copy of the index, so the answer is git's own
+# reading of it, whatever its headers say. Prints each path it would leave as a new or changed symlink (mode 120000),
+# quoted. Returns 0 for none, 1 for some, 2 when the patch could not be applied there. The seat is not written.
+patch_symlinks(){
+  local wt="$1" patch tmp rc=0
+  patch=$(realpath -e -- "$2") || return 2
+  tmp=$(mktemp -d) || return 2
+  (
+    export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$tmp/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$wt/.git/objects"
+    mkdir "$tmp/objects" || exit 2
+    [ ! -f "$wt/.git/index" ] || cp -- "$wt/.git/index" "$tmp/index" || exit 2
+    safe_git "$wt" ls-files -s -z > "$tmp/before" && safe_git "$wt" apply --cached "$patch" \
+      && safe_git "$wt" ls-files -s -z > "$tmp/after" || exit 2
+    python3 -I -B -c 'import sys
+read = lambda p: open(p, "rb").read().split(b"\0")
+before = set(read(sys.argv[1]))
+links = [r.split(b"\t", 1)[1] for r in read(sys.argv[2]) if r.startswith(b"120000 ") and r not in before]
+for path in links:
+    print(repr(path.decode("utf-8", "backslashreplace")))
+sys.exit(1 if links else 0)' "$tmp/before" "$tmp/after"
+  ) || rc=$?
+  rm -rf -- "${tmp:?}"
+  [ "$rc" -le 1 ] || rc=2
+  return "$rc"
+}
+
 # llama_pid_alive <pidfile> — prints the pid only if it is alive AND is a llama-server process.
 llama_pid_alive(){
   local pf="$1" pid comm

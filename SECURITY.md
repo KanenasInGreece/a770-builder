@@ -52,8 +52,10 @@ another repository, and refuses to run at all while that list is empty. `sandbox
 policy to the worktree before it bind-mounts it, so a direct call cannot hand an agent home or a live checkout to
 the model as its writable tree — the operator's home directory itself, and the data directory, are not on that list.
 The run lock's descriptor is closed before the
-sandbox starts, so no host file crosses the boundary with it. A symlink the model leaves in the seat is named in the
-capture and never followed: the host reads nothing through a link the model made, and the patch does not carry it. The
+sandbox starts, so no host file crosses the boundary with it. A symlink the model leaves in the seat, new or put where a
+tracked file, directory or link was, is named in the capture and left out of the patch: the host does not read through it.
+`verify` also refuses any patch that would create or retarget a symlink, judged by applying it to a throwaway copy of the
+index. A repository's own unchanged symlinks are not affected. The
 briefs directory the harness writes keeps only the harness's own copies across a reset; anything else planted there is
 reported and removed. The health line the budget gate prints from an optional URL is stripped of control characters
 and cut short, so a hostile service cannot write to your terminal through it.

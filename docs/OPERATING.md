@@ -63,7 +63,9 @@ OpenCode reads them over the harness's profile. An untracked one is removed by `
 repository the seat is cloned from. `AGENTS.md` is not affected.
 
 `verify <label>` is how a reviewer turns the model's claim into proof. It refuses an empty patch, a seat that is not
-clean (ignored files included), and a patch that does not apply. After the patch passes preflight, `verify` arranges to
+clean (ignored files included), a patch that does not apply, and a patch that would create or retarget a symlink. A
+capture leaves such a path out of the patch and names it in the report; a tracked path the model turned into a link is
+therefore absent from the patch, not deleted by it. After the patch passes preflight, `verify` arranges to
 reset the seat on exit, applies the patch, runs each configured phase in a fresh sandbox on the same patched seat with
 no model, no bridge and no key (hidden tests run only if the public phase passes or is absent), and writes
 `<label>.verify.md` and `<label>.verify.json` (plus `A770B_VERIFY_OUT` when set). Both phases share one optional

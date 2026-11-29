@@ -1278,6 +1278,12 @@ PY
       [ ${#pub_files[@]} -gt 0 ] || [ ${#HIDDEN[@]} -gt 0 ] || _verify_infra_die "the patch adds or changes no tests/*.py file — pass --test '<command to run inside the sandbox>'"
     fi
     safe_git "$WT" apply --check "$PATCH" || _verify_infra_die "patch does not apply cleanly to $WT"
+    link_rc=0; linked=$(patch_symlinks "$WT" "$PATCH") || link_rc=$?
+    case "$link_rc" in
+      0) ;;
+      1) _verify_infra_die "patch creates or retargets a symlink, refused: $(printf '%s' "$linked" | tr '\n' ' ')" ;;
+      *) _verify_infra_die "could not check the patch for symlinks against $WT" ;;
+    esac
     trap 'reset_worktree "$WT" >/dev/null; _verify_abort_trap' EXIT; trap 'reset_worktree "$WT" >/dev/null; exit 130' INT TERM   # clean again whatever happens
     safe_git "$WT" apply "$PATCH" || _verify_infra_die "patch failed to apply"
     if [ ${#HIDDEN[@]} -gt 0 ]; then

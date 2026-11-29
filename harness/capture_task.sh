@@ -2,7 +2,7 @@
 # capture_task.sh — after a build run, capture what the model did for review, then reset the worktree.
 #   capture_task.sh <label> <worktree> <build-log>
 # Writes $A770B_DATA/results/<label>.task.md: git status, the tracked diff, every new file (the harness's own brief copy
-# under Local_Documentation/briefs/ excepted; a symlink is named, never read), the pytest summary the
+# under Local_Documentation/briefs/ excepted; a path that is a symlink, new or tracked, is named and left out), the pytest summary the
 # model reported INSIDE the run (never re-executed here), the opencode transcript tail, and the server-side timing
 # distribution; and <label>.patch, the complete change (tracked diff + every new file) that `local-build.sh verify`
 # re-applies to a clean seat to run the tests inside the sandbox. Then resets the worktree to clean. All git here is safe_git: config-driven code paths neutralised,
@@ -78,23 +78,35 @@ capture_timings(){
       ;;
   esac
 }
+# a name or link target with a control character is shell-quoted, so it cannot add lines to the report
+shown(){ case "$1" in *[[:cntrl:]]*) printf '%q' "$1" ;; *) printf '%s' "$1" ;; esac; }
+# Tracked paths the model turned into a symlink, or retargeted: git's own mode for the worktree side. NUL-separated
+# throughout, and excluded as literal pathspecs. A repository's unchanged symlinks are not in the diff.
+LINKS=(); NOLINKS=()
+while IFS= read -r -d '' meta && IFS= read -r -d '' f; do
+  case "$meta" in :??????\ 120000\ *) LINKS+=("$f"); NOLINKS+=(":(top,exclude,literal)$f") ;; esac
+done < <(safe_git_diff "$WT" --raw -z --no-renames)
 # the complete change, untruncated, for `verify`: tracked diff, then each new file as a creation diff (--binary so binary assets round-trip through git apply)
-{ safe_git_diff "$WT" --binary
+{ safe_git_diff "$WT" --binary -- . "${NOLINKS[@]}"
   safe_git "$WT" ls-files --others --exclude-standard -z | { grep -zvE '^Local_Documentation/briefs/brief-[0-9]{8}-[0-9]{6}\.md$' || true; } | while IFS= read -r -d '' f; do
     [ -L "$WT/$f" ] && continue                                   # a symlink is named in the report, never followed or applied
     safe_git_diff "$WT" --binary --no-index -- /dev/null "$f" || true; done
 } > "$PATCH"
 # the diff is taken into a file first: piping it into head made git die of SIGPIPE on a diff over 400 lines, and under
 # pipefail that aborted the capture before the reset, leaving the seat dirty while the skill reported it clean
-DIFF="$A770B_DATA/logs/capture-$LABEL.diff"; safe_git_diff "$WT" > "$DIFF"
+DIFF="$A770B_DATA/logs/capture-$LABEL.diff"; safe_git_diff "$WT" -- . "${NOLINKS[@]}" > "$DIFF"
 {
 echo "# Task capture — $LABEL — $(date -Is)"
 echo; echo "## git status (worktree)"; safe_git "$WT" status --porcelain
+if [ ${#LINKS[@]} -gt 0 ]; then
+  echo; echo "## changed paths that are now symlinks (not read, not in the diff or the patch)"
+  for f in "${LINKS[@]}"; do printf -- '- %s — SYMLINK to %s\n' "$(shown "$f")" "$(shown "$(readlink -- "$WT/$f")")"; done
+fi
 echo; echo "## diff (tracked, first 400 lines; the complete change is the patch)"; echo '```diff'; head -400 -- "$DIFF"; echo '```'
 echo; echo "## new files"
 safe_git "$WT" ls-files --others --exclude-standard -z | { grep -zvE '^Local_Documentation/briefs/brief-[0-9]{8}-[0-9]{6}\.md$' || true; } | while IFS= read -r -d '' f; do
-  echo; if [ -L "$WT/$f" ]; then echo "### $f — SYMLINK to $(readlink -- "$WT/$f"), not read, not in the patch (the host never follows a link the model made)"; continue; fi
-  echo "### $f"; echo '```'; head -200 -- "$WT/$f"; echo '```'; done
+  echo; if [ -L "$WT/$f" ]; then echo "### $(shown "$f") — SYMLINK to $(shown "$(readlink -- "$WT/$f")"), not read, not in the patch (the host never follows a link the model made)"; continue; fi
+  echo "### $(shown "$f")"; echo '```'; head -200 -- "$WT/$f"; echo '```'; done
 echo; echo "## ignored files the run left behind (names only; removed by the reset, never applied by verify)"
 safe_git "$WT" ls-files --others --ignored --exclude-standard | grep -vE '^Local_Documentation/briefs/brief-[0-9]{8}-[0-9]{6}\.md$' || echo "none"
 echo; echo "## pytest summary as reported by the model inside the run (UNVERIFIED, proven only by verify, NOT re-executed here)"
