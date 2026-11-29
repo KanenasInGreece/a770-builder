@@ -23,6 +23,14 @@ bash skills/local-build/scripts/local-build.sh serve <profile> · profiles [--na
 
 A run with no `--timeout` and no spec `timeout` has no clock. It runs until it finishes. An explicit `--timeout` or a spec `timeout` is a caller fence for that one run; `--timeout 0` means no clock, as it does for GNU `timeout`. The profile's `timeout_s` is recorded headroom, not a clock the skill wraps the run in.
 
+Nothing else fails work for being slow either. Replies, long prompts, model loads and `qualify wait` have no time limit
+unless the caller sets one; the variables are listed under *Time limits* in `config/builder.env.example`
+(`qualify wait --timeout S`, and `strata_attach.py probe --post-timeout S --abort-timeout S`, are flags). What still ends
+work: a server or container that exits, a GPU reset or driver error, the watchdog's no-output and repeated-line rules,
+and the short bounds on health, model-list and tool calls. A load that never becomes healthy while its container runs
+waits until the caller stops it. A follow-up the Strata probe sees refused or failed 150 times in a row is a failed
+abort check.
+
 `stop-run` ends the run in progress. The pid file names the process-group leader, `harness/run_lead.py`, which starts the sandbox and also keeps the caller fence when one is set (exit 124, `timeout`'s convention). `stop-run` checks that pid is this harness's leader, writes the `run.interrupted` receipt, tells the leader's `build_local.sh` owner directly (USR1), then sends one TERM to the leader, and to its group when the pid leads one. USR1 goes only to an owner verified to support it: a `bash` process whose script is this project's `harness/build_local.sh`, declared by the leader's own environment (`A770B_RUN_OWNER_PID`), with a USR1 handler installed. A legacy owner (USR1 would kill it) or a parent whose arguments merely name `build_local.sh` is never signalled. The run is two process groups: the leader group, and the worker group. The worker (the sandbox, or opencode when `SANDBOX=0`) is started in a group of its own, with the stop signals held and default dispositions restored before it runs, so the leader never receives its own forwarded TERM: a stop that lands together with the fence's TERM is still a stop, and a stop during the worker's start still reaches the worker. As soon as that worker exists, the leader publishes its pid — which is its process-group id — and its `/proc` start time in `logs/run.worker-pgid` (or `A770B_WORKER_PGID_FILE`). It removes that file only after it has reaped the worker. A SIGKILL, an OOM kill or an interpreter crash leaves the file in place; the worker would otherwise keep holding the capture pipe, and a kill of the leader group does not reach it. There are windows in which no record can end that orphan: a SIGKILL between posix_spawnp and the publish, a failed publish, and reuse of the leader's pid while the worker is still running (the watch only checks that the pid in run.pid is absent from /proc, not that pid's start time). Those windows are not closed. A guarded helper signals that recorded group only when the pid still exists, its process-group id is itself, and its start time matches the file; otherwise it does nothing, and it never signals by process name. If the leader's pipeline returns 137, or the leader is already dead while the worker file remains, `build_local.sh` uses that helper (TERM, then KILL if the same group is still alive) so the pipe can unblock, then continues the capture path. `stop-run`'s own TERM still goes only to a live leader, and a live `run_lead.py` leader is what forwards it to the worker. If that leader is still alive after 30 s, `stop-run` signals the recorded worker group with the same helper instead of stopping there. The run then captures what the seat did and resets the seat. The leader itself records the stop: it forwards the TERM, waits for the worker and exits 143 whatever the worker's own status, so a stopped stage is reported as interrupted and never graded even when the receipt could not be written, the owner could not be found, and the worker exited 0 on the TERM. If none of the three can carry the stop (no receipt, no owner, a leader that is not `run_lead.py`), `stop-run` refuses and signals nothing. Never end a run by process name: `bwrap` is also every Flatpak application on the desktop. The sandbox dies with the process that started it.
 
 On the Strata path and the unmarked-keep path, `served_profile` means launch-equivalent to the requested profile. Strata records the requested name; the managed launch is re-checked (alias and context) before dispatch, and there is no separate sidecar name to copy. An empty or stale sidecar is rewritten with the requested profile only after the model, the context and the argv signature match. A future RAM tier that is a compose or cgroup setting outside that argv signature must be added to the signature, or two profiles that differ only by that setting would be kept and recorded as the same launch.
@@ -169,13 +177,13 @@ default without calling it up.
 
 The standard speed number for a row is `harness/bench_http.sh`: llama-benchy, called and not packaged, against the
 server the load rung left up, at prompt sizes 8192, 32768, 65536 and 100000. The ladder does not stop that server
-to take the number. Window and depth deadlines stay the unmeasured cap, and tokens are counted from the tokenizer
-directory beside the weights. `--dry-run` prints the command without touching the card. `harness/ctx_sweep.sh`
+to take the number. Window and depth requests have no time limit unless one is set, and tokens are counted from the
+tokenizer directory beside the weights. `--dry-run` prints the command without touching the card. `harness/ctx_sweep.sh`
 stays the tool for what that speed call does not watch — the VRAM peak during a prompt and the kernel log's reset count.
 Its own far end is a target, not a measurement: the corpus slice it asks for is sized by four bytes a token, and
 this kit's corpus is dense real source rather than prose, so that rule understates — a sweep asking for 8,000 tokens
 sent 12,718. The far end actually recorded for a row is whatever token count its reply measured, never the number
-typed on the command line, and a row too slow to answer inside the run's own time ceiling leaves nothing to record
+typed on the command line, and a row too slow to answer inside a time limit the caller set leaves nothing to record
 at that depth at all (the 27B's own 100k attempt ran past a 3,600 s ceiling with no answer).
 Beside that speed number sits the standard suite's own as-delivered speed, `harness/suite_report.py` reading a
 `run_suite.sh` results file's per-stage capture, recorded as `speed.delivered` — labelled, never given alone, since
@@ -560,7 +568,7 @@ inputs and the resolved serve arguments, with key material removed. `status.json
 `result.json` and `report.md` hold the same facts, and every speed or memory figure names the context
 or prompt depth it was measured at. `qualify result <job>` exits 0 when the job finished, 3 while it is
 still running, and 4 when it failed, was stopped, or was lost. `qualify wait <job>` waits for a terminal
-state. `qualify stop <job>` signals that runner only after its pid, its start time, and its command line
+state, with no time limit unless `--timeout S` is given (exit 124). `qualify stop <job>` signals that runner only after its pid, its start time, and its command line
 match this project's `harness/qualify.sh`.
 
 `A770B_QUALIFY_PRE` and `A770B_QUALIFY_POST` are optional paths to executables outside the tracked tree,
@@ -846,6 +854,7 @@ bash harness/run_suite.sh --base-url http://127.0.0.1:PORT/v1 --served-model-nam
 | `harness/guard.sh` | canonical seat guard, verified pids, the run lock, `safe_git`, the seat reset, the built-in budget gate |
 | `harness/capture_task.sh` | diff + new files + the model's pytest line + server-side TTFT/TPOT distribution + sandbox OOM status, the `.patch` for `verify`, then the seat reset |
 | `harness/bench_model.sh` · `run_one.sh` · `measure_overhead.sh` | the qualification row: probes → gate → task → capture; opencode opening-request cost (testing only, run by the operator) |
+| `harness/bench_http.sh` · `bench_benchy.py` | the speed call: llama-benchy against a server that is up, entered through a wrapper that lifts its fixed one-hour request limit |
 | `harness/cancel_repro.sh` · `ctx_sweep.sh` · `depth_probe.sh` | the long-context qualification: a cancelled request while the slot is held; prefill, decode and VRAM against position; correct answers from 85% of the way into a large prompt (run by the operator against a server that is up) |
 | `kit/` | the packaged tests run to profile each model, automated through `AGENTS.md`: `kit/seat/` (the exported working tree), `kit/tasks/` (each stage's brief and specification), `kit/hidden/` (each stage's one hidden pytest grader, and the reference solutions `run_suite.sh` pastes over a fresh export), `kit/reference/` (the three Aider polyglot exercises), `kit/corpus.py` (the deterministic long-context corpus), `kit/SUITE.md` · `kit/suite.json` (the standard suite in prose and as data; `kit_version` is the instrument number, not the product version), `kit/SOURCES.md` · `kit/NOTICE` (attribution) |
 | `harness/run_suite.sh` | exports `kit/seat/` as its own standalone git repository, never a clone or checkout of this one, runs every stage of the standard suite and the reference exercises through the skill and `verify`, scores the reviewer-graded axes through a separate profile, and writes `results/<profile>-suite-<date>.json` |

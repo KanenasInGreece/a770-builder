@@ -1356,7 +1356,8 @@ print(json.dumps({"model": "local-builder", "max_tokens": 64, "temperature": 0,
                    "messages": [{"role": "user", "content": prompt}]}))
 PY
 )
-  resp=$(a770b_curl -s --max-time 120 -H 'Content-Type: application/json' -d "$body" "http://$A770B_HOST:$A770B_PORT/v1/chat/completions")
+  # no time limit on the reply unless the caller sets one (curl reads 0 as none)
+  resp=$(a770b_curl -s --max-time "${A770B_REVIEW_MAX_TIME:-0}" -H 'Content-Type: application/json' -d "$body" "http://$A770B_HOST:$A770B_PORT/v1/chat/completions")
   python3 - "$resp" "$REVIEWER" "$(a770b_profile_var "$REVIEWER" MODEL)" "$ctx" "$sha" <<'PY'
 import json, re, sys
 resp, profile, model, ctx, sha = sys.argv[1:]

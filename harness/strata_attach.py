@@ -19,7 +19,7 @@ usable context (the smaller of max_context and meta.n_ctx). Anything else is a r
   attach --base-url URL --model NAME [--ctx N] [--auth auto|key|none]
         prints "ok <auth> <usable>" and exits 0, or one refusal line and exits 1.
   probe  --base-url URL --model NAME --tokenizer DIR --checkpoint REF [--auth auto|key|none]
-         [--count-slack N] [--abort-timeout S] [--evidence F]
+         [--count-slack N] [--post-timeout S] [--abort-timeout S] [--evidence F]
         the optional tool smoke against the live endpoint; JSON evidence, exit 1 when any check fails.
 
 auto tries /v1/models without a key first. A 401 or 403 permits a retry with A770B_API_KEY_FILE, which is never
@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import math
 import os
 import secrets
 import sys
@@ -45,7 +46,8 @@ CHAT = "/v1/chat/completions"
 MAX_JSON = 1 << 20      # one /health, /v1/models or non-streamed answer
 MAX_STREAM = 4 << 20    # one streamed answer
 GET_TIMEOUT = 10
-POST_TIMEOUT = 120
+POST_TIMEOUT = None  # a reply is work: no limit unless --post-timeout sets one
+FOLLOWUP_TRIES = 150  # refused or failed follow-ups in a row, 0.2 s apart, when --abort-timeout is unset
 FINISH_WORDS = ("stop", "tool_calls", "length", "content_filter")
 
 NOTE = "NOTE.txt"
@@ -454,10 +456,10 @@ def followup_check(parsed, marker, names):
     return True, "ok"
 
 
-def _stream(ep, payload):
+def _stream(ep, payload, post_timeout=POST_TIMEOUT):
     """(parsed, usage, refusal) for one streamed POST."""
     try:
-        status, ctype, body = ep.request("POST", CHAT, payload, timeout=POST_TIMEOUT, limit=MAX_STREAM)
+        status, ctype, body = ep.request("POST", CHAT, payload, timeout=post_timeout, limit=MAX_STREAM)
     except (OSError, http.client.HTTPException, ValueError) as exc:
         return None, None, "the request failed (%s)" % type(exc).__name__
     if status != 200:
@@ -465,13 +467,13 @@ def _stream(ep, payload):
     return parse_sse(body.decode("utf-8", "replace").splitlines()), measured_usage(body, ctype), None
 
 
-def _count_post(ep, model, tools):
+def _count_post(ep, model, tools, post_timeout=POST_TIMEOUT):
     payload = {"model": model, "messages": [{"role": "user", "content": COUNT_TEXT}], "max_tokens": 1,
                "temperature": 0}
     if tools:
         payload.update(tools=[TOOL], tool_choice="auto")
     try:
-        status, ctype, body = ep.request("POST", CHAT, payload, timeout=POST_TIMEOUT)
+        status, ctype, body = ep.request("POST", CHAT, payload, timeout=post_timeout)
     except (OSError, http.client.HTTPException, ValueError):
         return None
     return record_from_body(body, ctype).get("prompt_tokens") if status == 200 else None
@@ -506,8 +508,8 @@ def _completion_body_ok(body):
             and "content" in message and isinstance(message["content"], (str, type(None))))
 
 
-def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_timeout=30.0,
-          local_count=_local_count, marker=None):
+def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_timeout=None,
+          local_count=_local_count, marker=None, post_timeout=POST_TIMEOUT):
     checks = {}
     usage = {}
     ev = {"engine": "strata", "attach": "external", "host": HOST, "port": ep.port, "model": model, "auth": None,
@@ -549,7 +551,7 @@ def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_ti
     base = {"model": model, "stream": True, "stream_options": {"include_usage": True}, "temperature": 0,
             "max_tokens": 256}
     msgs = [{"role": "user", "content": TOOL_PROMPT}]
-    parsed, used, err = _stream(ep, dict(base, messages=msgs, tools=[TOOL], tool_choice="auto"))
+    parsed, used, err = _stream(ep, dict(base, messages=msgs, tools=[TOOL], tool_choice="auto"), post_timeout)
     if err:
         checks["tool_call"] = {"ok": False, "reason": err}
     else:
@@ -569,7 +571,7 @@ def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_ti
                 "function": {"name": call["name"], "arguments": call["arguments_raw"]}}]},
             {"role": "tool", "tool_call_id": call["id"], "content": TOOL_RESULT % marker},
         ]
-        fparsed, fused, err = _stream(ep, dict(base, messages=follow, tools=[TOOL]))
+        fparsed, fused, err = _stream(ep, dict(base, messages=follow, tools=[TOOL]), post_timeout)
         if err:
             checks["followup"] = {"ok": False, "reason": err}
         else:
@@ -588,23 +590,29 @@ def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_ti
     # 4. Observe stream progress, disconnect, then measure availability with a fresh request.
     outcome, stream_status = ep.abort_one(
         dict(base, messages=[{"role": "user", "content": "Count to one thousand."}], max_tokens=4096),
-        timeout=min(60.0, POST_TIMEOUT))
+        timeout=post_timeout)
     followup_status = None
     followup_after = None
     if outcome == "disconnected_after_progress":
         t0 = time.monotonic()
-        deadline = t0 + abort_timeout
+        # Without a limit the reply is waited for; only refusals and failures are counted.
+        deadline = math.inf if abort_timeout is None else t0 + abort_timeout
+        refused = 0
         while (remaining := deadline - time.monotonic()) > 0:
             try:
                 followup_status, _ctype, body = ep.request(
                     "POST", CHAT, {"model": model, "max_tokens": 4, "temperature": 0,
-                                   "messages": [{"role": "user", "content": "Say ok."}]}, timeout=remaining)
+                                   "messages": [{"role": "user", "content": "Say ok."}]},
+                    timeout=post_timeout if abort_timeout is None else remaining)
             except (OSError, http.client.HTTPException, ValueError):
                 followup_status = None
             else:
                 if followup_status == 200 and _completion_body_ok(body):
                     followup_after = round(time.monotonic() - t0, 3)
                     break
+            refused += 1
+            if abort_timeout is None and refused >= FOLLOWUP_TRIES:
+                break
             time.sleep(max(0, min(0.2, deadline - time.monotonic())))
     checks["abort"] = {"ok": followup_after is not None, "stream_status": stream_status,
                        "stream_outcome": outcome, "followup_status": followup_status,
@@ -612,7 +620,8 @@ def probe(ep, model, mode, tokenizer="", checkpoint="", count_slack=64, abort_ti
 
     # 5. API prompt tokens against the local count, bare and with the tool definitions.
     if local is not None:
-        api = {"bare": _count_post(ep, model, tools=False), "tools": _count_post(ep, model, tools=True)}
+        api = {"bare": _count_post(ep, model, tools=False, post_timeout=post_timeout),
+               "tools": _count_post(ep, model, tools=True, post_timeout=post_timeout)}
         count["api"] = api
         if api["bare"] is None or api["tools"] is None:
             count["reason"] = "the API reported no prompt_tokens"
@@ -642,7 +651,8 @@ def main(argv=None):
             p.add_argument("--tokenizer", required=True)
             p.add_argument("--checkpoint", required=True, help="the checkpoint the tokenizer belongs to, e.g. repo@revision")
             p.add_argument("--count-slack", type=int, default=64)
-            p.add_argument("--abort-timeout", type=float, default=30.0)
+            p.add_argument("--post-timeout", type=float, default=POST_TIMEOUT)
+            p.add_argument("--abort-timeout", type=float, default=None)
             p.add_argument("--evidence")
     args = ap.parse_args(argv)
 
@@ -655,7 +665,8 @@ def main(argv=None):
         verdict = attach_check(ep, args.model, args.ctx, args.auth)
         print("ok %s %d" % (verdict["auth"], verdict["usable"]) if verdict["ok"] else verdict["reason"])
         return 0 if verdict["ok"] else 1
-    ev = probe(ep, args.model, args.auth, args.tokenizer, args.checkpoint, args.count_slack, args.abort_timeout)
+    ev = probe(ep, args.model, args.auth, args.tokenizer, args.checkpoint, args.count_slack, args.abort_timeout,
+               post_timeout=args.post_timeout)
     text = json.dumps(ev, indent=2, sort_keys=True)
     if args.evidence:
         with open(args.evidence, "w", encoding="utf-8") as fh:

@@ -1079,20 +1079,23 @@ if [ -n "${A770B_OWNED_CIDS_FILE:-}" ]; then
     _fail_started 3 "⛔ cannot record container $CREATED_CID in $A770B_OWNED_CIDS_FILE"
   fi
 fi
-# 150 tries, 2s apart, is the wait a load is given. A test may shorten it; an unset value does not.
-# The cap is the try count, not timeout_s. A class is printed only when it changes.
-_health_tries="${A770B_HEALTH_TRIES:-150}"
+# A load has no limit while this container is running. A770B_HEALTH_TRIES is a caller's fence on the polls.
+# Polls on which docker cannot say whether it runs are not load time: 150 in a row end the wait.
+# A class is printed only when it changes.
+_health_tries="${A770B_HEALTH_TRIES:-0}"
 _health_pause="${A770B_HEALTH_PAUSE:-2}"
 _health_prev=""
 _health_now=""
-for _ in $(seq 1 "$_health_tries"); do
+_health_polls=0
+_health_unknown=0
+while :; do
   _health_now=$(_health_class) || true
   if [ "$_health_now" != "$_health_prev" ]; then
     printf 'health: %s\n' "$_health_now" >&2
     _health_prev="$_health_now"
   fi
   [ "$_health_now" = ready ] && break
-  # The try cap is only for this invocation's container while it is still up.
+  # The wait is only for this invocation's container while it is still up.
   _run_state=$("$A770B_DOCKER" inspect -f '{{.State.Running}}' "$CREATED_CID" 2>/dev/null || true)
   if [ "$_run_state" = "false" ]; then
     break
@@ -1100,6 +1103,10 @@ for _ in $(seq 1 "$_health_tries"); do
   _ist=0
   _docker_inspect_state "$CREATED_CID" >/dev/null 2>&1 || _ist=$?
   [ "$_ist" -eq 1 ] && break
+  if [ "$_run_state" = "true" ]; then _health_unknown=0; else _health_unknown=$((_health_unknown + 1)); fi
+  [ "$_health_unknown" -lt 150 ] || break
+  _health_polls=$((_health_polls + 1))
+  if [ "$_health_tries" -gt 0 ] && [ "$_health_polls" -ge "$_health_tries" ]; then break; fi
   sleep "$_health_pause"
 done
 _health_after=$(_health_class) || true

@@ -294,7 +294,7 @@ def _token_counts(tokenizer_json: str, texts: list[str]) -> list[int] | None:
             input=json.dumps({"tokenizer": tokenizer_json, "texts": texts}),
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=float(os.environ.get("A770B_TOKENIZE_MAX_TIME") or 0) or None,
             env={**os.environ, "A770B_QUALIFY_TOKENIZERS_CHILD": "1"},
         )
     except (OSError, subprocess.TimeoutExpired):

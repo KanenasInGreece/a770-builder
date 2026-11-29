@@ -356,7 +356,9 @@ a770b_prepare_opencode_v1(){
   [ -n "${A770B_OPENCODE_URL:-}" ] && url="$A770B_OPENCODE_URL"
   tarball=$(mktemp)
   rc=0
-  curl -fsSL --retry 2 --max-time 180 -o "$tarball" "$url" || rc=$?
+  # A transfer that sends nothing for 180 s is stalled. A slow one has no limit unless the caller sets one.
+  curl -fsSL --retry 2 --connect-timeout 30 --speed-limit 1 --speed-time 180 \
+    --max-time "${A770B_OPENCODE_FETCH_MAX_TIME:-0}" -o "$tarball" "$url" || rc=$?
   if [ "$rc" != 0 ]; then
     rm -f -- "$tarball"
     echo "⛔ OpenCode 1 is required; 1.19.6 is the qualified release; the harness could not install it" >&2

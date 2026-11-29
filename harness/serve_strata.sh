@@ -59,7 +59,10 @@ case "${1:-}" in
     if [ -f "$A770B_DATA/logs/profiling.json" ] && [ ! -L "$A770B_DATA/logs/profiling.json" ]; then
       rm -f -- "$A770B_DATA/logs/profiling.json"
     fi
-    evidence=$("${managed[@]}" start "$config" --ctx "$ctx" --timeout "${A770B_STRATA_READY_S:-300}") || exit $?
+    # The load has no limit while the supervisor lives unless the caller sets A770B_STRATA_READY_S.
+    ready=()
+    [ -z "${A770B_STRATA_READY_S:-}" ] || ready=(--timeout "$A770B_STRATA_READY_S")
+    evidence=$("${managed[@]}" start "$config" --ctx "$ctx" "${ready[@]}") || exit $?
     id=$("${managed[@]}" id) || exit $?
     if ! used=$(gpu_used_gib) || ! python3 -c 'import sys; used,cap=map(float,sys.argv[1:]); sys.exit(not (0 <= used <= cap))' \
       "$used" "$A770B_VRAM_CAP_GIB"; then

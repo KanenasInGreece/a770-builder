@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # qualify_watch.sh <jobdir> <container-id-file> — stall and driver watch.
 # A run is in flight only when guard.sh run_pid_alive says so. Speed never
-# stops a run, and a stage wall only logs a warning. Test hooks are programs.
+# stops a run, and a stage wall only logs a warning. A770B_WATCH_BACKSTOP_S
+# (seconds, unset: none) lets a caller stop a progressing run that has written
+# nothing for that long. Test hooks are programs.
 set -u
 umask 077
 job=${1:?job directory}
@@ -13,6 +15,7 @@ source "$here/guard.sh"
 exec 7>&- 9>&- || true
 
 poll=${WD_POLL:-60}
+backstop=${A770B_WATCH_BACKSTOP_S:-0}
 dk=${WD_DOCKER:-${A770B_DOCKER:-docker}}
 logs=${WD_LOGDIR:-$A770B_DATA/logs}
 py=(python3 "$here/qualify_lib.py")
@@ -196,9 +199,9 @@ while [ -e "$job/WATCH" ]; do
         stall=0
         continue
       fi
-      if [ $((t - lastedit_t)) -ge 10800 ] && [ $((t - progress_t)) -lt 1800 ] && [ "$newest" != "$tripped_log" ]; then
+      if [ "$backstop" -gt 0 ] && [ $((t - lastedit_t)) -ge "$backstop" ] && [ $((t - progress_t)) -lt 1800 ] && [ "$newest" != "$tripped_log" ]; then
         tripped_log=$newest
-        trip_stage "backstop" "no Write/Edit for 3 h while the engine was still progressing: $newest"
+        trip_stage "backstop" "no Write/Edit for ${backstop}s (A770B_WATCH_BACKSTOP_S) while the engine was still progressing: $newest"
         stall=0
         continue
       fi

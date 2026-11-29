@@ -3,6 +3,7 @@
 # Calls llama-benchy with uvx. This tree does not contain that program.
 #   bench_http.sh --base-url URL --served-model-name NAME --tokenizer PATH [--save-result FILE] [--dry-run]
 # --tokenizer is a model directory or a Hugging Face id. It must not be the served name.
+# A request has no time limit unless A770B_BENCH_HTTP_MAX_TIME (seconds) sets one; see bench_benchy.py.
 # --dry-run prints the command and does not call uvx, the network, or the GPU.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -113,6 +114,7 @@ if ! curl -sf --max-time 5 "$origin/health" >/dev/null; then
   echo "⛔ $origin/health did not answer" >&2
   exit 1
 fi
-"${cmd[@]}"
+# The same arguments, entered through the wrapper that lifts llama-benchy's fixed one-hour limit.
+uvx --from llama-benchy python "$here/bench_benchy.py" "${cmd[@]:2}"
 python3 "$here/bench_http_map.py" "$save" --out "${save%.json}.mapped.json" --flags "$flagline" --require-pp "${sizes[@]}"
 echo "mapped → ${save%.json}.mapped.json"

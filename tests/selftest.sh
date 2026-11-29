@@ -1292,12 +1292,12 @@ if [ "$cs_short_rc" != 0 ] && printf '%s\n' "$cs_short" | grep -q '100000-token 
 then echo "ok   ctx_sweep: a corpus too short for the larger size refuses the rung, naming that size, before any point is served"
 else echo "FAIL ctx_sweep: the unreachable size was not refused before serving (rc=$cs_short_rc, curl log $(wc -l < "$t/cs-curl.log") lines)"; printf '%s\n' "$cs_short" | tail -20; fail=1
 fi
-# the deadline sub-process, forced to fail: a copy of harness/ that sizes prompts through the real estimator and
-# refuses to produce a deadline. The rung must still run, and say which deadline it fell back to and why.
+# the estimator forced to fail: a copy of harness/ that sizes prompts through the real one and refuses to predict. The
+# point runs all the same, with no time limit, and a caller's own limit is named.
 cp -r "$here/harness" "$t/csharness"
 cat > "$t/csharness/prompt_budget.py" <<CSPB
 #!/usr/bin/env python3
-"""Stands in for the estimator: sizes prompts through the real one, and fails when asked for a deadline."""
+"""Stands in for the estimator: sizes prompts through the real one, and fails when asked for a prediction."""
 import subprocess
 import sys
 
@@ -1307,12 +1307,13 @@ if len(sys.argv) > 1 and sys.argv[1] == "time":
 sys.exit(subprocess.run([sys.executable, "$here/harness/prompt_budget.py"] + sys.argv[1:]).returncode)
 CSPB
 cs_fb=$(run_sweep "$t/cs-in-tolerance.json" "$t/csharness" 1000 2>&1); cs_fb_rc=$?
+cp "$t/cs-curl.log" "$t/cs-curl.log.unset"
 cs_ov=$(CS_MAX_TIME=42 run_sweep "$t/cs-in-tolerance.json" "$t/csharness" 1000 2>&1); cs_ov_rc=$?
-if [ "$cs_fb_rc" = 0 ] && printf '%s\n' "$cs_fb" | grep -q 'the fixed generous fallback' \
-  && printf '%s\n' "$cs_fb" | grep -qE '^1000 +990 ' \
+if [ "$cs_fb_rc" = 0 ] && ! printf '%s\n' "$cs_fb" | grep -q 'limit ' \
+  && printf '%s\n' "$cs_fb" | grep -qE '^1000 +990 ' && grep -q -- '--max-time 0 ' "$t/cs-curl.log.unset" \
   && [ "$cs_ov_rc" = 0 ] && printf '%s\n' "$cs_ov" | grep -q 'set by A770B_SWEEP_MAX_TIME'
-then echo "ok   ctx_sweep: a deadline the curve reader never produced is not used as one: the point still runs under the fixed generous deadline, which is named with the reason, and the operator's own override still wins"
-else echo "FAIL ctx_sweep: the failed deadline sub-process was not caught (fallback rc=$cs_fb_rc, override rc=$cs_ov_rc)"; printf '%s\n' "$cs_fb" "$cs_ov" | tail -20; fail=1
+then echo "ok   ctx_sweep: a point has no time limit of its own, with or without a prediction, and the operator's own limit is named and sent"
+else echo "FAIL ctx_sweep: a point was given a limit nobody set, or the set limit was not named (unset rc=$cs_fb_rc, set rc=$cs_ov_rc)"; printf '%s\n' "$cs_fb" "$cs_ov" | tail -20; fail=1
 fi
 python3 -c 'import json,sys; json.dump({"usage":{"prompt_tokens":990},"choices":[{"message":{"content":"it computes a checksum"}}]}, open(sys.argv[1],"w"))' "$t/cs-no-rate.json"
 cs_norate=$(run_sweep "$t/cs-no-rate.json" "$here/harness" 1000 2>&1); cs_norate_rc=$?

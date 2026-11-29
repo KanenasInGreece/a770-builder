@@ -1562,7 +1562,8 @@ cmd_wait() {
   [ $# -ge 1 ] || die "wait needs a job"
   local id=$1
   shift
-  local timeout=86400
+  # no limit unless the caller passes --timeout. A runner that died reads as lost.
+  local timeout=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --timeout)
@@ -1573,10 +1574,12 @@ cmd_wait() {
       *) die "unknown qualify option $1" ;;
     esac
   done
-  case "$timeout" in
-    ''|*[!0-9]*) die "timeout must be a positive integer" ;;
-  esac
-  [ "$timeout" -ge 1 ] || die "timeout must be a positive integer"
+  if [ -n "$timeout" ]; then
+    case "$timeout" in
+      *[!0-9]*) die "timeout must be a positive integer" ;;
+    esac
+    [ "$timeout" -ge 1 ] || die "timeout must be a positive integer"
+  fi
   job=$(job_path "$id") || exit 2
   [ -d "$job" ] && [ ! -L "$job" ] || die "no such job"
   local start now state
@@ -1588,7 +1591,7 @@ cmd_wait() {
       failed|lost|stopped) exit 4 ;;
     esac
     now=$(date +%s)
-    if [ $((now - start)) -ge "$timeout" ]; then exit 124; fi
+    if [ -n "$timeout" ] && [ $((now - start)) -ge "$timeout" ]; then exit 124; fi
     sleep 0.2
   done
 }

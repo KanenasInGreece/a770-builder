@@ -196,7 +196,7 @@ def test_i7_ported_cases(tmp_path):
     run_case(tmp_path, "S4b", [released] * 12, expect=0)
     run_case(tmp_path, "W1", [[vl(i, 19.7, 1)] for i in range(1, 4)], build=VARIED, build_age_s=7500, expect=0, warn=1)
     run_case(tmp_path, "W2", [[vl(i, 19.7, 1)] for i in range(1, 4)], build=VARIED, build_age_s=15000, expect=0, warn=2)
-    run_case(tmp_path, "B3", [[vl(i, 19.7, 1)] for i in range(1, 18)], build=VARIED, step=900, expect=1)
+    run_case(tmp_path, "B3", [[vl(i, 19.7, 1)] for i in range(1, 18)], build=VARIED, step=900, expect=0)
     run_case(tmp_path, "B3b", [[vl(i, 0.0, 0)] for i in range(1, 18)], build=VARIED, step=900, expect=0)
 
 
