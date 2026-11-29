@@ -1464,3 +1464,50 @@ def test_allow_incomplete_export_writes_nulls_and_no_illegal_speed_key(kit_env, 
     for key in ("useful_ctx", "ram_gb_extra"):
         if key in row:
             assert row[key] is None or isinstance(row[key], (int, float))
+
+
+def test_exported_bench_flags_carry_only_measurement_options(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    job = _job(tmp_path, ql.build_plan(_gguf_args(["--ctx", "131072"])))
+    command = (
+        "uvx llama-benchy --base-url http://127.0.0.1:7890/v1 --served-model-name local-builder "
+        "--model local-builder --tokenizer /srv/invented/my\\ models/tok --api-key from-key-file "
+        "--pp 8192 32768 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence "
+        "--latency-mode generation --extra-body return_token_ids=false chat_template=/srv/invented/t.jinja "
+        "--format json --save-result /mnt/invented/evidence/speed-bench.json "
+        "--a-later-option /opt/invented "
+    )
+    collected = _measured_collected(_stats())
+    collected["bench"] = {
+        "tool": "llama-benchy",
+        "prompt": 8192,
+        "gen": 128,
+        "flags": command,
+        "at_depth": {"8192": {"pp": 120.0, "tg": 40.0}},
+        "source": "speed-bench.mapped.json",
+    }
+    (job / "evidence" / "collected.json").write_text(json.dumps(collected))
+    ql.summarise(str(job))
+    out = tmp_path / "outside" / "row.json"
+    out.parent.mkdir()
+    ql.export_job(str(job), str(out), False)
+    text = out.read_text()
+    assert json.loads(text)["speed"]["bench"]["flags"] == (
+        "--pp 8192 32768 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache "
+        "--skip-coherence --latency-mode generation --extra-body return_token_ids=false"
+    )
+    assert "invented" not in text
+    assert json.loads((job / "result.json").read_text())["bench"]["flags"] == command
+
+
+@pytest.mark.parametrize("reasoning", ["on", "off"])
+def test_result_measured_tasks_thinking_follows_the_plan(kit_env, tmp_path, reasoning):
+    plan = ql.build_plan(_gguf_args(["--ctx", "131072", "--reasoning", reasoning]))
+    job = _job(tmp_path, plan)
+    stage, instrument = _counted_stage()
+    collected = _assemble_from_suite(job, {"completed": True, "stages": [stage], "instrument": instrument})
+    assert [task["thinking"] for task in collected["measured_tasks"].values()] == [reasoning]
+    ql.summarise(str(job))
+    result = json.loads((job / "result.json").read_text())
+    assert [task["thinking"] for task in result["measured_tasks"].values()] == [reasoning]
