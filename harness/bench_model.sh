@@ -6,13 +6,21 @@
 #   ttft_long_ms at ~N tokens of repo text (long-context prefill), toolcall_ms (round trip incl. parse).
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
 set -euo pipefail
+check_limit_vars A770B_HEALTH_TRIES A770B_BENCH_MAX_TIME || exit 2
 LABEL="${1:?label}"; GGUF="${2:?gguf}"; CTX="${3:?ctx}"; shift 3 || shift $#
 OUT="$A770B_DATA/results/$LABEL.json"; LOG="$A770B_DATA/logs/llamacpp-a770.log"
 mkdir -p "$A770B_DATA/results"
 bash "$A770B_SERVE_SCRIPT" stop >/dev/null 2>&1 || true
 t0=$(date +%s.%N)
 bash "$A770B_SERVE_SCRIPT" start "$GGUF" "$CTX" "$@" | tail -1
-for _ in $(seq 1 150); do curl -sf --max-time 2 $A770B_HOST:$A770B_PORT/health 2>/dev/null | grep -q '"ok"' && break; kill -0 "$(cat "$A770B_DATA/logs/llamacpp-a770.pid")" 2>/dev/null || { echo "SERVER DIED"; tail -8 "$LOG" | cut -c1-200; exit 1; }; sleep 2; done
+# Wait while the server lives. A770B_HEALTH_TRIES bounds the polls only when the caller sets it.
+tries=0
+until curl -sf --max-time 2 $A770B_HOST:$A770B_PORT/health 2>/dev/null | grep -q '"ok"'; do
+  kill -0 "$(cat "$A770B_DATA/logs/llamacpp-a770.pid")" 2>/dev/null || { echo "SERVER DIED"; tail -8 "$LOG" | cut -c1-200; exit 1; }
+  tries=$((tries + 1))
+  if [ -n "${A770B_HEALTH_TRIES:-}" ] && [ "$tries" -ge "$A770B_HEALTH_TRIES" ]; then break; fi
+  sleep "${A770B_HEALTH_PAUSE:-2}"
+done
 curl -sf $A770B_HOST:$A770B_PORT/health >/dev/null || { echo "not ready"; exit 1; }
 load_s=$(echo "$(date +%s.%N) - $t0" | bc)
 vram_source=""
@@ -30,9 +38,11 @@ echo "summary corpus: $A770B_SUMMARY_CORPUS (the seat's own source — this rung
 python3 - "$A770B_SUMMARY_CORPUS" <<'PY'
 import json,os,sys,time,urllib.request,subprocess,glob
 U=f"http://{os.environ['A770B_HOST']}:{os.environ['A770B_PORT']}"
-def post(path,body,timeout=600):
+# no time limit on a reply unless the caller sets A770B_BENCH_MAX_TIME (seconds)
+LIMIT=float(os.environ.get('A770B_BENCH_MAX_TIME') or 0) or None
+def post(path,body):
     req=urllib.request.Request(U+path,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['A770B_KEY']})
-    t=time.time(); d=json.load(urllib.request.urlopen(req,timeout=timeout)); return d,(time.time()-t)*1000
+    t=time.time(); d=json.load(urllib.request.urlopen(req,timeout=LIMIT)); return d,(time.time()-t)*1000
 def chat(msgs,max_tokens=64,**kw):
     b={"model":"local-builder","messages":msgs,"temperature":0,"max_tokens":max_tokens}; b.update(kw); return post('/v1/chat/completions',b)
 vram_raw = os.environ.get('vram', '')
@@ -60,7 +70,7 @@ text=""
 for f in files:
     text+=f"\n\n### FILE {os.path.basename(f)}\n"+open(f,errors='ignore').read()
     if len(text)>40000: break   # ≈32k tokens; a 74k-token prefill on the display card reset the Xe engine (2026-09-06 21:05)
-d,ms=chat([{"role":"user","content":"Here is source code from a project:\n"+text+"\n\nIn ONE sentence, what does this project do?"}],max_tokens=GATE_MAX_TOKENS,timeout=1800)
+d,ms=chat([{"role":"user","content":"Here is source code from a project:\n"+text+"\n\nIn ONE sentence, what does this project do?"}],max_tokens=GATE_MAX_TOKENS)
 t=d.get('timings',{}); r["long"]={"prompt_tokens":t.get('prompt_n'),"ttft_ms":round(t.get('prompt_ms',0)),"prefill_tps":round(t.get('prompt_per_second',0),1),"tpot_ms_after_long":round(t.get('predicted_per_token_ms',0),2),"answer":(d['choices'][0]['message'].get('content') or '')[:160],"wall_ms":round(ms)}
 tools=[{"type":"function","function":{"name":"read_file","description":"Read a file from the repository","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}]
 d,ms=chat([{"role":"user","content":"Read the file README.md using the tool."}],max_tokens=96,tools=tools,tool_choice="auto")

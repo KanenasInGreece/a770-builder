@@ -25,6 +25,7 @@ import tempfile
 import time
 
 import profiling_contract
+import prompt_budget
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
@@ -294,7 +295,7 @@ def _token_counts(tokenizer_json: str, texts: list[str]) -> list[int] | None:
             input=json.dumps({"tokenizer": tokenizer_json, "texts": texts}),
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=prompt_budget.limit_seconds("A770B_TOKENIZE_MAX_TIME"),
             env={**os.environ, "A770B_QUALIFY_TOKENIZERS_CHILD": "1"},
         )
     except (OSError, subprocess.TimeoutExpired):

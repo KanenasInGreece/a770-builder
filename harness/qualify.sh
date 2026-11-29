@@ -1233,6 +1233,13 @@ run_phases() {
   if floor_stop_phase; then
     return
   fi
+  # A load someone ended with stop is a stopped job, not a failed serve. The log is read whatever the status: a
+  # reload that rolled back returns 0 on another profile.
+  if [ -f "$job/phases/serve.log" ] && [ ! -L "$job/phases/serve.log" ] \
+      && grep -qE 'ended by a stop request|a stop request ended the wait' "$job/phases/serve.log"; then
+    plain_trunc "$job/STOP_REQUESTED" || { fail_job load; return; }
+    return
+  fi
   if [ "$serve_rc" != 0 ]; then
     fail_job load
     return
@@ -1460,6 +1467,8 @@ use_systemd() {
 
 cmd_start() {
   local dry=0 fore=0 arg
+  # before the job: a mistyped limit must not surface hours into the run
+  check_limit_vars || return 2
   for arg in "$@"; do
     [ "$arg" = --dry-run ] && dry=1
     [ "$arg" = --foreground ] && fore=1
@@ -1566,7 +1575,8 @@ cmd_wait() {
   [ $# -ge 1 ] || die "wait needs a job"
   local id=$1
   shift
-  local timeout=86400
+  # no limit unless the caller passes --timeout. A runner that died reads as lost.
+  local timeout=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --timeout)
@@ -1577,10 +1587,12 @@ cmd_wait() {
       *) die "unknown qualify option $1" ;;
     esac
   done
-  case "$timeout" in
-    ''|*[!0-9]*) die "timeout must be a positive integer" ;;
-  esac
-  [ "$timeout" -ge 1 ] || die "timeout must be a positive integer"
+  if [ -n "$timeout" ]; then
+    case "$timeout" in
+      *[!0-9]*) die "timeout must be a positive integer" ;;
+    esac
+    [ "$timeout" -ge 1 ] || die "timeout must be a positive integer"
+  fi
   job=$(job_path "$id") || exit 2
   [ -d "$job" ] && [ ! -L "$job" ] || die "no such job"
   local start now state
@@ -1592,7 +1604,7 @@ cmd_wait() {
       failed|lost|stopped) exit 4 ;;
     esac
     now=$(date +%s)
-    if [ $((now - start)) -ge "$timeout" ]; then exit 124; fi
+    if [ -n "$timeout" ] && [ $((now - start)) -ge "$timeout" ]; then exit 124; fi
     sleep 0.2
   done
 }

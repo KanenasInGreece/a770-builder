@@ -30,7 +30,7 @@ def speed(engine):
 
 
 def count(engine):
-    """The deadline is the unmeasured cap. This does not walk the filesystem.
+    """Window and depth are handed no speed file. This does not walk the filesystem.
 
     Tokens are counted from the directory tokenizer_dir prints. The refusal,
     printed by the ladder, is that neither tokenizer.json nor tokenizer_config.json

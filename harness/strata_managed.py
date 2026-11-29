@@ -817,6 +817,25 @@ def supervise(plan_path, gate_fd):
             end_launch(server, plan)
 
 
+def start_wait_asked(record, mine):
+    """True when stop asked this waiting start to end (harness/guard.sh, start_wait_stop)."""
+    request = record.with_name(record.name + ".stop")
+    try:
+        if request.is_symlink() or request.read_text().strip() != mine:
+            return False
+    except OSError:
+        return False
+    write_wait_result(record, mine, "asked")
+    return True
+
+
+def write_wait_result(record, mine, state):
+    """asked, clean or unclean: what the asker reads once the record goes."""
+    ended = record.with_name(record.name + ".ended")
+    ended.unlink(missing_ok=True)
+    ended.write_text(f"{mine}\n{state}\n")
+
+
 def start(path, config, ctx, timeout):
     doc, evidence = prepare_config(config)
     terminal, python = source_inputs()
@@ -825,7 +844,7 @@ def start(path, config, ctx, timeout):
         raise ValueError("managed Strata requires numeric loopback and a positive context")
     port = int(os.environ["A770B_PORT"])
     minimum = int(os.environ["A770B_MIN_AVAIL_MB"])
-    if not 1 <= port <= 65535 or minimum < 1 or not math.isfinite(timeout) or timeout <= 0:
+    if not 1 <= port <= 65535 or minimum < 1 or (timeout is not None and (not math.isfinite(timeout) or timeout <= 0)):
         raise ValueError("invalid port, host memory floor or ready timeout")
     floor_path = os.environ.get("A770B_STRATA_FLOOR_FILE") or None
     ok, avail = ram_check(minimum)
@@ -869,6 +888,9 @@ def start(path, config, ctx, timeout):
     write_state(plan_path, plan)
     gate_read = gate_write = proc = None
     previous = {}
+    waiting = path.parent / "start-wait"
+    mine = f"{os.getpid()} {process_identity(os.getpid())}"
+    asked = clean = False
     try:
         try:
             for signum in INTERRUPTS:
@@ -890,8 +912,15 @@ def start(path, config, ctx, timeout):
             os.write(gate_write, b"1")
             os.close(gate_write)
             gate_write = None
-            deadline = time.monotonic() + timeout
+            # No timeout: the wait ends on readiness or when the supervisor exits.
+            deadline = math.inf if timeout is None else time.monotonic() + timeout
+            waiting.with_name(waiting.name + ".stop").unlink(missing_ok=True)
+            waiting.unlink(missing_ok=True)
+            waiting.write_text(mine + "\n")
             while time.monotonic() < deadline and proc.poll() is None:
+                if start_wait_asked(waiting, mine):
+                    asked = True
+                    raise ValueError("a stop request ended the wait for readiness")
                 state = read_state(path)
                 if state and state["id"] == instance and process_alive(state) and health_matches(state, key):
                     checked = check_engine_args(state)
@@ -916,7 +945,8 @@ def start(path, config, ctx, timeout):
                     pass  # stop() below escalates.
             state = read_state(path)
             if state and state["id"] == instance:
-                stop(path, instance)
+                stop(path, instance)  # raises when owned processes remain
+            clean = proc is None or proc.poll() is not None
             raise
         finally:
             close_quietly(gate_read)
@@ -924,6 +954,15 @@ def start(path, config, ctx, timeout):
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+        # after any cleanup above: whoever asked reads how it went once this record goes
+        if asked:
+            write_wait_result(waiting, mine, "clean" if clean else "unclean")
+        try:
+            if waiting.read_text().strip() == mine:
+                waiting.unlink()
+                waiting.with_name(waiting.name + ".stop").unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def gate(config):
@@ -972,7 +1011,7 @@ def main():
     parser.add_argument("value", nargs="?")
     parser.add_argument("--gate-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--ctx", type=int, default=0)
-    parser.add_argument("--timeout", type=float, default=300)
+    parser.add_argument("--timeout", type=float, default=None)
     args = parser.parse_args()
     try:
         if args.command == "check-floor":

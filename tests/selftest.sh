@@ -1292,12 +1292,12 @@ if [ "$cs_short_rc" != 0 ] && printf '%s\n' "$cs_short" | grep -q '100000-token 
 then echo "ok   ctx_sweep: a corpus too short for the larger size refuses the rung, naming that size, before any point is served"
 else echo "FAIL ctx_sweep: the unreachable size was not refused before serving (rc=$cs_short_rc, curl log $(wc -l < "$t/cs-curl.log") lines)"; printf '%s\n' "$cs_short" | tail -20; fail=1
 fi
-# the deadline sub-process, forced to fail: a copy of harness/ that sizes prompts through the real estimator and
-# refuses to produce a deadline. The rung must still run, and say which deadline it fell back to and why.
+# the estimator forced to fail: a copy of harness/ that sizes prompts through the real one and refuses to predict. The
+# point runs all the same, with no time limit, and a caller's own limit is named.
 cp -r "$here/harness" "$t/csharness"
 cat > "$t/csharness/prompt_budget.py" <<CSPB
 #!/usr/bin/env python3
-"""Stands in for the estimator: sizes prompts through the real one, and fails when asked for a deadline."""
+"""Stands in for the estimator: sizes prompts through the real one, and fails when asked for a prediction."""
 import subprocess
 import sys
 
@@ -1307,12 +1307,13 @@ if len(sys.argv) > 1 and sys.argv[1] == "time":
 sys.exit(subprocess.run([sys.executable, "$here/harness/prompt_budget.py"] + sys.argv[1:]).returncode)
 CSPB
 cs_fb=$(run_sweep "$t/cs-in-tolerance.json" "$t/csharness" 1000 2>&1); cs_fb_rc=$?
+cp "$t/cs-curl.log" "$t/cs-curl.log.unset"
 cs_ov=$(CS_MAX_TIME=42 run_sweep "$t/cs-in-tolerance.json" "$t/csharness" 1000 2>&1); cs_ov_rc=$?
-if [ "$cs_fb_rc" = 0 ] && printf '%s\n' "$cs_fb" | grep -q 'the fixed generous fallback' \
-  && printf '%s\n' "$cs_fb" | grep -qE '^1000 +990 ' \
+if [ "$cs_fb_rc" = 0 ] && ! printf '%s\n' "$cs_fb" | grep -q 'limit ' \
+  && printf '%s\n' "$cs_fb" | grep -qE '^1000 +990 ' && grep -q -- '--max-time 0 ' "$t/cs-curl.log.unset" \
   && [ "$cs_ov_rc" = 0 ] && printf '%s\n' "$cs_ov" | grep -q 'set by A770B_SWEEP_MAX_TIME'
-then echo "ok   ctx_sweep: a deadline the curve reader never produced is not used as one: the point still runs under the fixed generous deadline, which is named with the reason, and the operator's own override still wins"
-else echo "FAIL ctx_sweep: the failed deadline sub-process was not caught (fallback rc=$cs_fb_rc, override rc=$cs_ov_rc)"; printf '%s\n' "$cs_fb" "$cs_ov" | tail -20; fail=1
+then echo "ok   ctx_sweep: a point has no time limit of its own, with or without a prediction, and the operator's own limit is named and sent"
+else echo "FAIL ctx_sweep: a point was given a limit nobody set, or the set limit was not named (unset rc=$cs_fb_rc, set rc=$cs_ov_rc)"; printf '%s\n' "$cs_fb" "$cs_ov" | tail -20; fail=1
 fi
 python3 -c 'import json,sys; json.dump({"usage":{"prompt_tokens":990},"choices":[{"message":{"content":"it computes a checksum"}}]}, open(sys.argv[1],"w"))' "$t/cs-no-rate.json"
 cs_norate=$(run_sweep "$t/cs-no-rate.json" "$here/harness" 1000 2>&1); cs_norate_rc=$?
@@ -1783,10 +1784,10 @@ bench_out=$(env -u A770B_PROFILES A770B_PROJECT="$here" A770B_REFUSE=/nonexisten
   PATH="$t/four/bin:$PATH" \
   bash "$here/skills/local-build/scripts/local-build.sh" bench sglang-row --pp 8192 --dry-run 2>&1); bench_rc=$?
 if [ "$bench_rc" = 0 ] && ! [ -e "$bench_uvx_marker" ] \
-  && printf '%s\n' "$bench_out" | grep -q 'uvx llama-benchy' \
+  && printf '%s\n' "$bench_out" | grep -q 'uvx --from llama-benchy python .*bench_benchy.py' \
   && ! printf '%s\n' "$bench_out" | grep -q 'bench_model.sh'
-then echo "ok   bench: local-build.sh bench --dry-run prints the uvx llama-benchy line and does not call uvx"
-else echo "FAIL bench: dry-run did not print uvx llama-benchy or it called uvx (rc=$bench_rc)"; printf '%s\n' "$bench_out"; fail=1
+then echo "ok   bench: local-build.sh bench --dry-run prints the llama-benchy line through bench_benchy.py and does not call uvx"
+else echo "FAIL bench: dry-run did not print the wrapped llama-benchy line or it called uvx (rc=$bench_rc)"; printf '%s\n' "$bench_out"; fail=1
 fi
 bench_bad=$(env -u A770B_PROFILES A770B_PROJECT="$here" A770B_REFUSE=/nonexistent A770B_DATA="$t/four/bench-bad" \
   A770B_PROFILES_FILE="$t/four/sglang.json" A770B_MODELS="$t/four/sglang-models" \
