@@ -1913,14 +1913,15 @@ def test_comparable_with_on_display_registry():
 
 
 def test_comparable_with_on_inference_registry():
-    """The shipped inference registry holds two rows, so each lists the one other row as comparable
-    (same instrument)."""
+    """No two shipped inference rows share both instrument and measured_on, so none lists another as
+    comparable, including the two 27B rows that share an instrument."""
     result = run("card", "--file", str(PROFILES_INFERENCE_JSON))
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
-    for name in ("qwen35-9b-q4km-vulkan", "qwen38-27b-iq3s-vulkan"):
-        others = sorted(n for n in ("qwen35-9b-q4km-vulkan", "qwen38-27b-iq3s-vulkan") if n != name)
-        assert sorted(data["profiles"][name]["comparable_with"]["profiles"]) == others, name
+    profiles = data["profiles"]
+    assert profiles["qwen38-27b-iq3s-vulkan"]["instrument"] == profiles["qwen38-27b-iq3s-sycl"]["instrument"]
+    for name in ("qwen35-9b-q4km-vulkan", "qwen38-27b-iq3s-vulkan", "qwen38-27b-iq3s-sycl"):
+        assert profiles[name]["comparable_with"]["profiles"] == [], name
         assert data["profiles"][name]["comparable_with"]["instrument"] == data["profiles"][name]["instrument"]
         assert data["profiles"][name]["comparable_with"]["measured_on"] == data["profiles"][name]["measured_on"]
 

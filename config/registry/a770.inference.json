@@ -62,7 +62,7 @@
 
     "qwen38-27b-iq3s-vulkan": {
       "task": "code-edit",
-      "evidence": "SUITE-1@1: 3 of 3 counted stages passed (front end, backend, C++)",
+      "evidence": "SUITE-1@2: 3 of 3 counted stages passed, all three reference exercises passed; depth probe 3/3 (qualification 2026-11-29)",
       "model": "Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf",
       "source": "ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF",
       "family": "qwen3.8",
@@ -72,7 +72,8 @@
       "weight_class": "27b",
       "params_b": {"total": 27, "active": 27},
       "ctx": 196608,
-      "useful_ctx": 98304,
+      "useful_ctx": 196608,
+      "useful_ctx_rule": "prefill-absorb-v1",
       "kv": "q4_0",
       "flash_attention": "on",
       "reasoning": "on",
@@ -80,39 +81,61 @@
       "thinking": {
         "mode": "on",
         "effort": "low",
-        "budget": 2048,
+        "budget": -1,
         "preserve": true,
-        "source": "huggingface.co/Qwen/Qwen3.8-27B model card's thinking line; reasoning effort low ruled by this project for speed (formerly carried through --chat-template-kwargs, now the first-class --reasoning-effort flag); a 2048-token reasoning budget ruled 2026-09-13 — unbudgeted, the 27B spent 15,415 generated tokens in one reply and never reached a tool call, so a delegated build timed out with a 0-line patch; budgeted, it delivered the gpu-hang-check fix 13/13 (verify PASS)"
+        "source": "the 2026-11-29 measurement and its suite were served at reasoning effort low with --reasoning-budget -1 (no thinking cap)"
       },
       "sampling": {
         "temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0,
         "mode": "thinking", "source": "huggingface.co/Qwen/Qwen3.8-27B, thinking mode; reasoning effort low ruled for speed"
       },
-      "timeout_s": 3600,
-      "vram_gib_after_load": 14.62,
-      "ram_gb_extra": 0,
+      "timeout_s": 6361,
+      "vram_gib_after_load": 14.72,
+      "ram_gb_extra": 0.61,
       "speed": {
-        "decode_tps": {"8k": 7.9, "32k": 6.2, "64k": 4.9, "100k": null},
-        "prefill_tps": {"8k": 71, "32k": 58, "64k": 42, "100k": null},
-        "far_end": {"tokens": 64000, "decode_tps": 4.9, "prefill_tps": 42, "ttft_s": 753}
+        "decode_tps": {"8k": 6.42, "32k": 4.81, "64k": 3.6, "100k": 2.86},
+        "prefill_tps": {"8k": 115.55, "32k": 82.82, "64k": 57.81, "100k": 42.17},
+        "delivered": {"prefill_tps": 78.0, "decode_tps": 5.9, "source": "qwen38-27b-iq3s-vulkan-suite-20261129-232817-3015147.json"},
+        "bench": {"tool": "llama-benchy", "prompt": 8192, "gen": 128, "flags": "--pp 8192 32768 65536 100000 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence --latency-mode generation --extra-body return_token_ids=false", "at_depth": {"8192": {"pp": 115.55, "tg": 6.42}, "32768": {"pp": 82.82, "tg": 4.81}, "65536": {"pp": 57.81, "tg": 3.6}, "100000": {"pp": 42.17, "tg": 2.86}}, "source": "speed-bench.mapped.json (llama-benchy, qualification of 2026-11-29); the 100k column is the llama-benchy 100,000-token prompt, while far_end is the window sweep's 99,875-token request: two different measures."},
+        "far_end": {"tokens": 99875, "prefill_tps": 40.0, "decode_tps": 2.9, "ttft_s": 2302.0},
+        "absorb_s": {"8k": 69.0, "far_end": 2302.0}
       },
-      "depth_probe_100k": "not run",
-      "instrument": "SUITE-1@1",
-      "suite": {"briefs": 3, "runs": 3, "passed": 3, "timeouts": 0, "mean_wall_s": 1658.0, "source": "qwen38-27b-iq3s-vulkan-suite-20260915-093915-406088.json", "instrument": "SUITE-1@1"},
-      "measured_on": "Arc A770 16 GB, llama.cpp b10805 Vulkan",
+      "depth_probe_100k": "pass (3/3)",
+      "instrument": "SUITE-1@2",
+      "suite": {
+        "briefs": 3, "runs": 3, "passed": 3, "source": "qwen38-27b-iq3s-vulkan-suite-20261129-232817-3015147.json", "timeouts": 0, "mean_wall_s": 2975.3, "instrument": "SUITE-1@2",
+        "stages": [
+          {"id": "s0-design", "working": true, "conformance": null, "lines": 37, "budget_lines": 60, "maintainable": null, "usable": null, "wall_s": 748, "axes": ["maintainable", "usable"], "counts_toward_pass": false},
+          {"id": "s1-frontend", "working": true, "conformance": null, "lines": 36, "budget_lines": 180, "maintainable": null, "usable": null, "wall_s": 1473, "axes": ["maintainable", "usable"], "counts_toward_pass": true},
+          {"id": "s2-backend", "working": true, "conformance": null, "lines": 56, "budget_lines": 120, "maintainable": null, "usable": null, "wall_s": 1092, "axes": ["maintainable"], "counts_toward_pass": true},
+          {"id": "s3-optimise", "working": true, "conformance": null, "lines": 67, "budget_lines": 150, "maintainable": null, "usable": null, "wall_s": 6361, "axes": ["maintainable"], "counts_toward_pass": true},
+          {"id": "ref-cpp-binary-search-tree", "working": true, "conformance": null, "lines": 105, "budget_lines": null, "maintainable": null, "usable": null, "wall_s": 9591, "axes": [], "counts_toward_pass": false},
+          {"id": "ref-javascript-forth", "working": true, "conformance": null, "lines": 110, "budget_lines": null, "maintainable": null, "usable": null, "wall_s": 1853, "axes": [], "counts_toward_pass": false},
+          {"id": "ref-python-pov", "working": true, "conformance": null, "lines": 37, "budget_lines": null, "maintainable": null, "usable": null, "wall_s": 2596, "axes": [], "counts_toward_pass": false}
+        ]
+      },
+      "measured_on": "Arc A770 16 GB, llama.cpp b11870 (74bca3950) Vulkan, full-vulkan container, 2026-11-29",
       "card": "a770",
       "backend": "vulkan",
+      "placement": "container",
       "mode": "inference",
       "engine": "llama.cpp",
+      "profiling": {"contract": 1, "engine": "llama.cpp", "flags": ["--metrics", "-lv", "4"], "confirmed": {"--metrics": true, "-lv 4": true}},
       "checkpoint": {"format": "gguf", "weight_quant": "IQ3_S", "activation_quant": "none"},
       "capability": {"LiveCodeBench_v6": 85.71, "GPQA_Diamond": 89.39, "AIME25": 100},
       "capability_source": "ISTA-DASLab GSQ-RCO model card (quantiser's evaluation; BF16 85.71 / 89.90 / 100; the quantiser's task-lossless file)",
       "fit": {
-        "code": "SUITE-1@1: 3 of 3 counted stages passed (front end, backend, C++), mean wall 1658 s",
+        "code": "SUITE-1@2: 3 of 3 counted stages passed, mean wall 2975.3 s, all three reference exercises passed (qualification 2026-11-29)",
         "think": "GPQA-Diamond 89.39, AIME25 100 (the quantiser's card, IQ3_S vs BF16 89.90 / 100)",
         "write": "not measured"
       },
-      "use_for": "A deliverable larger than its brief, tests from an unfamiliar module, a change touching several files: the best-written output here, at eight tokens a second; useful to about 98k by the four-tokens-a-second rule, so a long read costs minutes per 10k tokens. Clears the kit's builder bar (SUITE-1@1: 3 of 3 counted stages)."
+      "use_for": "The 27B's IQ3_S file on Vulkan: 196,608-token window (32,000-token output limit, 164,608 usable), q4_0 KV, reasoning effort low with no thinking cap, 14.72 GiB after load and 15.04 GiB peak at 196,608 served under a 15.3 GiB cap (each VRAM figure is a whole-card percentage times the card total). It is slow. With llama-benchy it decodes 6.4 tok/s at 8k, 4.8 at 32k, 3.6 at 64k and 2.9 at 100k, and prefills 116 tok/s at 8k and 42 at 100k; the 99,875-token request took 2302 s to its first token and the load took 172 s. Cleared SUITE-1@2 3/3 counted stages, all three reference exercises and the depth probe 3/3. Counted stages took 1092 to 6361 s (mean 2975.3 s); the longest reference exercise took 9591 s.",
+      "measured_tasks": {
+        "s1-frontend": {"quality": "pass", "wall_s": 1473, "context_tokens": 17635, "thinking": "on"},
+        "s2-backend": {"quality": "pass", "wall_s": 1092, "context_tokens": 8104, "thinking": "on"},
+        "s3-optimise": {"quality": "pass", "wall_s": 6361, "context_tokens": 49616, "thinking": "on"}
+      },
+      "requests": {"max_prompt_tokens": 70386, "max_completion_tokens": 8698, "length_stops": 0, "prefill_tps": 92.0, "decode_tps": 5.9, "source": "qwen38-27b-iq3s-vulkan-suite-20261129-232817-3015147.json"}
     },
 
     "qwen38-27b-iq3s-sycl": {
@@ -184,7 +207,7 @@
         "think": "GPQA-Diamond 89.39, AIME25 100 (the quantiser's card, IQ3_S vs BF16 89.90 / 100)",
         "write": "not measured"
       },
-      "use_for": "The 27B's IQ3_S file on SYCL, beside the qwen38-27b-iq3s-vulkan row (different instrument and measured_on, so the two are not compared): 122,880-token window (32,000-token output limit, 90,880 usable), q4_0 KV, reasoning effort low with no thinking cap, 13.76 GiB after load and 14.08 GiB peak at 122,880 served under a 15.3 GiB cap (each VRAM figure is a whole-card percentage times the card total). With llama-benchy it decodes 13.0 tok/s at 8k, 9.8 at 32k, 7.3 at 64k and 5.9 at 100k, and prefills 547 tok/s at 8k and 359 at 100k; the 99,875-token request took 265.1 s to its first token and the load took 264 s. Cleared SUITE-1@2 3/3 counted stages, all three reference exercises and the depth probe 3/3. Counted stages took 387 to 2098 s (mean 1289 s).",
+      "use_for": "The 27B's IQ3_S file on SYCL, beside the qwen38-27b-iq3s-vulkan row (same instrument, different measured_on, so the two are not compared): 122,880-token window (32,000-token output limit, 90,880 usable), q4_0 KV, reasoning effort low with no thinking cap, 13.76 GiB after load and 14.08 GiB peak at 122,880 served under a 15.3 GiB cap (each VRAM figure is a whole-card percentage times the card total). With llama-benchy it decodes 13.0 tok/s at 8k, 9.8 at 32k, 7.3 at 64k and 5.9 at 100k, and prefills 547 tok/s at 8k and 359 at 100k; the 99,875-token request took 265.1 s to its first token and the load took 264 s. Cleared SUITE-1@2 3/3 counted stages, all three reference exercises and the depth probe 3/3. Counted stages took 387 to 2098 s (mean 1289 s).",
       "measured_tasks": {
         "s1-frontend": {"quality": "pass", "wall_s": 2098, "context_tokens": 12531, "thinking": "on"},
         "s2-backend": {"quality": "pass", "wall_s": 387, "context_tokens": 7923, "thinking": "on"},
