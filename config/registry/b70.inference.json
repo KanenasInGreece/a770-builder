@@ -5,153 +5,260 @@
   "notes": "The llama.cpp rows are measurements on the Arc Pro B70 (32 GB, Xe2) with nothing else on the card. Each row records its backend and build. The SYCL rows use the full-intel container, -ub 512 and K/V q8_0. The vLLM row names its own image, quant flag and cache dtype in vllm_image, quant and kv; its measured_on names the engine. docs/src/catalogue.md lists what was ruled out, and docs/src/measurements.md holds the history and the other trials. builder.env and the environment override any A770B_<NAME>_* value.",
   "profiles": {
     "inkling2-mini-iq4nl-vulkan": {
-      "source": "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/db61c5b492a6a034d986328d28274af0a439aa6c",
-      "family": "inkling-2",
-      "architecture": "inkling2_loop",
-      "kv": "q8_0",
-      "kv_v": "q8_0",
-      "flash_attention": "on",
+      "model": "Inkling-2-Mini-IQ4_NL.gguf",
+      "ctx": 262144,
       "reasoning": "on",
-      "timeout_s": 3756,
-      "category": "moe",
-      "weight_class": "26b",
-      "params_b": {
-        "total": 26,
-        "active": 3.5
-      },
-      "capability": {},
-      "capability_source": "Pinned ggml-org model card compares weight fidelity with BF16.",
-      "use_for": "Text-only coding on B70 with one request, q8_0 KV and a 2,048-token reasoning budget. The Vulkan b12602 trial allowed cooperative matrices.",
-      "depth_probe_100k": "not run",
-      "engine": "llama.cpp",
-      "mode": "inference",
-      "card": "b70",
-      "placement": "container",
-      "instrument": "SUITE-1@1",
-      "task": "code-edit",
-      "evidence": "SUITE-1@1: all three counted coding stages and the design stage passed. The 62,926-token depth probe scored 3/3. The 62,949-token sweep recorded 6.8 tok/s decode and zero GPU resets. The reference exercises passed 3/3.",
+      "extra": "",
+      "useful_ctx_rule": "prefill-absorb-v1",
       "speed": {
         "decode_tps": {
-          "8k": 11.049357239111018,
-          "32k": 8.680349783889696,
-          "64k": null,
-          "100k": null
+          "8k": 19.004201210490642,
+          "32k": 14.08015408101182,
+          "64k": 10.825415010650806,
+          "100k": 8.616163882456469
         },
         "prefill_tps": {
-          "8k": 105.97891477884406,
-          "32k": 97.08501329995583,
-          "64k": null,
-          "100k": null
+          "8k": 601.5467197025272,
+          "32k": 441.6533604950375,
+          "64k": 321.8811105918738,
+          "100k": 251.51398022142425
+        },
+        "delivered": {
+          "prefill_tps": 411.0,
+          "decode_tps": 17.7,
+          "source": "inkling2-mini-iq4nl-vulkan-suite-20261130-184826-3451996.json"
         },
         "bench": {
           "tool": "llama-benchy",
           "prompt": 8192,
           "gen": 128,
-          "flags": "--pp 8192 32768 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence --latency-mode generation --extra-body return_token_ids=false",
+          "flags": "--pp 8192 32768 65536 100000 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence --latency-mode generation --extra-body return_token_ids=false",
           "at_depth": {
             "8192": {
-              "pp": 105.97891477884406,
-              "tg": 11.049357239111018
+              "pp": 601.5467197025272,
+              "tg": 19.004201210490642
             },
             "32768": {
-              "pp": 97.08501329995583,
-              "tg": 8.680349783889696
+              "pp": 441.6533604950375,
+              "tg": 14.08015408101182
+            },
+            "65536": {
+              "pp": 321.8811105918738,
+              "tg": 10.825415010650806
+            },
+            "100000": {
+              "pp": 251.51398022142425,
+              "tg": 8.616163882456469
             }
           },
-          "source": "inkling2-mini-iq4nl-vulkan-candidate-http-20261121-121041.json"
+          "source": "speed-bench.mapped.json"
         },
         "far_end": {
-          "tokens": 62949,
-          "decode_tps": 6.8,
-          "prefill_tps": 86.0,
-          "ttft_s": 643.1
+          "tokens": 99812,
+          "prefill_tps": 241.0,
+          "decode_tps": 8.5,
+          "ttft_s": 381.5
         },
-        "delivered": {
-          "prefill_tps": 94.0,
-          "decode_tps": 9.9,
-          "source": "inkling2-mini-iq4nl-vulkan-candidate-suite-20261121-130758-1096737.json"
+        "absorb_s": {
+          "8k": 13.1,
+          "far_end": 381.5
         }
       },
-      "ram_gb_extra": 0.71,
-      "useful_ctx": 62949,
-      "model": "Inkling-2-Mini-IQ4_NL.gguf",
+      "task": "code-edit",
+      "measured_on": "Intel Arc Pro B70 32 GB (Battlemage G31), llama.cpp b12855 (9a278b02b) Vulkan, 2026-11-30",
+      "use_for": "Text-only coding on the B70 with one request: Inkling 2 Mini in ggml-org's IQ4_NL on llama.cpp Vulkan with cooperative matrices allowed, q8_0 KV, 262,144-token window (32,000-token output limit, 230,144 usable), 21.4 GiB after load and 21.9 GiB peak under a 28.8 GiB cap. With llama-benchy it decodes 19.0 tok/s at 8k, 14.1 at 32k, 10.8 at 64k and 8.6 at 100k, and prefills 602 tok/s at 8k; the 99,812-token request took 381.5 s to its first token. Cleared SUITE-1@2 3/3 with all three references and the depth probe 3/3 at 100,000 tokens, with no reasoning budget; counted stages took 458 to 1177 s and the largest request of the suite was 33,001 prompt tokens.",
+      "capability": {},
+      "source": "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/db61c5b492a6a034d986328d28274af0a439aa6c",
+      "family": "inkling-2",
+      "architecture": "inkling2_loop",
       "quant": "IQ4_NL",
+      "category": "moe",
+      "weight_class": "26b",
+      "capability_source": "Pinned ggml-org model card compares weight fidelity with BF16.",
+      "engine": "llama.cpp",
+      "instrument": "SUITE-1@2",
+      "evidence": "SUITE-1@2: 3 of 3 counted stages passed, all three reference exercises passed, depth probe 3/3 at 100,000 tokens (qualification 2026-11-30, OpenCode 1.19.6, no reasoning budget)",
+      "kv": "q8_0",
+      "flash_attention": "on",
+      "timeout_s": 1177,
+      "useful_ctx": 262144,
+      "vram_gib_after_load": 21.435020446777344,
+      "ram_gb_extra": 1.222265625,
+      "card": "b70",
       "backend": "vulkan",
-      "measured_on": "Intel Arc Pro B70 32 GB (Battlemage G31), llama.cpp b12602 Vulkan, 2026-11-21",
-      "ctx": 65536,
-      "extra": "",
-      "vram_gib_after_load": 23.71,
-      "thinking": {
-        "mode": "on",
-        "budget": 2048,
-        "source": "B70 trial generation budget"
+      "mode": "inference",
+      "requests": {
+        "max_prompt_tokens": 33001,
+        "max_completion_tokens": 8944,
+        "length_stops": 0,
+        "prefill_tps": 407.0,
+        "decode_tps": 16.6,
+        "source": "inkling2-mini-iq4nl-vulkan-suite-20261130-184826-3451996.json"
+      },
+      "profiling": {
+        "contract": 1,
+        "engine": "llama.cpp",
+        "flags": [
+          "--metrics",
+          "-lv",
+          "4"
+        ],
+        "confirmed": {
+          "--metrics": true,
+          "-lv 4": true
+        }
+      },
+      "depth_probe_100k": "pass (3/3)",
+      "suite": {
+        "briefs": 3,
+        "runs": 3,
+        "passed": 3,
+        "source": "qualification",
+        "timeouts": 0,
+        "mean_wall_s": 931.0,
+        "instrument": "SUITE-1@2",
+        "stages": [
+          {
+            "id": "s0-design",
+            "working": true,
+            "conformance": null,
+            "lines": 37,
+            "budget_lines": 60,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 333,
+            "axes": [
+              "maintainable",
+              "usable"
+            ],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "s1-frontend",
+            "working": true,
+            "conformance": null,
+            "lines": 62,
+            "budget_lines": 180,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 1158,
+            "axes": [
+              "maintainable",
+              "usable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "s2-backend",
+            "working": true,
+            "conformance": null,
+            "lines": 62,
+            "budget_lines": 120,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 458,
+            "axes": [
+              "maintainable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "s3-optimise",
+            "working": true,
+            "conformance": null,
+            "lines": 44,
+            "budget_lines": 150,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 1177,
+            "axes": [
+              "maintainable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "ref-cpp-binary-search-tree",
+            "working": true,
+            "conformance": null,
+            "lines": 88,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 953,
+            "axes": [],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "ref-javascript-forth",
+            "working": true,
+            "conformance": null,
+            "lines": 60,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 982,
+            "axes": [],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "ref-python-pov",
+            "working": true,
+            "conformance": null,
+            "lines": 47,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 545,
+            "axes": [],
+            "counts_toward_pass": false
+          }
+        ]
+      },
+      "fit": {
+        "code": "SUITE-1@2: 3 of 3 counted stages passed, mean wall 931.0 s, all three reference exercises passed (qualification 2026-11-30)",
+        "write": "not measured"
+      },
+      "measured_tasks": {
+        "s1-frontend": {
+          "quality": "pass",
+          "wall_s": 1158,
+          "context_tokens": 13808,
+          "thinking": "on"
+        },
+        "s2-backend": {
+          "quality": "pass",
+          "wall_s": 458,
+          "context_tokens": 12757,
+          "thinking": "on"
+        },
+        "s3-optimise": {
+          "quality": "pass",
+          "wall_s": 1177,
+          "context_tokens": 16082,
+          "thinking": "on"
+        }
+      },
+      "params_b": {
+        "total": 26,
+        "active": 3.5
       },
       "checkpoint": {
         "format": "gguf",
         "weight_quant": "IQ4_NL",
         "activation_quant": "none"
       },
-      "measured_tasks": {
-        "s0-design": {
-          "quality": "pass",
-          "wall_s": 648,
-          "context_tokens": 12055,
-          "thinking": "on"
-        },
-        "s1-frontend": {
-          "quality": "pass",
-          "wall_s": 2699,
-          "context_tokens": 24427,
-          "thinking": "on"
-        },
-        "s2-backend": {
-          "quality": "pass",
-          "wall_s": 617,
-          "context_tokens": 11904,
-          "thinking": "on"
-        },
-        "s3-optimise": {
-          "quality": "pass",
-          "wall_s": 3756,
-          "context_tokens": 65582,
-          "thinking": "on"
-        },
-        "ref-cpp-binary-search-tree": {
-          "quality": "pass",
-          "wall_s": 1952,
-          "context_tokens": 15157,
-          "thinking": "on"
-        },
-        "ref-javascript-forth": {
-          "quality": "pass",
-          "wall_s": 1898,
-          "context_tokens": 17202,
-          "thinking": "on"
-        },
-        "ref-python-pov": {
-          "quality": "pass",
-          "wall_s": 1064,
-          "context_tokens": 10370,
-          "thinking": "on"
-        }
-      },
-      "fit": {
-        "code": "SUITE-1: 3/3 stages passed, mean wall 2357.3s (this ladder run)",
-        "write": "not measured"
-      },
-      "suite": {
-        "briefs": 3,
-        "runs": 3,
-        "passed": 3,
-        "timeouts": 0,
-        "source": "inkling2-mini-iq4nl-vulkan-candidate-suite-20261121-130758-1096737.json",
-        "mean_wall_s": 2357.3,
-        "instrument": "SUITE-1@1"
+      "kv_v": "q8_0",
+      "placement": "container",
+      "thinking": {
+        "mode": "on",
+        "budget": -1,
+        "preserve": true,
+        "source": "served with --reasoning-budget -1 (no thinking cap) on 2026-11-30 for the serve and the suite; a reply is limited only by the client's 32,000-token output limit"
       },
       "kernel": {
         "path": "gpu",
         "xmx": "untested",
-        "evidence": "49/49 logical layers offloaded on G31. A matched 8,135-token Vulkan sweep improved prefill from 81 to 103 tok/s after allowing cooperative matrices."
+        "evidence": "49/49 logical layers offloaded on G31 with a 16,330.58 MiB Vulkan model buffer, in an image whose wrapper unsets GGML_VK_DISABLE_COOPMAT."
       }
     },
     "qwen38-flash-next-iq3s-strata": {

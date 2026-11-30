@@ -45,6 +45,8 @@ What the model reported about its tests is only a claim. The caller runs `verify
 - [Intel LLM Scaler](https://github.com/intel/llm-scaler) — Intel XPU container runtime used for vLLM.
 - [SGLang](https://github.com/sgl-project/sglang) — serves checkpoints and expert-offloaded models on Intel XPU cards.
 - [Strata](https://github.com/Niko1221/Strata) — Intel SYCL engine for tiered device-and-host execution and source of the sparse attention adapted in [qwen38-flash-next-b70-offload](https://github.com/sybil-solutions/qwen38-flash-next-b70-offload), whose serving recipe is used for SGLang offload profiling.
+- [ArcAngel](https://github.com/alpha2beta/arcangel) (MIT) — Inkling 2 Mini engine for Intel Arc, measured for comparison; the harness does not serve it.
+- [intel-b70-inkling2-mini-vllm](https://github.com/Danmoreng/intel-b70-inkling2-mini-vllm) (MIT) — vLLM recipe for Inkling 2 Mini on the B70, measured for comparison; the harness does not serve it.
 - [bubblewrap](https://github.com/containers/bubblewrap) — unprivileged sandbox for build and verification runs.
 - [opencode](https://github.com/anomalyco/opencode) — coding client run inside the sandbox.
 - [Aider polyglot benchmark](https://github.com/Aider-AI/polyglot-benchmark) — supplies three [Exercism](https://github.com/exercism) reference exercises (MIT) paired with hidden variants; the C++ exercise includes [Catch2](https://github.com/catchorg/Catch2) (Boost Software License), and the Python exercise credits 4clojure ([4ever-clojure](https://github.com/oxalorg/4ever-clojure)).
