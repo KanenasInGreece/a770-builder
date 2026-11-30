@@ -1,10 +1,17 @@
 # Replace TLS trust material that still contains the compromised emSign root.
-# The server binary stays the one in BASE. A virtualenv gets pip 26.2.2 and
-# certifi 2026.10.23, checked by hash, so a bundle fetched through the old
-# trust store cannot be swapped. A Debian pip that cannot be uninstalled
-# keeps its package and receives that same bundle in place of the compromised
-# file. Every file named uv is replaced with the uv 0.13.5 binary, and every
-# file named uvx with the uvx binary, both copied by digest. The build
+# The server binary stays the one in BASE. A virtualenv at /opt/venv or
+# /root/.venv that has pip gets pip 26.2.2 and certifi 2026.10.23, checked by
+# hash, so a bundle fetched through the old trust store cannot be swapped.
+# The clean bundle is the certifi that virtualenv imports. An image where
+# neither /opt/venv/bin/python3 nor /root/.venv/bin/python3 is executable gets
+# no Python package: the clean bundle is the certifi that
+# /usr/local/bin/python3, or else /usr/bin/python3, imports, at whatever version
+# BASE has, and pip keeps its version. Refused certificates are taken out of
+# that bundle before it is used, and the build fails when no certifi is found.
+# A pip that is not upgraded, such as a Debian pip that cannot be
+# uninstalled, keeps its package and receives the clean bundle in place of the
+# compromised file. Every file named uv is replaced with the uv 0.13.5 binary,
+# and every file named uvx with the uvx binary, both copied by digest. The build
 # refuses to finish while emSign ECC Root CA - G3, or a certificate whose
 # SHA-256 is one of the compromised intermediates, remains in a bundle,
 # in a uv or uvx binary, or in the system store. Hash-named trust files
@@ -70,7 +77,11 @@ RUN set -eu; \
     done; \
     rm -f /tmp/ca-requirements.txt; \
     clean=""; \
-    for py in /opt/venv/bin/python3 /root/.venv/bin/python3; do \
+    pys="/opt/venv/bin/python3 /root/.venv/bin/python3"; \
+    if [ ! -x /opt/venv/bin/python3 ] && [ ! -x /root/.venv/bin/python3 ]; then \
+      pys="/usr/local/bin/python3 /usr/bin/python3"; \
+    fi; \
+    for py in $pys; do \
       if [ -x "$py" ]; then \
         pem=$("$py" -c 'import certifi; print(certifi.where())' 2>/dev/null || true); \
         if [ -n "$pem" ] && [ -f "$pem" ]; then \

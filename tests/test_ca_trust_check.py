@@ -4,6 +4,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "compose" / "ca-trust-check.sh"
 
@@ -371,6 +373,119 @@ def test_an_unparseable_der_file_fails_closed(tmp_path: Path) -> None:
     assert "ed25519_pkcs8_v2_template.der" in walked.stdout
     assert "*/.cargo/*" not in SCRIPT.read_text(encoding="utf-8")
     assert "*/rust/target/*" not in SCRIPT.read_text(encoding="utf-8")
+
+
+_CERTIFI_PYTHONS = (
+    "/opt/venv/bin/python3",
+    "/root/.venv/bin/python3",
+    "/usr/local/bin/python3",
+    "/usr/bin/python3",
+)
+
+
+def _run_certifi_search(
+    tmp: Path, pythons: dict[str, Path | None],
+) -> subprocess.CompletedProcess[str]:
+    """Run the Dockerfile's certifi selection against stand-in interpreters.
+
+    A path mapped to a bundle answers certifi.where() with it, a path mapped
+    to None has no certifi, and a path left out does not exist.
+    """
+    docker = (ROOT / "compose" / "refresh-ca.Dockerfile").read_text(encoding="utf-8")
+    start = docker.index('clean=""; \\\n')
+    last = 'echo "no patched certifi bundle was found" >&2; exit 1; fi;'
+    text = docker[start:docker.index(last, start) + len(last)].replace("\\\n", "\n")
+    for original in _CERTIFI_PYTHONS:
+        fake = tmp / "image" / original.lstrip("/")
+        text = text.replace(original, str(fake))
+        if original not in pythons:
+            continue
+        pem = pythons[original]
+        fake.parent.mkdir(parents=True)
+        answer = "exit 1" if pem is None else f"printf '%s\\n' '{pem}'"
+        fake.write_text(f"#!/bin/sh\n{answer}\n", encoding="utf-8")
+        fake.chmod(0o755)
+    text = text.replace("/tmp/ca-clean.pem", str(tmp / "ca-clean.pem"))
+    return _run(tmp, "set -eu\n" + text + '\nprintf "%s\\n" "$clean"\n')
+
+
+def _dirty_bundle(tmp: Path) -> tuple[Path, Path, Path]:
+    keep = _cert(tmp, "keep.pem", "Example Keep")
+    drop = _cert(tmp, "drop.pem", "emSign ECC Root CA - G3")
+    dirty = tmp / "dirty.pem"
+    dirty.write_text(keep.read_text(encoding="utf-8") + drop.read_text(encoding="utf-8"), encoding="utf-8")
+    return dirty, keep, drop
+
+
+@pytest.mark.parametrize("python", ["/usr/local/bin/python3", "/usr/bin/python3"])
+def test_an_image_without_a_virtualenv_uses_the_system_certifi(tmp_path: Path, python: str) -> None:
+    clean = _cert(tmp_path, "clean.pem", "Example Keep")
+    result = _run_certifi_search(tmp_path, {python: clean})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(clean)
+
+
+def test_a_system_python_without_certifi_does_not_end_the_search(tmp_path: Path) -> None:
+    clean = _cert(tmp_path, "clean.pem", "Example Keep")
+    result = _run_certifi_search(
+        tmp_path, {"/usr/local/bin/python3": None, "/usr/bin/python3": clean},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(clean)
+
+
+def test_the_local_system_python_is_asked_before_the_distribution_one(tmp_path: Path) -> None:
+    first = _cert(tmp_path, "first.pem", "Example First")
+    second = _cert(tmp_path, "second.pem", "Example Second")
+    result = _run_certifi_search(
+        tmp_path, {"/usr/local/bin/python3": first, "/usr/bin/python3": second},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(first)
+
+
+@pytest.mark.parametrize("venv", ["/opt/venv/bin/python3", "/root/.venv/bin/python3"])
+@pytest.mark.parametrize("broken", ["dangling", "not executable"])
+def test_an_unusable_virtualenv_interpreter_leaves_the_system_fallback(
+    tmp_path: Path, venv: str, broken: str,
+) -> None:
+    interpreter = tmp_path / "image" / venv.lstrip("/")
+    interpreter.parent.mkdir(parents=True)
+    if broken == "dangling":
+        interpreter.symlink_to(tmp_path / "gone")
+    else:
+        interpreter.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        interpreter.chmod(0o644)
+    clean = _cert(tmp_path, "clean.pem", "Example Keep")
+    result = _run_certifi_search(tmp_path, {"/usr/bin/python3": clean})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(clean)
+
+
+def test_a_dirty_system_certifi_is_stripped_before_it_is_used(tmp_path: Path) -> None:
+    dirty, keep, drop = _dirty_bundle(tmp_path)
+    result = _run_certifi_search(tmp_path, {"/usr/bin/python3": dirty})
+    assert result.returncode == 0, result.stderr
+    out = tmp_path / "ca-clean.pem"
+    assert result.stdout.strip() == str(out)
+    text = out.read_text(encoding="utf-8")
+    assert _body_line(keep) in text
+    assert _body_line(drop) not in text
+
+
+@pytest.mark.parametrize("venv", ["/opt/venv/bin/python3", "/root/.venv/bin/python3"])
+def test_a_virtualenv_image_does_not_ask_the_system_python(tmp_path: Path, venv: str) -> None:
+    clean = _cert(tmp_path, "clean.pem", "Example Keep")
+    result = _run_certifi_search(tmp_path, {venv: None, "/usr/bin/python3": clean})
+    assert result.returncode == 1
+    assert "no patched certifi bundle was found" in result.stderr
+
+
+@pytest.mark.parametrize("pythons", [{}, {"/usr/bin/python3": None}])
+def test_an_image_with_no_certifi_is_refused(tmp_path: Path, pythons: dict) -> None:
+    result = _run_certifi_search(tmp_path, pythons)
+    assert result.returncode == 1
+    assert "no patched certifi bundle was found" in result.stderr
 
 
 def test_the_image_build_and_the_serve_scan_use_the_same_check() -> None:
