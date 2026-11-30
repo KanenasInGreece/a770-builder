@@ -128,8 +128,8 @@ own registry, the single source of every profile's numbers — `config/registry/
 what is actually configured on this machine for the mode it is running in, `--served` layered over the environment.
 A card with no registry file is not an error: it shows one line ("no measured models for card … — climb one with
 ladder.sh") until its first row is pasted. Numbers in the tables below are properties of this card, build and
-quantisation, not of the models in general, measured with llama.cpp b10805 and the Vulkan backend, on the
-qualification task.
+quantisation, not of the models in general, and each registry row's `measured_on` names the engine and backend it
+was measured with, and the build where the row records one.
 
 A `builder.env` (or the environment) that names one card's `A770B_<CARD>_MODEL` as another card's file inverts the two
 cards silently — the environment wins over the registry. `local-build.sh doctor` reports it, and `local-build.sh
