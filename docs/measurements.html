@@ -132,8 +132,8 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li><strong>Inkling 2 Mini on ArcAngel</strong>, B70, 2026-11-30: <a href="https://github.com/alpha2beta/arcangel">ArcAngel</a> at commit <code>521ad42cbf81</code>, Unsloth UD-Q4_K_XL, 262,144 tokens, 8-bit KV. It was not run through the kit&#x27;s coding stages, and the harness does not serve it.
 <ul>
 <li>llama-benchy at 8k and 32k: prompt about 1,290 and 1,190, decode 73.1 and 67.4. The prompt rates are computed from end-to-end time to first token: this server sends its first chunk before it reads the prompt, so the benchmark&#x27;s own prompt rate is invalid.</li>
-<li>With copy drafting on (<code>--spec-copy</code>): decode 76.9 and 69.7. The DFlash2 draft model was also requested, but the server reported it not loaded (no <code>config.json</code> found), so these figures do not measure DFlash2.</li>
-<li>21.7 GiB after load. At 524,288 it loaded with 25.9 GiB and decoded 70.8 at 8k.</li>
+<li>Decode at 8k and 32k by drafting: none 73.1 and 67.4; copy drafting only (<code>--spec-copy</code>) 76.9 and 69.7; the DFlash2 draft model plus copy drafting 86.5 and 74.7. Output quality was not checked with any drafting on.</li>
+<li>21.7 GiB after load without drafting, 22.0 GiB with DFlash2 loaded. At 524,288 it loaded with 25.9 GiB and decoded 70.8 at 8k.</li>
 <li>Depth probe with a 2,048-token output budget: 2/3 at 24k, 3/3 at 62k, 3/3 at 100k.</li>
 <li>Tool calls: 20 of 20 usable in the probe; one earlier call returned malformed arguments (it does not constrain tool output by grammar).</li>
 </ul></li>
@@ -141,7 +141,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <ul>
 <li>llama-benchy with DSpark drafting at 8k, 32k, 65k and 100k: prompt 4,371, 3,876, 3,570 and 3,312; decode 92.1, 90.8, 78.2 and 74.1. Without drafting at 8k and 32k: prompt 4,337 and 3,871; decode 68.7 and 65.0.</li>
 <li>26.7 GiB after load; 28.7 GiB was the highest seen during a depth probe.</li>
-<li>Depth probe: 2/3 at 24k and 3/3 at 62k. At 100k with a 2,048-token output budget the reply was all reasoning and had no answer; with 8,192 it scored 3/3.</li>
+<li>Depth probe with a 2,048-token output budget: 2/3 at 24k and 3/3 at 62k; at 100k the reply was all reasoning and had no answer. Rerun at 100k with 8,192, it scored 3/3.</li>
 <li>Tool calls: 20 of 20 usable.</li>
 <li>On images rebuilt as the recipe documents, its C++17 build flags failed against the PyTorch 2.15 headers, so C++20 was set locally; its kernel parity checks then passed. Its own <code>tests/check_batch_state.py</code> fails on a test stub that lacks an attribute (<code>fp16_global_xmx</code>); the other coding-kernel checks passed when run separately.</li>
 </ul></li>
