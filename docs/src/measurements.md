@@ -141,7 +141,7 @@ Recorded as `Arc A770 16 GB, llama.cpp b10805 Vulkan`; suite on 2026-09-15, `SUI
 - 14.62 GiB after load; 14.82 GiB peak during a 32k prompt.
 - Decode / prefill: 7.9 / 71 at 8k, 6.2 / 58 at 32k, 4.9 / 42 at 64k; 100k not run. The 64,000-token far end took 753 s to first token.
 - Depth probe not run. Counted stages 3/3 (mean wall 1658 s). `useful_ctx` was 98,304 by the four-tokens-a-second rule of that date.
-- The budget was ruled on 2026-09-13: with none, the model spent 15,415 generated tokens in one reply without reaching a tool call, and with it the gpu-hang-check build passed 13/13.
+- The budget was ruled on 2026-09-13: with none, the model spent 15,415 generated tokens in one reply without reaching a tool call, and with it the gpu-hang-check build passed 13/13. That pass was on this Vulkan serve: the retained run record shows the 13/13 `verify` pass on a run whose client configuration names the 196,608-token window, which only the Vulkan row served. The ledger of that date also credited a 13/13 pass of the same task to the [SYCL serve](#a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15); no retained record of that run was found.
 
 ### A770: `qwen38-27b-iq3s-sycl`, 2026-09-13 and 2026-09-15
 
@@ -151,6 +151,7 @@ llama-bench run of 2026-09-13 and suite of 2026-09-15, llama.cpp SYCL (full-inte
 - llama-bench decode / prefill: 9.91 / 358.35 at 8k, 8.0 / 297.17 at 32k, 6.29 / 242.48 at 64k.
 - 131,072 did not load then: the SYCL server segfaulted above 100,000.
 - Depth probe not run. Counted stages 3/3 (mean wall 1697 s) and all three reference exercises passed.
+- The ledger of that date also recorded the gpu-hang-check task as 13/13 on this serve (2026-09-13); see the note under the [Vulkan entry](#a770-qwen38-27b-iq3s-vulkan-2026-09-15).
 
 ### B70: `qwen38-27b-q6k-qkv8-mtp-sycl`, 2026-10-05
 
@@ -159,7 +160,7 @@ Ladder, llama.cpp b10920 SYCL, 100,000-token window, K/V `q8_0`, a 2,048-token t
 - 24.71 GiB after load; 1.09 GiB of host buffers.
 - llama-bench decode / prefill: 21.45 / 1015.51 at depth 0, 19.1 / 762.94 at 8k, 14.6 / 685.4 at 32k, 8.9 / 512.03 at 98,976.
 - Far end 8.9 / 624 at 98,855 tokens with 146.5 s to first token; the suite delivered 17.9 / 583.
-- Depth probe 3/3 at 98,976 tokens. Counted stages 3/3 (mean wall 888.0 s) and all three reference exercises passed.
+- Depth probe 3/3 at 98,976 tokens. Counted stages 3/3 (mean wall 888.0 s) and all three reference exercises passed, from a suite re-run the same day after the ladder's own suite failed to grade.
 
 ### B70: `qwen38-27b-q6k-oq8-sycl`, 2026-10-05
 
@@ -199,3 +200,4 @@ Dates are unrecorded unless stated.
 - **`qwen38-27b-q6k-oq8-sycl`, current run** (2026-11-30, llama.cpp b12815): `-ub 512`, 28.8 GiB cap, 25.29 GiB peak. An earlier `SUITE-1@2` run at the same serve settings and image, on 2026-11-29 with the kit at release v0.6.9, passed 2 of 3 counted stages: the backend stage ended with an empty change, so there was nothing to verify. Its three reference exercises passed and its depth probe scored 3/3. The current row's 3/3 is one run of two.
 - **Vulkan against SYCL on Qwen3.8-27B UD-Q6_K** (source: the former operating guide; builds unrecorded): Vulkan decoded about 5.45 tok/s at 893 tokens with about 23 GiB in use; SYCL decoded 21.2 after load. The two readings are not at the same depth.
 - **AutoRound W4A16 on vLLM:** about 24 tok/s at 100k. Build unrecorded. Source: the former operating guide.
+- **`inkling2-mini-iq4nl-vulkan`, cooperative matrices** (llama.cpp b12602 Vulkan, 2026-11-21 trial): a matched 8,135-token sweep prefilled at 103 tok/s with `GGML_VK_DISABLE_COOPMAT` unset and 81 with the disable flag set.

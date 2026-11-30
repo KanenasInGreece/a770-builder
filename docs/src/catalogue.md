@@ -117,7 +117,34 @@ Serve with flash attention off and V at `f16`. Ask it precise questions about a 
 
 Use the pinned [ggml-org GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/db61c5b492a6a034d986328d28274af0a439aa6c) and the pinned [model tokenizer](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/ed40e7da625f594fc9c4990f5f66be24873c22d7). Put the GGUF in `A770B_MODELS` and the pinned `tokenizer.json` in its own directory named by `A770B_TOKENIZER_DIR`.
 
-The B70 Inkling measurement used a dedicated Vulkan image (llama.cpp b12602, commit `418fe97b5`) with a different cooperative-matrix setting from the harness default. Keep such an image specific to this measured combination. Use the row's build and kernel evidence, and build and pin the image by the trust procedure on [security.html](security.html).
+The B70 Inkling measurement used a dedicated Vulkan image (llama.cpp b12602, commit `418fe97b5`) with a different cooperative-matrix setting from the harness default. Keep such an image specific to this measured combination. Use the row's build and kernel evidence.
+
+The image was a derivative of `ghcr.io/ggml-org/llama.cpp@sha256:b5e3a86d6b52792f8845fcd03366b5e04bd6460c7c936660365ca3fc835f930c` (amd64): the compromised certificates are removed from pip's vendored bundle, and a wrapper unsets `GGML_VK_DISABLE_COOPMAT` before it runs the original server, so the setting applies to this image only. Save this as `Dockerfile.inkling`:
+
+```dockerfile
+FROM ghcr.io/ggml-org/llama.cpp@sha256:b5e3a86d6b52792f8845fcd03366b5e04bd6460c7c936660365ca3fc835f930c
+USER root
+COPY compose/ca-trust-check.sh /tmp/ca-trust-check.sh
+RUN set -eu; . /tmp/ca-trust-check.sh; \
+    pem=/usr/lib/python3/dist-packages/pip/_vendor/certifi/cacert.pem; \
+    ca_strip_refused "$pem" /tmp/clean-ca.pem; \
+    cat /tmp/clean-ca.pem > "$pem"; \
+    rm -f /tmp/clean-ca.pem /tmp/ca-trust-check.sh
+RUN mv /app/llama-server /app/llama-server-real; \
+    printf '%s\n' '#!/bin/sh' 'unset GGML_VK_DISABLE_COOPMAT' \
+      'exec /app/llama-server-real "$@"' > /app/llama-server; \
+    chmod 755 /app/llama-server
+```
+
+Build it from the repository root and serve the profile with it; the harness still scans the whole image before it starts it ([security.html](security.html#image-trust-checks)):
+
+```bash
+docker build --network none -f Dockerfile.inkling -t inkling-vulkan:b12602 .
+export A770B_CARD=b70 A770B_CARD_MODE=inference
+export A770B_LLAMA_IMAGE=inkling-vulkan:b12602
+export A770B_TOKENIZER_DIR=/path/to/inkling-tokenizer
+bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan
+```
 
 ### Qwen3.8-Flash-Next IQ3_S on Strata, B70 (`qwen38-flash-next-iq3s-strata`)
 
@@ -167,7 +194,7 @@ The row's `measured_on` names llama.cpp b12815, built as a local image with the 
 
 ### Qwen3-Coder-30B-A3B AutoRound on vLLM, B70 (`intel-qwen3-coder-30b-a3b-w4a16-vllm`)
 
-The row's `checkpoint`, `kernel` and `extra` fields give the pinned revision, the loader it needs and the kernels it logged. The stock tokenizer truncates at 2,048 tokens, so size prompts for the sweep and depth probe with a separate tokenizer-only copy that has truncation disabled (`A770B_TOKENIZER_DIR`, or `--tokenizer`).
+The row's `checkpoint`, `kernel` and `extra` fields give the pinned revision, the loader it needs and the kernels it logged. The stock tokenizer truncates at 2,048 tokens, so size prompts for the sweep and depth probe with a separate tokenizer-only copy that has truncation disabled (`A770B_TOKENIZER_DIR`, or `--tokenizer`). If the image trust check fails because the scanner cannot read its bind mount, fix that permission on the host; do not bypass the check.
 
 ### Qwen3.8-27B EXL3 4.00bpw on vLLM, B70 (`qwen38-27b-exl3-4bpw-vllm`)
 

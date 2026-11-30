@@ -200,7 +200,26 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 </ul>
 <h3 id="inkling-2-mini-iq4_nl-on-the-b70-inkling2-mini-iq4nl-vulkan">Inkling 2 Mini IQ4_NL on the B70 (<code>inkling2-mini-iq4nl-vulkan</code>)</h3>
 <p>Use the pinned <a href="https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/db61c5b492a6a034d986328d28274af0a439aa6c">ggml-org GGUF</a> and the pinned <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/ed40e7da625f594fc9c4990f5f66be24873c22d7">model tokenizer</a>. Put the GGUF in <code>A770B_MODELS</code> and the pinned <code>tokenizer.json</code> in its own directory named by <code>A770B_TOKENIZER_DIR</code>.</p>
-<p>The B70 Inkling measurement used a dedicated Vulkan image (llama.cpp b12602, commit <code>418fe97b5</code>) with a different cooperative-matrix setting from the harness default. Keep such an image specific to this measured combination. Use the row&#x27;s build and kernel evidence, and build and pin the image by the trust procedure on <a href="security.html">security.html</a>.</p>
+<p>The B70 Inkling measurement used a dedicated Vulkan image (llama.cpp b12602, commit <code>418fe97b5</code>) with a different cooperative-matrix setting from the harness default. Keep such an image specific to this measured combination. Use the row&#x27;s build and kernel evidence.</p>
+<p>The image was a derivative of <code>ghcr.io/ggml-org/llama.cpp@sha256:b5e3a86d6b52792f8845fcd03366b5e04bd6460c7c936660365ca3fc835f930c</code> (amd64): the compromised certificates are removed from pip&#x27;s vendored bundle, and a wrapper unsets <code>GGML_VK_DISABLE_COOPMAT</code> before it runs the original server, so the setting applies to this image only. Save this as <code>Dockerfile.inkling</code>:</p>
+<pre><code>FROM ghcr.io/ggml-org/llama.cpp@sha256:b5e3a86d6b52792f8845fcd03366b5e04bd6460c7c936660365ca3fc835f930c
+USER root
+COPY compose/ca-trust-check.sh /tmp/ca-trust-check.sh
+RUN set -eu; . /tmp/ca-trust-check.sh; \
+    pem=/usr/lib/python3/dist-packages/pip/_vendor/certifi/cacert.pem; \
+    ca_strip_refused &quot;$pem&quot; /tmp/clean-ca.pem; \
+    cat /tmp/clean-ca.pem &gt; &quot;$pem&quot;; \
+    rm -f /tmp/clean-ca.pem /tmp/ca-trust-check.sh
+RUN mv /app/llama-server /app/llama-server-real; \
+    printf &#x27;%s\n&#x27; &#x27;#!/bin/sh&#x27; &#x27;unset GGML_VK_DISABLE_COOPMAT&#x27; \
+      &#x27;exec /app/llama-server-real &quot;$@&quot;&#x27; &gt; /app/llama-server; \
+    chmod 755 /app/llama-server</code></pre>
+<p>Build it from the repository root and serve the profile with it; the harness still scans the whole image before it starts it (<a href="security.html#image-trust-checks">security.html</a>):</p>
+<pre><code>docker build --network none -f Dockerfile.inkling -t inkling-vulkan:b12602 .
+export A770B_CARD=b70 A770B_CARD_MODE=inference
+export A770B_LLAMA_IMAGE=inkling-vulkan:b12602
+export A770B_TOKENIZER_DIR=/path/to/inkling-tokenizer
+bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan</code></pre>
 <h3 id="qwen38-flash-next-iq3_s-on-strata-b70-qwen38-flash-next-iq3s-strata">Qwen3.8-Flash-Next IQ3_S on Strata, B70 (<code>qwen38-flash-next-iq3s-strata</code>)</h3>
 <p>Use Strata&#x27;s <a href="https://github.com/Niko1221/Strata/blob/4560d03793482ef367294cfbd86a4df8d5679e72/docs/INTEL_ARC.md">Intel Arc guide</a> and the pinned <a href="https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/tree/ed59f92082b1e93c0e96d60a8b11aab089b52f09/IQ3_S">ISTA-DASLab IQ3_S checkpoint</a>. Its two GGUF shards take 77.9 GiB; place them on a local SSD and prepare the native pack with the pinned Strata terminal (<a href="running.html#managed-native-strata-engine-strata">running.html</a>). The row was measured with SYCL engine 0.1.69, whose SHA-256, the value of <code>A770B_STRATA_ENGINE_SHA256</code>, is <code>e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519</code>, and with that terminal&#x27;s <code>expert-profile-sycl.bin</code>.</p>
 <p>This is the run config:</p>
@@ -239,7 +258,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <h3 id="qwen38-27b-ud-q6_k-on-sycl-b70-qwen38-27b-udq6k-sycl">Qwen3.8-27B UD-Q6_K on SYCL, B70 (<code>qwen38-27b-udq6k-sycl</code>)</h3>
 <p>The row&#x27;s <code>measured_on</code> names llama.cpp b12815, built as a local image with the CA refresh, as do the Q6_K-OQ8 and Q6_K-QKV8-MTP rows. The base digest in the SYCL envelope example is an older build, so build and pin an image of the named build by the trust procedure on <a href="security.html">security.html</a>. The three rows&#x27; <code>thinking</code> fields set no reasoning budget: a reply is limited only by the client&#x27;s output limit.</p>
 <h3 id="qwen3-coder-30b-a3b-autoround-on-vllm-b70-intel-qwen3-coder-30b-a3b-w4a16-vllm">Qwen3-Coder-30B-A3B AutoRound on vLLM, B70 (<code>intel-qwen3-coder-30b-a3b-w4a16-vllm</code>)</h3>
-<p>The row&#x27;s <code>checkpoint</code>, <code>kernel</code> and <code>extra</code> fields give the pinned revision, the loader it needs and the kernels it logged. The stock tokenizer truncates at 2,048 tokens, so size prompts for the sweep and depth probe with a separate tokenizer-only copy that has truncation disabled (<code>A770B_TOKENIZER_DIR</code>, or <code>--tokenizer</code>).</p>
+<p>The row&#x27;s <code>checkpoint</code>, <code>kernel</code> and <code>extra</code> fields give the pinned revision, the loader it needs and the kernels it logged. The stock tokenizer truncates at 2,048 tokens, so size prompts for the sweep and depth probe with a separate tokenizer-only copy that has truncation disabled (<code>A770B_TOKENIZER_DIR</code>, or <code>--tokenizer</code>). If the image trust check fails because the scanner cannot read its bind mount, fix that permission on the host; do not bypass the check.</p>
 <h3 id="qwen38-27b-exl3-400bpw-on-vllm-b70-qwen38-27b-exl3-4bpw-vllm">Qwen3.8-27B EXL3 4.00bpw on vLLM, B70 (<code>qwen38-27b-exl3-4bpw-vllm</code>)</h3>
 <p>The pinned Intel vLLM image does not load this quantisation; serve uses the row&#x27;s own <code>vllm_image</code>, which contains the EXL3 plugin. The chat template still emits a think tag with reasoning off, and those tokens are not capped.</p>
 <h3 id="qwen38-flash-next-exl3-on-sglang-b70-flashnext-flashnext-ram24">Qwen3.8-Flash-Next EXL3 on SGLang, B70 (<code>flashnext</code>, <code>flashnext-ram24</code>)</h3>

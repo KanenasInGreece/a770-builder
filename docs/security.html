@@ -82,6 +82,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>The host does not read through a symlink the model left. The patch leaves it out, and <code>verify</code> refuses a patch that would create or retarget one (<a href="running.html#what-the-capture-records">running.html</a>).</li>
 <li>The reset removes tracked, untracked and ignored changes, keeping only the harness&#x27;s own brief copies. An untracked directory that is itself a Git repository is left, except under the three <a href="#project-configuration-in-the-seat">project configuration</a> names; the seat then reads as dirty and the next run refuses it.</li>
 <li><code>verify</code> applies the patch to a clean seat and runs the tests in a fresh sandbox. A passing verdict covers those checks, not whether they cover the brief.</li>
+<li>A hidden test guards against mistakes, not against a hostile patch: it is copied in only after the patch applies, but the patched code can then read it and print it into the verify file.</li>
 </ul>
 <h2 id="the-model-server-and-its-key">The model server and its key</h2>
 <ul>
@@ -100,8 +101,18 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>It samples the routes named above and no others. SGLang may answer its health and metrics routes without a key; this has not been verified on a real image, none being present when the check was written.</li>
 <li>A server you started yourself and attach to is not checked.</li>
 </ul>
+<h2 id="qualification-jobs">Qualification jobs</h2>
+<p>A detached <a href="profiling.html#profiling-with-qualify">qualification job</a> runs with no one watching it.</p>
+<ul>
+<li>Its job directory is mode <code>0700</code> and its files <code>0600</code>. The runner refuses a symlink in the job path and at the files it writes there, checking each path and its parent before it opens it.</li>
+<li><code>--api-key</code> in <code>--extra</code> or in a profile&#x27;s <code>extra</code> is refused. Authentication stays in the harness&#x27;s key file, and the runner puts no key on a command line, in <code>job.json</code>, in the report or in the launch arguments.</li>
+<li>The runner does not record its environment. It does record what it was given, such as the hook paths and the profiles file.</li>
+<li><code>qualify.sh</code> and its Python helpers use no <code>eval</code>. The shared settings loader they source, <code>harness/env.sh</code>, does, on assignments the harness produces; your <code>builder.env</code> files are shell and run as such.</li>
+<li><code>qualify stop</code> signals a running runner only when its process id, start time and command line match the job.</li>
+<li>The <code>A770B_QUALIFY_PRE</code> and <code>A770B_QUALIFY_POST</code> hooks run as you, outside the sandbox.</li>
+</ul>
 <h2 id="image-trust-checks">Image trust checks</h2>
-<p>Before a container server starts or a benchmark runs in its image, the harness refuses published images that are known to trust the compromised emSign ECC Root CA - G3 root, scans the image it is about to start in a container with no network, and starts the same image id it scanned. <a href="https://github.com/KanenasInGreece/a770-builder/blob/main/compose/refresh-ca.Dockerfile">compose/refresh-ca.Dockerfile</a> builds a refreshed image. The harness also refuses to start when <code>uv</code> or <code>uvx</code> on <code>PATH</code> is older than 0.13.4.</p>
+<p>Before a container server starts or a benchmark runs in its image, the harness refuses published images that are known to trust the compromised emSign ECC Root CA - G3 root, scans the image it is about to start in a container with no network, and starts the same image id it scanned. <a href="https://github.com/KanenasInGreece/a770-builder/blob/main/compose/refresh-ca.Dockerfile">compose/refresh-ca.Dockerfile</a> builds a refreshed image. The harness also refuses to start when <code>uv</code> or <code>uvx</code> on <code>PATH</code> is older than 0.13.4. What a refreshed image still trusts, and the versions to keep on the host, are in <a href="https://github.com/KanenasInGreece/a770-builder/blob/main/SECURITY.md#what-you-must-do-yourself">SECURITY.md</a>.</p>
 <h2 id="what-the-harness-touches-on-the-host">What the harness touches on the host</h2>
 <p>The harness runs as you, outside the sandbox.</p>
 <ul>

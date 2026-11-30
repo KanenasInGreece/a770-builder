@@ -55,6 +55,7 @@ OpenCode reads `opencode.json`, `opencode.jsonc` and `.opencode` in the seat roo
 - The host does not read through a symlink the model left. The patch leaves it out, and `verify` refuses a patch that would create or retarget one ([running.html](running.html#what-the-capture-records)).
 - The reset removes tracked, untracked and ignored changes, keeping only the harness's own brief copies. An untracked directory that is itself a Git repository is left, except under the three [project configuration](#project-configuration-in-the-seat) names; the seat then reads as dirty and the next run refuses it.
 - `verify` applies the patch to a clean seat and runs the tests in a fresh sandbox. A passing verdict covers those checks, not whether they cover the brief.
+- A hidden test guards against mistakes, not against a hostile patch: it is copied in only after the patch applies, but the patched code can then read it and print it into the verify file.
 
 ## The model server and its key
 
@@ -74,9 +75,20 @@ SGLang takes the key only as a flag and may log its arguments. The container the
 - It samples the routes named above and no others. SGLang may answer its health and metrics routes without a key; this has not been verified on a real image, none being present when the check was written.
 - A server you started yourself and attach to is not checked.
 
+## Qualification jobs
+
+A detached [qualification job](profiling.html#profiling-with-qualify) runs with no one watching it.
+
+- Its job directory is mode `0700` and its files `0600`. The runner refuses a symlink in the job path and at the files it writes there, checking each path and its parent before it opens it.
+- `--api-key` in `--extra` or in a profile's `extra` is refused. Authentication stays in the harness's key file, and the runner puts no key on a command line, in `job.json`, in the report or in the launch arguments.
+- The runner does not record its environment. It does record what it was given, such as the hook paths and the profiles file.
+- `qualify.sh` and its Python helpers use no `eval`. The shared settings loader they source, `harness/env.sh`, does, on assignments the harness produces; your `builder.env` files are shell and run as such.
+- `qualify stop` signals a running runner only when its process id, start time and command line match the job.
+- The `A770B_QUALIFY_PRE` and `A770B_QUALIFY_POST` hooks run as you, outside the sandbox.
+
 ## Image trust checks
 
-Before a container server starts or a benchmark runs in its image, the harness refuses published images that are known to trust the compromised emSign ECC Root CA - G3 root, scans the image it is about to start in a container with no network, and starts the same image id it scanned. [compose/refresh-ca.Dockerfile](https://github.com/KanenasInGreece/a770-builder/blob/main/compose/refresh-ca.Dockerfile) builds a refreshed image. The harness also refuses to start when `uv` or `uvx` on `PATH` is older than 0.13.4.
+Before a container server starts or a benchmark runs in its image, the harness refuses published images that are known to trust the compromised emSign ECC Root CA - G3 root, scans the image it is about to start in a container with no network, and starts the same image id it scanned. [compose/refresh-ca.Dockerfile](https://github.com/KanenasInGreece/a770-builder/blob/main/compose/refresh-ca.Dockerfile) builds a refreshed image. The harness also refuses to start when `uv` or `uvx` on `PATH` is older than 0.13.4. What a refreshed image still trusts, and the versions to keep on the host, are in [SECURITY.md](https://github.com/KanenasInGreece/a770-builder/blob/main/SECURITY.md#what-you-must-do-yourself).
 
 ## What the harness touches on the host
 

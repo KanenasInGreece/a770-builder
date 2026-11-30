@@ -155,7 +155,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>14.62 GiB after load; 14.82 GiB peak during a 32k prompt.</li>
 <li>Decode / prefill: 7.9 / 71 at 8k, 6.2 / 58 at 32k, 4.9 / 42 at 64k; 100k not run. The 64,000-token far end took 753 s to first token.</li>
 <li>Depth probe not run. Counted stages 3/3 (mean wall 1658 s). <code>useful_ctx</code> was 98,304 by the four-tokens-a-second rule of that date.</li>
-<li>The budget was ruled on 2026-09-13: with none, the model spent 15,415 generated tokens in one reply without reaching a tool call, and with it the gpu-hang-check build passed 13/13.</li>
+<li>The budget was ruled on 2026-09-13: with none, the model spent 15,415 generated tokens in one reply without reaching a tool call, and with it the gpu-hang-check build passed 13/13. That pass was on this Vulkan serve: the retained run record shows the 13/13 <code>verify</code> pass on a run whose client configuration names the 196,608-token window, which only the Vulkan row served. The ledger of that date also credited a 13/13 pass of the same task to the <a href="#a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15">SYCL serve</a>; no retained record of that run was found.</li>
 </ul>
 <h3 id="a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15">A770: <code>qwen38-27b-iq3s-sycl</code>, 2026-09-13 and 2026-09-15</h3>
 <p>llama-bench run of 2026-09-13 and suite of 2026-09-15, llama.cpp SYCL (full-intel container), <code>SUITE-1@1</code>.</p>
@@ -164,6 +164,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>llama-bench decode / prefill: 9.91 / 358.35 at 8k, 8.0 / 297.17 at 32k, 6.29 / 242.48 at 64k.</li>
 <li>131,072 did not load then: the SYCL server segfaulted above 100,000.</li>
 <li>Depth probe not run. Counted stages 3/3 (mean wall 1697 s) and all three reference exercises passed.</li>
+<li>The ledger of that date also recorded the gpu-hang-check task as 13/13 on this serve (2026-09-13); see the note under the <a href="#a770-qwen38-27b-iq3s-vulkan-2026-09-15">Vulkan entry</a>.</li>
 </ul>
 <h3 id="b70-qwen38-27b-q6k-qkv8-mtp-sycl-2026-10-05">B70: <code>qwen38-27b-q6k-qkv8-mtp-sycl</code>, 2026-10-05</h3>
 <p>Ladder, llama.cpp b10920 SYCL, 100,000-token window, K/V <code>q8_0</code>, a 2,048-token task budget, speculation off, <code>SUITE-1@1</code>.</p>
@@ -171,7 +172,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>24.71 GiB after load; 1.09 GiB of host buffers.</li>
 <li>llama-bench decode / prefill: 21.45 / 1015.51 at depth 0, 19.1 / 762.94 at 8k, 14.6 / 685.4 at 32k, 8.9 / 512.03 at 98,976.</li>
 <li>Far end 8.9 / 624 at 98,855 tokens with 146.5 s to first token; the suite delivered 17.9 / 583.</li>
-<li>Depth probe 3/3 at 98,976 tokens. Counted stages 3/3 (mean wall 888.0 s) and all three reference exercises passed.</li>
+<li>Depth probe 3/3 at 98,976 tokens. Counted stages 3/3 (mean wall 888.0 s) and all three reference exercises passed, from a suite re-run the same day after the ladder&#x27;s own suite failed to grade.</li>
 </ul>
 <h3 id="b70-qwen38-27b-q6k-oq8-sycl-2026-10-05">B70: <code>qwen38-27b-q6k-oq8-sycl</code>, 2026-10-05</h3>
 <p>Ladder, llama.cpp b10920 SYCL, 100,000-token window, K/V <code>q8_0</code>, a 2,048-token task budget, <code>SUITE-1@1</code>.</p>
@@ -208,6 +209,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li><strong><code>qwen38-27b-q6k-oq8-sycl</code>, current run</strong> (2026-11-30, llama.cpp b12815): <code>-ub 512</code>, 28.8 GiB cap, 25.29 GiB peak. An earlier <code>SUITE-1@2</code> run at the same serve settings and image, on 2026-11-29 with the kit at release v0.6.9, passed 2 of 3 counted stages: the backend stage ended with an empty change, so there was nothing to verify. Its three reference exercises passed and its depth probe scored 3/3. The current row&#x27;s 3/3 is one run of two.</li>
 <li><strong>Vulkan against SYCL on Qwen3.8-27B UD-Q6_K</strong> (source: the former operating guide; builds unrecorded): Vulkan decoded about 5.45 tok/s at 893 tokens with about 23 GiB in use; SYCL decoded 21.2 after load. The two readings are not at the same depth.</li>
 <li><strong>AutoRound W4A16 on vLLM:</strong> about 24 tok/s at 100k. Build unrecorded. Source: the former operating guide.</li>
+<li><strong><code>inkling2-mini-iq4nl-vulkan</code>, cooperative matrices</strong> (llama.cpp b12602 Vulkan, 2026-11-21 trial): a matched 8,135-token sweep prefilled at 103 tok/s with <code>GGML_VK_DISABLE_COOPMAT</code> unset and 81 with the disable flag set.</li>
 </ul>
 </main>
 <footer><p>Generated from the repository's page sources and profiles registry.</p></footer>

@@ -29,7 +29,7 @@ This page covers installing, configuring and operating the `local-build` skill d
    git clone <target-repo-url> ~/local-ai/seat
    ```
 
-   **Never** point the seat at a live checkout, a subdirectory, a symlink, or a linked worktree (`git worktree add`). A linked worktree shares `.git` with the live checkout; the guard refuses any tree whose `.git` is not its own directory.
+   **Never** point the seat at a live checkout, a subdirectory, a symlink, or a linked worktree (`git worktree add`). A linked worktree shares `.git` with the live checkout; the guard refuses any tree whose `.git` is not its own directory. Where several projects delegate work, give each its own seat, and do work on the harness itself in a clone of its own.
 
 3. **Warm the dependency cache on the host.** The sandbox mounts `A770B_UV_CACHE` read-only and runs `uv` offline. During a build, the sandbox reaches only the configured model server, through its bridge; verification runs without that bridge or its key. Sandboxed tests use this cache offline; the host launcher may install pinned OpenCode first. Fill the cache once, again with extra package names whenever a brief's test command needs them:
 
@@ -59,7 +59,7 @@ bash <skill-dir>/scripts/local-build.sh doctor
 bash <skill-dir>/scripts/local-build.sh status
 ```
 
-`doctor` checks every prerequisite without taking the run lock or starting a server, prints every `ok`, `WARN` and `MISSING` line, and exits `1` when any line is `MISSING`. Besides the host tools, cache and OpenCode, it checks the envelope and its `.env`, image pinning, that `A770B_GPU_MATCH` matches one device in `nvtop -s`, idle VRAM with the seat's server down (in `inference` mode more than 0.5 GiB in use is `MISSING`), the registry and every profile's model file, overrides that invert two profiles, and the required settings and seat. A card and mode with no registry file yet shows `MISSING registry`; before its first profile that line is expected (see [profiling.html](profiling.html#submitting-a-profile-for-your-card)).
+`doctor` checks every prerequisite without taking the run lock or starting a server, prints every `ok`, `WARN` and `MISSING` line, and exits `1` when any line is `MISSING`. Besides the host tools, cache and OpenCode, it checks the envelope and its `.env`, image pinning, that `A770B_GPU_MATCH` matches one device in `nvtop -s`, idle VRAM with the seat's server down (in `inference` mode more than 0.5 GiB in use is `MISSING`), the registry and every profile's model file, overrides that invert two profiles, and the required settings and seat. In `display` mode a reading of 0.1 GiB or less adds a hint that `inference` mode would serve the inference registry. A card and mode with no registry file yet shows `MISSING registry`; before its first profile that line is expected (see [profiling.html](profiling.html#submitting-a-profile-for-your-card)).
 
 `status` prints the skill and checkout versions, whether a server is up and its `/health` reply, the card, mode, registry, VRAM in use against the cap, configured profiles, paths, whether the card lock is held, any active run, and whether the seat is clean.
 
@@ -109,6 +109,10 @@ bash <skill-dir>/scripts/local-build.sh run [<seat>] <brief.md> --profile <profi
 - `--base-url` must be plain `http://<host>:<port>` or `http://<host>:<port>/v1` (no `https`, credentials, extra path, query or fragment).
 - **llama.cpp, vLLM or SGLang:** omit `--engine`. The harness checks `GET /health` and reads `GET /v1/models` (with the key when present) for the engine named in `owned_by`.
 - **Externally managed Strata (v0.2.16 contract):** pass `--engine strata`; the harness never infers Strata. The URL must use numeric loopback `127.0.0.1`. `harness/strata_attach.py attach` checks with GET requests only that `/health` reports the loaded model and its context, and that `/v1/models` lists it as a text model whose context holds the requested one. It tries anonymous access first and sends the key only on `401` or `403`; in unkeyed mode no key file is created.
+  - The requested id must be one loaded row, itself or through `alias_of`, whose `architecture.output_modalities` names `text`, whose `meta.n_ctx` is positive, and which is the model `/health` has loaded. Both answers need a successful HTTP status.
+  - A caller window above the usable one, the smaller of `max_context` and `meta.n_ctx`, is refused.
+  - `localhost`, `[::1]` and every other host are refused before any request, and the checks read no proxy setting or `curl` configuration.
+  - A capture labels the run `engine: strata (attached)`. A stream that reports no usage is recorded as unmeasured, never as zero.
 
 ## Writing a brief and run specification
 
@@ -172,12 +176,12 @@ bash <skill-dir>/scripts/local-build.sh verify <label_or_patch> [<seat>] [--test
 
 1. **Preflight.** `verify` removes the previous `<label>.verify.md` and `<label>.verify.json`, then refuses when the patch is missing or empty, the seat is not clean, a hidden test is missing, a symlink or over 64 KiB, the patch does not apply, or it would create or retarget a symlink (judged by applying it to a throwaway copy of the index).
 2. **The public phase.** `--test "<cmd>"` wins over the spec's `verify.test`; either runs through `bash -c`. **Never** follow the test runner with `echo` or any command that exits `0` after a failure. With neither, `verify` runs pytest on the `test/*.py` and `tests/*.py` files the patch adds or changes; with none of those and no hidden tests, it refuses.
-3. **The hidden phase.** Hidden tests are copied into `tests/_hidden_<name>` after the patch applies and run only if the public phase passed or there was none. They guard against a model that writes tests to its own reading of the brief; a person still reads the patch.
+3. **The hidden phase.** Hidden tests are copied into `tests/_hidden_<name>` after the patch applies (a patched seat that already has that path is refused) and run only if the public phase passed or there was none. They guard against a model that writes tests to its own reading of the brief; a person still reads the patch.
 4. **The sandbox.** Each phase runs in a fresh sandbox with no model server, bridge or key. With `--timeout`, both phases share one deadline. Where a transient user scope can be created, each phase runs in one so an out-of-memory kill is recorded; otherwise the result records `oom` as `unknown`.
 
 ### Verdict rules
 
-`verify` writes `<label>.verify.md` and `<label>.verify.json` and resets the seat. The verdict never comes from text the tests printed.
+`verify` writes `<label>.verify.md` and `<label>.verify.json` (and a copy of the JSON at `A770B_VERIFY_OUT` when that is set) and resets the seat. The verdict never comes from text the tests printed.
 
 - **`TIMEOUT`** (exit `124`): the `--timeout` deadline expired before or during a phase. A test command that exits `124` on its own is `FAIL`, not `TIMEOUT`.
 - **`INFRA_ERROR`**: preflight, setup or report writing failed; the sandbox process was killed by a signal without a timeout; the sandbox exited before the phase started; or the out-of-memory record could not be written. Nothing was graded; fix the cause and run `verify` again.
@@ -194,6 +198,8 @@ bash <skill-dir>/scripts/local-build.sh stop-run
 ```
 
 `stop-run` signals only a run leader this harness started and verified, and refuses to signal anything it cannot verify. A stopped run is reported as interrupted and is never graded. Wait for the owning `run` to finish, then check its capture and seat status. If the capture failed, keep the seat for inspection before resetting it.
+
+The model's process runs in a process group of its own, under a leader that the harness records. When that leader is killed outright (`SIGKILL`, the out-of-memory killer or a crash), the harness signals the recorded group instead. A few narrow windows stay open, in which no record can end the orphaned process: a kill between starting it and recording it, a record that could not be written, and a reuse of the dead leader's process id while the process still runs. After such a kill, check `status` and the process list before the next run.
 
 **Never** end a run by process name (such as `pkill bwrap` or `killall bwrap`): `bwrap` is also every Flatpak application on the desktop.
 
@@ -321,6 +327,8 @@ Managed Strata runs the pinned Strata v0.2.23 terminal (commit `4560d03793482ef3
 2. **What the harness holds the engine to.** At start and on reuse it compares the running engine's command line with the config: the executable, every configured flag and value, and no `--vram-reserve-mib` or `--kv-resident` the config does not state. A mismatch stops a fresh start; a reused instance is refused and left running. Other flags the terminal adds are recorded in the launch evidence as `engine_args_added`. A config that would make the terminal start a different, model-specific engine in place of a generic `strata` executable is refused. The harness stops the terminal from raising the conversation-cache budget above the engine's own limit; the engine's automatic cache stays on and uses host memory.
 3. **Loopback and one device.** Set `A770B_HOST=127.0.0.1` and `A770B_ONEAPI_DEVICE_SELECTOR=level_zero:<index>`, the single Level Zero device matching the card's PCI id, and clear any ambient `ZE_*`, `UR_*` and SYCL device filter variables.
 4. **One GPU server at a time.** Stop a running builder container before starting managed Strata, and stop Strata before starting a container.
+
+The harness starts the terminal as `python -s -m serve.server` with `--offline`, gives it its own home, settings, profiles and state directories, and switches off saved presets and downloads. The launch evidence records the source revision and the SHA-256 of the engine, tokenizer and config; the server and engine logs are separate. `serve` reuses a running instance only when it is the harness's own launch and matches, and `stop` ends it through the recorded process identity. Note the model artifacts and their checkpoint or revision with your measurements.
 
 ## Reading logs and diagnosing slow runs
 
