@@ -297,7 +297,10 @@ getent group render; getent group video</code></pre></li>
 <h2 id="reading-logs-and-diagnosing-slow-runs">Reading logs and diagnosing slow runs</h2>
 <h3 id="where-to-look">Where to look</h3>
 <p><code>&lt;label&gt;.task.md</code> keeps request timings and token counts only. Device and kernel lines are in the container log (<code>docker logs</code>, or <code>$A770B_DATA/logs/llamacpp-a770.log</code> after <code>stop</code>), in <code>$A770B_DATA/results/serve-&lt;profile&gt;-&lt;stamp&gt;.evidence.json</code>, in the Strata server and engine logs under <code>$A770B_DATA/logs/</code>, and in llama-bench output from <code>bash harness/serve_compose.sh bench -- -m /models/&lt;file.gguf&gt; -ngl 99 -c &lt;ctx&gt; -n 128</code> (run with the server stopped).</p>
-<p>Run device diagnostics with the resolved builder environment and the same pinned image and runtime initialization as the profile; for SYCL, keep the oneAPI initialization. Confirm that the device list names the intended card before benchmarking.</p>
+<p>Run device diagnostics with the resolved builder environment and the same pinned image as the profile. To list the devices that image sees, run llama-bench through the same script, which applies the image trust check first (with the server stopped; name the envelope of the backend you mean):</p>
+<pre><code>A770B_COMPOSE_FILE=&quot;$PWD/compose/a770-vulkan.yaml&quot; bash harness/serve_compose.sh bench -- --list-devices
+A770B_COMPOSE_FILE=&quot;$PWD/compose/a770-sycl.yaml&quot; bash harness/serve_compose.sh bench -- --list-devices</code></pre>
+<p>Confirm that the device list names the intended card before benchmarking.</p>
 <h3 id="what-llamacpp-logs-say-on-intel-arc">What llama.cpp logs say on Intel Arc</h3>
 <ul>
 <li><strong>Device list:</strong> <code>Vulkan0</code> or <code>SYCL0</code> must name the builder card. If the list is empty or names the desktop GPU, stop: the DRM nodes or <code>A770B_VK_DEVICE_SELECT</code> are wrong.</li>

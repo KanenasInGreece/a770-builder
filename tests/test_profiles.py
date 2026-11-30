@@ -3545,22 +3545,16 @@ def test_snippet_sentence_names_the_8k_depth_on_a_quoted_speed():
 
 
 def _unlabeled_readme_measures(text: str) -> list[str]:
-    """Sentences in README.md, outside the catalogue, that state a speed, a memory size, or a time in
+    """Sentences in README.md that state a speed, a memory size, or a time in
     seconds without a depth or context cue in that same sentence.
 
     Known limits. A sentence is the text between '. ' (a period and a space), after line breaks are turned
     into spaces, so a figure and its cue have to share that span. The units are only tok/s, GiB, and the
     word seconds: minutes, milliseconds, a bare s, GB, and MiB are not checked. A cue is a number followed
     by k, -token, or tokens, or the word window, context, or depth, anywhere in the sentence. One cue covers
-    every figure in the sentence; the cue is not checked to belong to the same measurement. The catalogue
-    block is removed first. Versions and counts that do not use those units are ignored.
+    every figure in the sentence; the cue is not checked to belong to the same measurement. Versions and
+    counts that do not use those units are ignored.
     """
-    text = re.sub(
-        r"<!-- catalogue:begin -->.*?<!-- catalogue:end -->",
-        " ",
-        text,
-        flags=re.S,
-    )
     measured = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:tok/s|GiB|seconds)\b", re.I)
     cue = re.compile(
         r"\d[\d,]*(?:\.\d+)?\s*(?:k\b|-token\b|tokens\b)|\b(?:window|context|depth)\b",

@@ -107,7 +107,6 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>Its job directory is mode <code>0700</code> and its files <code>0600</code>. The runner refuses a symlink in the job path and at the files it writes there, checking each path and its parent before it opens it.</li>
 <li><code>--api-key</code> in <code>--extra</code> or in a profile&#x27;s <code>extra</code> is refused. Authentication stays in the harness&#x27;s key file, and the runner puts no key on a command line, in <code>job.json</code>, in the report or in the launch arguments.</li>
 <li>The runner does not record its environment. It does record what it was given, such as the hook paths and the profiles file.</li>
-<li><code>qualify.sh</code> and its Python helpers use no <code>eval</code>. The shared settings loader they source, <code>harness/env.sh</code>, does, on assignments the harness produces; your <code>builder.env</code> files are shell and run as such.</li>
 <li><code>qualify stop</code> signals a running runner only when its process id, start time and command line match the job.</li>
 <li>The <code>A770B_QUALIFY_PRE</code> and <code>A770B_QUALIFY_POST</code> hooks run as you, outside the sandbox.</li>
 </ul>

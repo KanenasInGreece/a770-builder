@@ -336,7 +336,14 @@ The harness starts the terminal as `python -s -m serve.server` with `--offline`,
 
 `<label>.task.md` keeps request timings and token counts only. Device and kernel lines are in the container log (`docker logs`, or `$A770B_DATA/logs/llamacpp-a770.log` after `stop`), in `$A770B_DATA/results/serve-<profile>-<stamp>.evidence.json`, in the Strata server and engine logs under `$A770B_DATA/logs/`, and in llama-bench output from `bash harness/serve_compose.sh bench -- -m /models/<file.gguf> -ngl 99 -c <ctx> -n 128` (run with the server stopped).
 
-Run device diagnostics with the resolved builder environment and the same pinned image and runtime initialization as the profile; for SYCL, keep the oneAPI initialization. Confirm that the device list names the intended card before benchmarking.
+Run device diagnostics with the resolved builder environment and the same pinned image as the profile. To list the devices that image sees, run llama-bench through the same script, which applies the image trust check first (with the server stopped; name the envelope of the backend you mean):
+
+```bash
+A770B_COMPOSE_FILE="$PWD/compose/a770-vulkan.yaml" bash harness/serve_compose.sh bench -- --list-devices
+A770B_COMPOSE_FILE="$PWD/compose/a770-sycl.yaml" bash harness/serve_compose.sh bench -- --list-devices
+```
+
+Confirm that the device list names the intended card before benchmarking.
 
 ### What llama.cpp logs say on Intel Arc
 

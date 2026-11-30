@@ -82,7 +82,6 @@ A detached [qualification job](profiling.html#profiling-with-qualify) runs with 
 - Its job directory is mode `0700` and its files `0600`. The runner refuses a symlink in the job path and at the files it writes there, checking each path and its parent before it opens it.
 - `--api-key` in `--extra` or in a profile's `extra` is refused. Authentication stays in the harness's key file, and the runner puts no key on a command line, in `job.json`, in the report or in the launch arguments.
 - The runner does not record its environment. It does record what it was given, such as the hook paths and the profiles file.
-- `qualify.sh` and its Python helpers use no `eval`. The shared settings loader they source, `harness/env.sh`, does, on assignments the harness produces; your `builder.env` files are shell and run as such.
 - `qualify stop` signals a running runner only when its process id, start time and command line match the job.
 - The `A770B_QUALIFY_PRE` and `A770B_QUALIFY_POST` hooks run as you, outside the sandbox.
 

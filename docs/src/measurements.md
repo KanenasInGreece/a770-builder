@@ -4,7 +4,7 @@ This page keeps measurements that have no registry field: the evidence and histo
 
 ## How to read this page
 
-- **Sources.** Unless an entry names another, the source is the former model ledger, [config/models.md at commit `e1dff43`](https://github.com/KanenasInGreece/a770-builder/blob/e1dff43/config/models.md). "The former operating guide" is the operating guide that this documentation replaced. The [replaced measurements](#replaced-measurements-of-current-profiles) come from the [model ledger as released in v0.6.9](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.9/config/models.md), the [model ledger at commit `cb3b319`](https://github.com/KanenasInGreece/a770-builder/blob/cb3b319/config/models.md) (the A770 27B and B70 Q6_K rows) and the [B70 registry as released in v0.6.8](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.8/config/registry/b70.inference.json). Commits and release tags cited are from the repository's history.
+- **Sources.** Unless an entry names another, the source is the former model ledger, [config/models.md at commit `e1dff43`](https://github.com/KanenasInGreece/a770-builder/blob/e1dff43/config/models.md). "The former operating guide" is the operating guide that this documentation replaced, [docs/OPERATING.md at commit `cb3b319`](https://github.com/KanenasInGreece/a770-builder/blob/cb3b319/docs/OPERATING.md). The [replaced measurements](#replaced-measurements-of-current-profiles) come from the [model ledger as released in v0.6.9](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.9/config/models.md), the [model ledger at commit `cb3b319`](https://github.com/KanenasInGreece/a770-builder/blob/cb3b319/config/models.md) (the A770 27B and B70 Q6_K rows) and the [B70 registry as released in v0.6.8](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.8/config/registry/b70.inference.json). Commits and release tags cited are from the repository's history.
 - **Dates.** A measurement date is given only where a source records one; otherwise it is "date unrecorded", and the first commit that published the measurement is named instead.
 - **Speeds** are decode / prefill in tokens per second unless labelled otherwise, each with the prompt depth it was measured at.
 - **Instruments.** `seat: Shared_Memory@3c8e2bb` is the earlier single-task instrument; `SUITE-1@<kit_version>` is the kit ([kit-tests.html](kit-tests.html#kit_version-and-comparability)). Results compare only within one instrument and one card and build.
@@ -188,11 +188,18 @@ Dates are unrecorded unless stated.
 - **Prompt sizing in the harness of that date:** a sweep that sized prompts at four bytes a token sent 12,718 tokens when asked for 8,000; prompts are now sized in real tokens.
 - **Context cost of a run** (source: the former operating guide): OpenCode's opening request was about 5.4k tokens with the seat's `AGENTS.md` set aside and about 32k with it in place; a 17k-token prefill cost the 9B 37 s and the 27B 4 minutes.
 
+- **How the display cap of this trial was derived** (source: the former operating guide): the cap is measured after load. On a card that also draws the desktop, the desktop's share was summed from `nvtop -s` with something drawing the card (a playing video is enough), counting every process that is not the server. On this A770 it came to 1.0 GiB, so the cap ran at 14.1 GiB in `builder.display.env`. That headroom admitted the IQ3_S file at 114,688 tokens (13.78 GiB after load, 14.21 peak during a 32k prompt); `qwen35-9b-q4km-vulkan` at 262,144 served loads at 10.35 GiB.
+
 ### Arc A770, inference (llama.cpp b10805 Vulkan, `seat: Shared_Memory@3c8e2bb` unless named)
 
+- **How the 15.3 GiB inference cap was derived** (source: the former operating guide): the free card reported 15.9 GiB total and 0.08 GiB used besides the server, and prefill growth above the after-load reading measured 0.04 to 0.3 GiB under `-ub 512`. The cap is 15.9 less a 0.3 GiB growth allowance and a 0.3 GiB reserve. A cap is raised only after a fresh measurement.
 - **`qwen35-9b-q4km-vulkan`:** 43.7 / 439 at 8k and 11.6 / 147 at 100k; 626 s to first token on the 100k prompt; task 6 tests, 122 s (instruct line); on `SUITE-1@1`, 1 of 3 counted stages (backend). The registry row holds a later llama-bench reading (build b10902) and a later suite run.
 - **`qwen38-27b-iq3s-vulkan`, September measurement** (published `14667a0`, 2026-09-08): 14.82 GiB peak during a 32k prompt; task 10 tests in 546 s under its card line (temperature 1.0, top_p 0.95), and 5 tests in 664 s at the client's temperature 0. The quantiser's own card puts this file at 100.2% of BF16.
 - **`qwen38-27b-iq3s-vulkan`, current run** (2026-11-29 17:22 UTC to 2026-11-30, llama.cpp b11870, full-vulkan container): load 172 s; 15.04 GiB peak under a 15.3 GiB cap (whole-card percentage times the card total).
+
+### A full test suite inside the sandbox
+
+Source: the former operating guide; date, card and repository unrecorded. On a repository of about 3,800 tests the full suite took 144 seconds inside the sandbox: the first attempt was cut at the model's 120-second shell limit, and 17 tests that depend on the host's environment failed there while passing on the host. This is why a brief names only the test files its change touches ([running.html](running.html#brief-rules)).
 
 ### Arc Pro B70 (llama.cpp b10920 SYCL unless named)
 
