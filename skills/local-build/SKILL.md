@@ -78,9 +78,9 @@ Details of every command, attaching and configuration: `<project>/docs/src/runni
 
 Judge the result by the capture and `verify`, never by an exit code or the model's own test line.
 
-**Time.** A run is never failed for taking long: `run`, `verify` and `qualify` set no clock of their own. `--timeout` or a
-spec `"timeout"` is an optional limit that you choose; leave it out unless the user asks for one. To end something that
-hangs, use `stop-run`, `stop` or `qualify stop <job>` (`<project>/docs/src/running.md`, "Time limits").
+**Time.** A run is never failed for taking long: `run`, `verify` and `qualify` set no clock of their own, though the
+`qualify` watchdog still stops a kit stage that makes no progress. `--timeout` or a spec `"timeout"` is an optional limit
+that you choose; leave it out unless the user asks for one. To end something that hangs, use `stop-run`, `stop` or `qualify stop <job>` (`<project>/docs/src/running.md`, "Time limits").
 
 ### Run specification (optional)
 
@@ -113,7 +113,8 @@ card for hours, so agree the timing with the user. It never adds a profile; its 
 
 3. Follow it with `qualify status [job]`, `qualify list` or `qualify wait <job>`. `wait --timeout <s>` limits only the
    waiting (exit 124); the job goes on.
-4. Read `qualify result <job>` (`--json` for the record): exit 0 finished, 3 still running, 4 failed, stopped or lost.
+4. Read `qualify result <job>`: exit 0 finished, 3 still running, 4 failed, stopped or lost. Those running and finished
+   codes apply without `--json`; `--json` (the record) exits 4 while `result.json` does not exist yet, even mid-run.
 5. `qualify export <job> [--out <file>]` writes a registry row and a list of the fields a person must fill. `--out` must
    be outside the project.
 

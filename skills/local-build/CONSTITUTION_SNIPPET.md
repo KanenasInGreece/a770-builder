@@ -7,7 +7,8 @@ YOUR OWN skill directory before using it. `local-build.sh menu` lists this machi
 adds which engines are usable, which profiled weights are missing and which weights have no profile.
 <!-- local-build:installed:begin -->
 <!-- local-build:installed:end -->
-Delegate: `bash <your-skill-dir>/local-build/scripts/local-build.sh run [<seat>] <brief.md> --profile <name> [--spec <spec.json>]`.
+Delegate: `bash <your-skill-dir>/local-build/scripts/local-build.sh run [<seat>] <brief.md> [--profile <name>] [--spec <spec.json>]`
+(the profile comes from `--profile` or `"profile"` in the spec).
 Profile unattended: `bash <your-skill-dir>/local-build/scripts/local-build.sh qualify start --engine <llama|llama.cpp|vllm|sglang|strata> --model <name>`,
 then `qualify result <job>` and `qualify export <job>`.
 Judge a delegated result by the capture (`$A770B_DATA/results/<label>.task.md`, by default under `~/local-ai`) and by
