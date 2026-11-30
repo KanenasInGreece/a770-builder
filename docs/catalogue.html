@@ -177,7 +177,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <h3 id="strata">Strata</h3>
 <ul>
 <li><strong>Offers:</strong> a native SYCL engine for tiered device-and-host execution of large mixture-of-experts GGUFs: experts that do not fit on the card are mirrored in pinned host RAM. The harness runs it managed on the host, or attaches to an external loopback endpoint.</li>
-<li><strong>Cards:</strong> the B70.</li>
+<li><strong>Cards:</strong> the measured profile is on the B70. An A770 16 GB has been tried and has no profile.</li>
 <li><strong>Watch for:</strong>
 <ul>
 <li>One request at a time (<code>parallel</code> 1). Engine flags belong in the prepared JSON config, never in <code>extra</code>.</li>
@@ -185,6 +185,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>The Level Zero selector must be the single indexed device matching the builder card; ambient Level Zero and SYCL filters must be cleared (<a href="running.html#managed-native-strata-engine-strata">running.html</a>).</li>
 <li>Strata&#x27;s own Intel guide calls for <code>--spec 2</code> or higher with native IQ packs; a draft setting is part of the measured configuration.</li>
 <li>Pinned host memory comes out of system RAM, so set the host <code>MemAvailable</code> floor and run under a memory scope with a hard limit.</li>
+<li>On an A770 16 GB, one trial loaded a 55 GiB IQ1_M model on a 30 GiB host only with 19.45 GiB of experts pinned in host memory and <code>A770B_MIN_AVAIL_MB=2048</code>, below the 20000 default. It decoded about 5.5 tokens a second and passed two of the three counted kit stages (<a href="measurements.html#trials-without-a-rejection-ruling">measurements.html</a>).</li>
 </ul></li>
 </ul>
 <h2 id="operating-notes-for-particular-combinations">Operating notes for particular combinations</h2>

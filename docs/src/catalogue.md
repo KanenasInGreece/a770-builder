@@ -90,13 +90,14 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
 ### Strata
 
 - **Offers:** a native SYCL engine for tiered device-and-host execution of large mixture-of-experts GGUFs: experts that do not fit on the card are mirrored in pinned host RAM. The harness runs it managed on the host, or attaches to an external loopback endpoint.
-- **Cards:** the B70.
+- **Cards:** the measured profile is on the B70. An A770 16 GB has been tried and has no profile.
 - **Watch for:**
   - One request at a time (`parallel` 1). Engine flags belong in the prepared JSON config, never in `extra`.
   - The harness runs one pinned terminal version and refuses configs that leave the card or the engine choice to the terminal ([running.html](running.html#managed-native-strata-engine-strata)).
   - The Level Zero selector must be the single indexed device matching the builder card; ambient Level Zero and SYCL filters must be cleared ([running.html](running.html#managed-native-strata-engine-strata)).
   - Strata's own Intel guide calls for `--spec 2` or higher with native IQ packs; a draft setting is part of the measured configuration.
   - Pinned host memory comes out of system RAM, so set the host `MemAvailable` floor and run under a memory scope with a hard limit.
+  - On an A770 16 GB, one trial loaded a 55 GiB IQ1_M model on a 30 GiB host only with 19.45 GiB of experts pinned in host memory and `A770B_MIN_AVAIL_MB=2048`, below the 20000 default. It decoded about 5.5 tokens a second and passed two of the three counted kit stages ([measurements.html](measurements.html#trials-without-a-rejection-ruling)).
 
 ## Operating notes for particular combinations
 
