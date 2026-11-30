@@ -1136,6 +1136,7 @@ def test_kit_budget_uses_the_selected_row_not_a_larger_stage(kit_env, tmp_path, 
     )
     assert plan["window"]["kit_tokens"] == 400
     assert plan["window"]["kit_source"] == "requests.max_prompt_tokens"
+    assert plan["window"]["row_peak_tokens"] == 400
     bare = _min_row("vllm")
     bare["measured_tasks"] = {
         "s1-frontend": {"quality": "pass", "wall_s": 10, "context_tokens": 850607, "thinking": "off"},
@@ -1157,6 +1158,127 @@ def test_kit_budget_uses_the_selected_row_not_a_larger_stage(kit_env, tmp_path, 
                 "s1-frontend",
             ]
         )
+
+
+def _peak_row(peak):
+    row = _min_row("vllm")
+    row["requests"] = {
+        "max_prompt_tokens": peak,
+        "max_completion_tokens": 32,
+        "length_stops": 0,
+        "prefill_tps": None,
+        "decode_tps": None,
+        "source": "suite",
+    }
+    return row
+
+
+def _window_env(monkeypatch, counted=None, declared=None):
+    """ctx 16384 with an output limit of 8192: the usable window is 8192."""
+    monkeypatch.delenv("A770B_OUTPUT_TOKENS", raising=False)
+    monkeypatch.delenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", raising=False)
+    if declared is not None:
+        monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", str(declared))
+    figure = (None, "") if counted is None else (counted, "tokenized")
+    monkeypatch.setattr(ql, "_tokenize_kit", lambda _stages, _tokenizer: figure)
+
+
+@pytest.mark.parametrize("source", ["declared", "tokenized"])
+def test_window_admits_a_kit_that_fills_the_usable_window(monkeypatch, source):
+    _window_env(monkeypatch, **{"declared" if source == "declared" else "counted": 8192})
+    plan = ql.window_plan(16384, None)
+    assert plan["usable"] == 8192
+    assert plan["action"] == "ok"
+    assert plan["headroom_left"] == 0
+    assert plan["row_peak_tokens"] is None
+    assert "recorded peak" not in plan["message"]
+    assert "need" not in plan and "headroom_ratio" not in plan
+
+
+@pytest.mark.parametrize("source", ["declared", "tokenized"])
+def test_window_refuses_a_kit_above_the_usable_window(monkeypatch, source):
+    _window_env(monkeypatch, **{"declared" if source == "declared" else "counted": 8193})
+    # A small recorded peak does not rescue it.
+    plan = ql.window_plan(16384, None, [], _peak_row(100))
+    assert plan["action"] == "refuse"
+    assert plan["kit_tokens"] == 8193
+    assert plan["headroom_left"] == -1
+    assert plan["row_peak_tokens"] == 100
+    assert "cannot hold the kit prompt 8193" in plan["message"]
+    assert "recorded peak prompt is 100 (never refuses)" in plan["message"]
+
+
+def test_window_prefers_the_declared_then_the_tokenized_figure(monkeypatch):
+    _window_env(monkeypatch, counted=3000, declared=2000)
+    plan = ql.window_plan(16384, None, [], _peak_row(4000))
+    assert (plan["kit_tokens"], plan["kit_source"]) == (2000, "A770B_QUALIFY_KIT_PROMPT_TOKENS")
+    _window_env(monkeypatch, counted=3000)
+    plan = ql.window_plan(16384, None, [], _peak_row(4000))
+    assert (plan["kit_tokens"], plan["kit_source"]) == (3000, "tokenized")
+    assert plan["row_peak_tokens"] == 4000
+
+
+@pytest.mark.parametrize("source", ["declared", "tokenized"])
+def test_window_peak_above_usable_does_not_refuse_a_kit_that_fits(monkeypatch, source):
+    _window_env(monkeypatch, **{"declared" if source == "declared" else "counted": 8000})
+    plan = ql.window_plan(16384, None, [], _peak_row(9000))
+    assert plan["action"] == "ok"
+    assert plan["kit_tokens"] == 8000
+    assert plan["headroom_left"] == 192
+    assert plan["row_peak_tokens"] == 9000
+    assert "recorded peak prompt is 9000, above the usable window" in plan["message"]
+
+
+def test_window_without_a_count_admits_a_peak_above_usable(monkeypatch):
+    _window_env(monkeypatch)
+    plan = ql.window_plan(16384, None, [], _peak_row(9000))
+    assert plan["action"] == "ok"
+    assert (plan["kit_tokens"], plan["kit_source"]) == (9000, "requests.max_prompt_tokens")
+    assert plan["headroom_left"] == -808
+    assert plan["row_peak_tokens"] == 9000
+    assert "recorded peak prompt is 9000, above the usable window" in plan["message"]
+    assert "holds" not in plan["message"]
+
+
+def test_window_with_no_figure_is_unknown(monkeypatch):
+    _window_env(monkeypatch)
+    plan = ql.window_plan(16384, None, [], _min_row("vllm") | {"requests": None})
+    assert plan["action"] == "unknown"
+    assert plan["kit_tokens"] is None
+    assert plan["headroom_left"] is None
+    assert plan["row_peak_tokens"] is None
+
+
+@pytest.mark.parametrize(
+    "counted,peak,expected",
+    [(8000, 9000, "pass"), (None, 8000, "pass"), (None, 9000, "unknown"), (8193, 100, "fail")],
+)
+def test_window_hold_check_follows_the_admission(kit_env, tmp_path, monkeypatch, counted, peak, expected):
+    plan = ql.build_plan(_gguf_args())
+    _window_env(monkeypatch, counted=counted)
+    plan["window"] = ql.window_plan(16384, None, [], _peak_row(peak))
+    job = _job(tmp_path, plan)
+    (job / "evidence" / "collected.json").write_text(json.dumps({"statistics": _stats()}))
+    result = ql.summarise(str(job))
+    check = _check_named(result, "usable-window-holds-kit")
+    assert check["result"] == expected
+    assert result["window"]["row_peak_tokens"] == peak
+    assert result["headroom_left"] == plan["window"]["headroom_left"]
+
+
+def test_window_hold_check_reads_an_older_job(kit_env, tmp_path):
+    plan = ql.build_plan(_gguf_args())
+    plan["window"] = {
+        "served_ctx": 16384, "output_limit": 8192, "usable": 8192,
+        "kit_tokens": 1000, "kit_source": "requests.max_prompt_tokens",
+        "headroom_ratio": 0.25, "need": 1250, "headroom_left": 7192,
+        "action": "ok", "message": "recorded",
+    }
+    job = _job(tmp_path, plan)
+    (job / "evidence" / "collected.json").write_text(json.dumps({"statistics": _stats()}))
+    result = ql.summarise(str(job))
+    assert _check_named(result, "usable-window-holds-kit")["result"] == "pass"
+    assert result["headroom_left"] == 7192
 
 
 def test_engine_thinking_kv_and_backend_errors(kit_env, tmp_path):
