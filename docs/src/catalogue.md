@@ -67,7 +67,7 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
   - SYCL prints no `matrix cores:` line. The CPU backend always loads beside it; that is not CPU decode. llama-bench JSON (`backends`, `n_gpu_layers`) is the proof the GPU ran.
   - On the A770, the September 2026 measurement found the SYCL server segfaulting on windows above 100,000; the current SYCL row serves a larger one ([measurements.html](measurements.html#a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15)).
   - A row's `measured_on` can name a newer llama.cpp build than the base image the envelope example names ([below](#qwen38-27b-ud-q6_k-on-sycl-b70-qwen38-27b-udq6k-sycl)).
-  - On the B70, a SYCL comparison of Inkling 2 Mini selected XMX GEMM and failed during a 24k-token prompt at a `GET_ROWS` kernel integer-range limit.
+  - On the B70, an earlier SYCL build selected XMX GEMM for Inkling 2 Mini and failed during a 24k-token prompt at a `GET_ROWS` kernel integer-range limit. A b12815 screening on 2026-11-30 served it at 65,536 tokens and measured an 8k prompt far slower than Vulkan; it did not repeat the 24k prompt (see [measurements.html](measurements.html#trials-without-a-rejection-ruling)).
 
 ### vLLM
 
@@ -117,31 +117,30 @@ Serve with flash attention off and V at `f16`. Ask it precise questions about a 
 
 Use the pinned [ggml-org GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/db61c5b492a6a034d986328d28274af0a439aa6c) and the pinned [model tokenizer](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/ed40e7da625f594fc9c4990f5f66be24873c22d7). Put the GGUF in `A770B_MODELS` and the pinned `tokenizer.json` in its own directory named by `A770B_TOKENIZER_DIR`.
 
-The B70 Inkling measurement used a dedicated Vulkan image (llama.cpp b12602, commit `418fe97b5`) with a different cooperative-matrix setting from the harness default. Keep such an image specific to this measured combination. Use the row's build and kernel evidence.
+The B70 Inkling measurement used a dedicated Vulkan image (llama.cpp b12855, commit `9a278b02b`) with a different cooperative-matrix setting from the harness default. Keep such an image specific to this measured combination. Use the row's build and kernel evidence.
 
-The image was a derivative of `ghcr.io/ggml-org/llama.cpp@sha256:b5e3a86d6b52792f8845fcd03366b5e04bd6460c7c936660365ca3fc835f930c` (amd64): the compromised certificates are removed from pip's vendored bundle, and a wrapper unsets `GGML_VK_DISABLE_COOPMAT` before it runs the original server, so the setting applies to this image only. Save this as `Dockerfile.inkling`:
+The image was a derivative of `ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824` (amd64): the compromised certificates are removed from both `certifi` bundles in the image, and wrappers for `llama-server` and `llama-bench` unset `GGML_VK_DISABLE_COOPMAT` before they run the originals, so the setting applies to this image only. Save this as `Dockerfile.inkling`:
 
 ```dockerfile
-FROM ghcr.io/ggml-org/llama.cpp@sha256:b5e3a86d6b52792f8845fcd03366b5e04bd6460c7c936660365ca3fc835f930c
+FROM ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824
 USER root
 COPY compose/ca-trust-check.sh /tmp/ca-trust-check.sh
 RUN set -eu; . /tmp/ca-trust-check.sh; \
-    pem=/usr/lib/python3/dist-packages/pip/_vendor/certifi/cacert.pem; \
-    ca_strip_refused "$pem" /tmp/clean-ca.pem; \
-    cat /tmp/clean-ca.pem > "$pem"; \
-    rm -f /tmp/clean-ca.pem /tmp/ca-trust-check.sh
-RUN mv /app/llama-server /app/llama-server-real; \
-    printf '%s\n' '#!/bin/sh' 'unset GGML_VK_DISABLE_COOPMAT' \
-      'exec /app/llama-server-real "$@"' > /app/llama-server; \
-    chmod 755 /app/llama-server
+    for pem in /usr/lib/python3/dist-packages/pip/_vendor/certifi/cacert.pem /usr/local/lib/python3.14/dist-packages/certifi/cacert.pem; do \
+      ca_strip_refused "$pem" /tmp/clean-ca.pem; cat /tmp/clean-ca.pem > "$pem"; rm -f /tmp/clean-ca.pem; \
+    done; \
+    rm -f /tmp/ca-trust-check.sh
+RUN set -eu; for b in llama-server llama-bench; do mv /app/$b /app/$b-real; \
+    printf '%s\n' '#!/bin/sh' 'unset GGML_VK_DISABLE_COOPMAT' "exec /app/$b-real \"\$@\"" > /app/$b; \
+    chmod 755 /app/$b; done
 ```
 
 Build it from the repository root and serve the profile with it; the harness still scans the whole image before it starts it ([security.html](security.html#image-trust-checks)):
 
 ```bash
-docker build --network none -f Dockerfile.inkling -t inkling-vulkan:b12602 .
+docker build --network none -f Dockerfile.inkling -t inkling-vulkan:b12855 .
 export A770B_CARD=b70 A770B_CARD_MODE=inference
-export A770B_LLAMA_IMAGE=inkling-vulkan:b12602
+export A770B_LLAMA_IMAGE=inkling-vulkan:b12855
 export A770B_TOKENIZER_DIR=/path/to/inkling-tokenizer
 bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan
 ```
