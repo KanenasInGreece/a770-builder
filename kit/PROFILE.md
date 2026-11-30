@@ -19,6 +19,7 @@ reads, not code it executes.
 The kit's own designated first row is the inference `qwen38-27b-iq3s-vulkan` profile: its grading against `kit/SUITE.md` is what
 re-judges the design set by the earlier, sibling-repository instrument, so it is the row this document reproduces
 throughout, abridged to its fields with one gloss each, real values, unedited:
+This example is historical: it shows the row under the earlier seat instrument, not as the registry holds it today.
 
 ```json
 {
@@ -48,8 +49,8 @@ the parameter count · `ctx` the window served · `useful_ctx` the served window
 `capability` the model's own public benchmark numbers · `use_for` what the ladder showed the row is good for.
 Added by `card`, never stored in the file: `"builder_class": true` (the task test passes — a `suite` at 80
 percent or better, else `task_t1` reads pass; the useful window and speed are recorded, not gates) and `"comparable_with": {"instrument": "seat: Shared_Memory@3c8e2bb", "measured_on": "Arc A770 16 GB,
-llama.cpp b10805 Vulkan", "profiles": ["qwen35-9b-q4km-vulkan"]}` (the other inference row shares this row's exact
-`instrument` AND `measured_on` today).
+llama.cpp b10805 Vulkan", "profiles": ["qwen35-9b-q4km-vulkan"]}` (the card's reading in the row's earlier state under
+the seat instrument, not today's).
 
 Besides the fields shown above, every row also carries `architecture` (a one-line prose description — attention
 shape, KV head count, block count), `params_b` (total/active parameters in billions), `extra` (the exact server
@@ -208,6 +209,8 @@ reviewer's rubric scores (one rubric, one reviewer profile, pinned per run — a
 instrument).
 
 ## 5. Reading a row
+
+This reading is historical: it describes the §1 example, not the row the registry holds today.
 
 Read the card in §1 plainly: this row builds under its own served line at 8.8 tokens a second at the mouth of the
 window and 6.2 by 32k, holds a useful 98,304 tokens by the legacy four-tokens-a-second rule, clears `builder_class` on

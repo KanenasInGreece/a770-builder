@@ -128,8 +128,8 @@ own registry, the single source of every profile's numbers — `config/registry/
 what is actually configured on this machine for the mode it is running in, `--served` layered over the environment.
 A card with no registry file is not an error: it shows one line ("no measured models for card … — climb one with
 ladder.sh") until its first row is pasted. Numbers in the tables below are properties of this card, build and
-quantisation, not of the models in general, measured with llama.cpp b10805 and the Vulkan backend, on the
-qualification task.
+quantisation, not of the models in general, and each registry row's `measured_on` names the engine and backend it
+was measured with, and the build where the row records one.
 
 A `builder.env` (or the environment) that names one card's `A770B_<CARD>_MODEL` as another card's file inverts the two
 cards silently — the environment wins over the registry. `local-build.sh doctor` reports it, and `local-build.sh
@@ -175,8 +175,8 @@ is why it is set aside. Every file the model reads lands in that window, and a 1
 | profile | model | window (useful) | VRAM | decode / prefill at 8k | use for |
 |---|---|---|---|---|---|
 | qwen35-9b-q4km-vulkan | Qwen3.5-9B-Q4_K_M.gguf | 262,144 (~262k) | 9.49 GiB at 262,144 served | 43.7 / 439 tok/s | Every ordinary change, tests from a specification, and a read up to its whole window at above five tokens a second; the depth probe is exact at 100k. |
-| qwen38-27b-iq3s-vulkan | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 196,608 (~98k) | 14.62 GiB at 196,608 served | 7.9 / 71 tok/s at 8k | A deliverable larger than its brief, tests from an unfamiliar module, a change touching several files: the best-written output here, at eight tokens a second; useful to about 98k by the legacy four-tokens-a-second rule, so a long read costs minutes per 10k tokens. |
-| qwen38-27b-iq3s-sycl | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 122,880 (~122k) | 13.76 GiB at 122,880 served (whole-card percentage times the card total) | 12.97 / 547 tok/s | The 27B served in the SYCL container (`A770B_SERVE=compose`, `compose/a770-sycl.yaml`) with q4_0 KV, measured at reasoning effort low with no thinking cap; 32,000-token output limit, 90,880 usable; decode 5.9 tok/s at 100k; `SUITE-1@2` 3/3 counted stages and all references, not compared with the `SUITE-1@1` rows above. |
+| qwen38-27b-iq3s-vulkan | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 196,608 (~196k) | 14.72 GiB at 196,608 served (whole-card percentage times the card total) | 6.42 / 116 tok/s at 8k | The 27B served in the Vulkan container (`compose/a770-vulkan.yaml`) with q4_0 KV, measured at reasoning effort low with no thinking cap; 32,000-token output limit, 164,608 usable; slow: decode 2.9 tok/s at 100k, 2302 s to the first token of the 99,875-token request, counted stages 1092 to 6361 s; `SUITE-1@2` 3/3 counted stages and all references. |
+| qwen38-27b-iq3s-sycl | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 122,880 (~122k) | 13.76 GiB at 122,880 served (whole-card percentage times the card total) | 12.97 / 547 tok/s | The 27B served in the SYCL container (`A770B_SERVE=compose`, `compose/a770-sycl.yaml`) with q4_0 KV, measured at reasoning effort low with no thinking cap; 32,000-token output limit, 90,880 usable; decode 5.9 tok/s at 100k; `SUITE-1@2` 3/3 counted stages and all references; compared only with rows sharing both its instrument and its `measured_on`, which neither row above does. |
 
 `useful_ctx` is the served context (`prefill-absorb-v1`). A failed depth probe still caps a measured window at
 8,000, and an unanswered probe leaves the field unset. Decode speed is recorded and does not set the window.
