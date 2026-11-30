@@ -434,6 +434,34 @@ def test_a_system_python_without_certifi_does_not_end_the_search(tmp_path: Path)
     assert result.stdout.strip() == str(clean)
 
 
+def test_the_local_system_python_is_asked_before_the_distribution_one(tmp_path: Path) -> None:
+    first = _cert(tmp_path, "first.pem", "Example First")
+    second = _cert(tmp_path, "second.pem", "Example Second")
+    result = _run_certifi_search(
+        tmp_path, {"/usr/local/bin/python3": first, "/usr/bin/python3": second},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(first)
+
+
+@pytest.mark.parametrize("venv", ["/opt/venv/bin/python3", "/root/.venv/bin/python3"])
+@pytest.mark.parametrize("broken", ["dangling", "not executable"])
+def test_an_unusable_virtualenv_interpreter_leaves_the_system_fallback(
+    tmp_path: Path, venv: str, broken: str,
+) -> None:
+    interpreter = tmp_path / "image" / venv.lstrip("/")
+    interpreter.parent.mkdir(parents=True)
+    if broken == "dangling":
+        interpreter.symlink_to(tmp_path / "gone")
+    else:
+        interpreter.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        interpreter.chmod(0o644)
+    clean = _cert(tmp_path, "clean.pem", "Example Keep")
+    result = _run_certifi_search(tmp_path, {"/usr/bin/python3": clean})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(clean)
+
+
 def test_a_dirty_system_certifi_is_stripped_before_it_is_used(tmp_path: Path) -> None:
     dirty, keep, drop = _dirty_bundle(tmp_path)
     result = _run_certifi_search(tmp_path, {"/usr/bin/python3": dirty})

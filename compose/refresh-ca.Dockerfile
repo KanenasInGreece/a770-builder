@@ -2,12 +2,13 @@
 # The server binary stays the one in BASE. A virtualenv at /opt/venv or
 # /root/.venv that has pip gets pip 26.2.2 and certifi 2026.10.23, checked by
 # hash, so a bundle fetched through the old trust store cannot be swapped.
-# The clean bundle is the certifi that virtualenv imports. An image with
-# neither virtualenv gets no Python package: the clean bundle is the certifi
-# that /usr/local/bin/python3, or else /usr/bin/python3, imports, at whatever
-# version BASE has, and pip keeps its version. Refused certificates are taken
-# out of that bundle before it is used, and the build fails when no certifi is
-# found. A pip that is not upgraded, such as a Debian pip that cannot be
+# The clean bundle is the certifi that virtualenv imports. An image where
+# neither /opt/venv/bin/python3 nor /root/.venv/bin/python3 is executable gets
+# no Python package: the clean bundle is the certifi that
+# /usr/local/bin/python3, or else /usr/bin/python3, imports, at whatever version
+# BASE has, and pip keeps its version. Refused certificates are taken out of
+# that bundle before it is used, and the build fails when no certifi is found.
+# A pip that is not upgraded, such as a Debian pip that cannot be
 # uninstalled, keeps its package and receives the clean bundle in place of the
 # compromised file. Every file named uv is replaced with the uv 0.13.5 binary,
 # and every file named uvx with the uvx binary, both copied by digest. The build
