@@ -1657,7 +1657,7 @@ FOURPY
 four_rung3() { printf '%s\n' "$1" | awk 'BEGIN{p=0} /rung 3\/6/{p=1} /rung 4\/6/{exit} p'; }
 four_dry() { # four_dry <registry> <models> <profile>
   # The parent shell sourced env.sh, which exports A770B_PROFILES. That list would win
-  # over the temp file (profiles.py env uses :=), so the child must not inherit it.
+  # over the temp file (profiles.py env only fills an unset or empty one), so the child must not inherit it.
   env -u A770B_ATTACHED -u A770B_PROFILES A770B_PROJECT="$here" A770B_REFUSE=/nonexistent A770B_DATA="$t/four/dry-$$" \
     A770B_PROFILES_FILE="$1" A770B_MODELS="$2" \
     bash "$here/harness/ladder.sh" "$3" --dry-run 2>&1
