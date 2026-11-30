@@ -4,7 +4,7 @@ This page keeps measurements that have no registry field: the evidence and histo
 
 ## How to read this page
 
-- **Sources.** Unless an entry names another, the source is the former model ledger, [config/models.md at commit `e1dff43`](https://github.com/KanenasInGreece/a770-builder/blob/e1dff43/config/models.md). "The former operating guide" is the operating guide that this documentation replaced. The [replaced measurements](#replaced-measurements-of-current-profiles) come from the [model ledger as released in v0.6.9](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.9/config/models.md) and the [B70 registry as released in v0.6.8](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.8/config/registry/b70.inference.json). Commits and release tags cited are from the repository's history.
+- **Sources.** Unless an entry names another, the source is the former model ledger, [config/models.md at commit `e1dff43`](https://github.com/KanenasInGreece/a770-builder/blob/e1dff43/config/models.md). "The former operating guide" is the operating guide that this documentation replaced. The [replaced measurements](#replaced-measurements-of-current-profiles) come from the [model ledger as released in v0.6.9](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.9/config/models.md), the [model ledger at commit `cb3b319`](https://github.com/KanenasInGreece/a770-builder/blob/cb3b319/config/models.md) (the A770 27B and B70 Q6_K rows) and the [B70 registry as released in v0.6.8](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.8/config/registry/b70.inference.json). Commits and release tags cited are from the repository's history.
 - **Dates.** A measurement date is given only where a source records one; otherwise it is "date unrecorded", and the first commit that published the measurement is named instead.
 - **Speeds** are decode / prefill in tokens per second unless labelled otherwise, each with the prompt depth it was measured at.
 - **Instruments.** `seat: Shared_Memory@3c8e2bb` is the earlier single-task instrument; `SUITE-1@<kit_version>` is the kit ([kit-tests.html](kit-tests.html#kit_version-and-comparability)). Results compare only within one instrument and one card and build.
@@ -77,7 +77,7 @@ All on the inference row's file (`Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf`), `q4_0` KV un
 
 ### B70: September 2026 kit queue
 
-Run on 2026-09-24 and published in `d05931a` (first released in v0.3.5). At that commit the checkout's `VERSION` read 0.3.4 and `kit/suite.json` read `SUITE-1@1`; the exact harness revision of each run is unconfirmed. The queue used a 32,768-token window, K/V `q8_0`, reasoning on with no task budget, and counted a stage past 25 minutes as a timeout; its vLLM stages stored no token counts. UD-Q6_K was first adopted from a 2026-09-20 measurement with a 2,048-token task budget, since [replaced](#replaced-measurements-of-current-profiles); the adopted Q6_K-OQ8 and Q6_K-QKV8-MTP rows come from reruns on 2026-10-05. Speeds are llama-bench decode / prefill at depth 0 and an 8k prompt unless labelled; results are counted stages · reference exercises, then kit wall time.
+Run on 2026-09-24 and published in `d05931a` (first released in v0.3.5). At that commit the checkout's `VERSION` read 0.3.4 and `kit/suite.json` read `SUITE-1@1`; the exact harness revision of each run is unconfirmed. The queue used a 32,768-token window, K/V `q8_0`, reasoning on with no task budget, and counted a stage past 25 minutes as a timeout; its vLLM stages stored no token counts. UD-Q6_K was first adopted from a 2026-09-20 measurement with a 2,048-token task budget, since [replaced](#replaced-measurements-of-current-profiles); Q6_K-OQ8 and Q6_K-QKV8-MTP were adopted from reruns on 2026-10-05, since replaced too. Speeds are llama-bench decode / prefill at depth 0 and an 8k prompt unless labelled; results are counted stages · reference exercises, then kit wall time.
 
 | Checkpoint | Engine | Decode / prefill | Peak VRAM | Kit | Wall |
 |---|---|---|---|---|---|
@@ -105,7 +105,7 @@ The same queue ran two files later adopted: Q6_K-OQ8 scored 1/3 · 1/3 at 22.0 /
 
 ## Replaced measurements of current profiles
 
-Each of these was once the registry row of a profile that has since been measured again. All three were graded on `SUITE-1@1`, so their task results are not compared with the current rows. The two sides also differ in window, build or serve settings, as stated.
+Each of these was once the registry row of a profile that has since been measured again. All were graded on `SUITE-1@1`, so their task results are not compared with the current rows. The two sides also differ in window, build or serve settings, as stated.
 
 ### B70: `qwen38-27b-udq6k-sycl`, 2026-09-20
 
@@ -133,6 +133,44 @@ Strata v0.2.17 with signed SYCL engine 0.1.63, 32,768-token window, int8 KV, one
 - Three llama-benchy trials at 8,192 prompt tokens averaged 28.7 decode and 1,337 prefill. The 31,632-token sweep decoded at 33.5 with 18.9 s to first token and no reset.
 - Depth probe 2/3 at 31,522 tokens. Counted stages 3/3 (mean wall 473 s).
 
+### A770: `qwen38-27b-iq3s-vulkan`, 2026-09-15
+
+Recorded as `Arc A770 16 GB, llama.cpp b10805 Vulkan`; suite on 2026-09-15, `SUITE-1@1`.
+
+- 196,608-token window, K/V `q4_0`, reasoning effort low with a 2,048-token budget.
+- 14.62 GiB after load; 14.82 GiB peak during a 32k prompt.
+- Decode / prefill: 7.9 / 71 at 8k, 6.2 / 58 at 32k, 4.9 / 42 at 64k; 100k not run. The 64,000-token far end took 753 s to first token.
+- Depth probe not run. Counted stages 3/3 (mean wall 1658 s). `useful_ctx` was 98,304 by the four-tokens-a-second rule of that date.
+- The budget was ruled on 2026-09-13: with none, the model spent 15,415 generated tokens in one reply without reaching a tool call, and with it the gpu-hang-check build passed 13/13.
+
+### A770: `qwen38-27b-iq3s-sycl`, 2026-09-13 and 2026-09-15
+
+llama-bench run of 2026-09-13 and suite of 2026-09-15, llama.cpp SYCL (full-intel container), `SUITE-1@1`.
+
+- 100,000-token window, K/V `q8_0`, reasoning effort low with a 2,048-token budget; 14.61 GiB after load.
+- llama-bench decode / prefill: 9.91 / 358.35 at 8k, 8.0 / 297.17 at 32k, 6.29 / 242.48 at 64k.
+- 131,072 did not load then: the SYCL server segfaulted above 100,000.
+- Depth probe not run. Counted stages 3/3 (mean wall 1697 s) and all three reference exercises passed.
+
+### B70: `qwen38-27b-q6k-qkv8-mtp-sycl`, 2026-10-05
+
+Ladder, llama.cpp b10920 SYCL, 100,000-token window, K/V `q8_0`, a 2,048-token task budget, speculation off, `SUITE-1@1`.
+
+- 24.71 GiB after load; 1.09 GiB of host buffers.
+- llama-bench decode / prefill: 21.45 / 1015.51 at depth 0, 19.1 / 762.94 at 8k, 14.6 / 685.4 at 32k, 8.9 / 512.03 at 98,976.
+- Far end 8.9 / 624 at 98,855 tokens with 146.5 s to first token; the suite delivered 17.9 / 583.
+- Depth probe 3/3 at 98,976 tokens. Counted stages 3/3 (mean wall 888.0 s) and all three reference exercises passed.
+
+### B70: `qwen38-27b-q6k-oq8-sycl`, 2026-10-05
+
+Ladder, llama.cpp b10920 SYCL, 100,000-token window, K/V `q8_0`, a 2,048-token task budget, `SUITE-1@1`.
+
+- 24.46 GiB after load; 1.09 GiB of host buffers.
+- llama-bench decode / prefill: 21.96 / 1012.14 at depth 0, 19.5 / 805.04 at 8k, 14.8 / 702.13 at 32k, 9.0 / 530.64 at 98,976.
+- Far end 9.0 / 665 at 98,855 tokens with 137.5 s to first token; the suite delivered 18.5 / 610.
+- Depth probe 3/3 at 98,976 tokens. Counted stages 3/3 (mean wall 765.3 s) and all three reference exercises passed, from a suite re-run the same day after the ladder's own suite failed to grade.
+- The current row differs in build, window, budget, bench tool and instrument.
+
 ## Supplementary measurements of adopted profiles
 
 Dates are unrecorded unless stated.
@@ -152,10 +190,12 @@ Dates are unrecorded unless stated.
 ### Arc A770, inference (llama.cpp b10805 Vulkan, `seat: Shared_Memory@3c8e2bb` unless named)
 
 - **`qwen35-9b-q4km-vulkan`:** 43.7 / 439 at 8k and 11.6 / 147 at 100k; 626 s to first token on the 100k prompt; task 6 tests, 122 s (instruct line); on `SUITE-1@1`, 1 of 3 counted stages (backend). The registry row holds a later llama-bench reading (build b10902) and a later suite run.
-- **`qwen38-27b-iq3s-vulkan`** (published `14667a0`, 2026-09-08): 14.82 GiB peak during a 32k prompt; task 10 tests in 546 s under its card line (temperature 1.0, top_p 0.95), and 5 tests in 664 s at the client's temperature 0. The quantiser's own card puts this file at 100.2% of BF16.
+- **`qwen38-27b-iq3s-vulkan`, September measurement** (published `14667a0`, 2026-09-08): 14.82 GiB peak during a 32k prompt; task 10 tests in 546 s under its card line (temperature 1.0, top_p 0.95), and 5 tests in 664 s at the client's temperature 0. The quantiser's own card puts this file at 100.2% of BF16.
+- **`qwen38-27b-iq3s-vulkan`, current run** (2026-11-29 17:22 UTC to 2026-11-30, llama.cpp b11870, full-vulkan container): load 172 s; 15.04 GiB peak under a 15.3 GiB cap (whole-card percentage times the card total).
 
 ### Arc Pro B70 (llama.cpp b10920 SYCL unless named)
 
-- **Kit wall times of the adopted runs:** `qwen38-27b-q6k-qkv8-mtp-sycl` 1.3 h, `qwen38-27b-q6k-oq8-sycl` 1.2 h, `qwen38-27b-exl3-4bpw-vllm` 1.8 h (vLLM 0.26 XPU).
+- **Kit wall times:** `qwen38-27b-q6k-qkv8-mtp-sycl` 1.3 h and `qwen38-27b-q6k-oq8-sycl` 1.2 h in their 2026-10-05 runs (since [replaced](#replaced-measurements-of-current-profiles)); `qwen38-27b-exl3-4bpw-vllm` 1.8 h (vLLM 0.26 XPU).
+- **`qwen38-27b-q6k-oq8-sycl`, current run** (2026-11-30, llama.cpp b12815): `-ub 512`, 28.8 GiB cap, 25.29 GiB peak. An earlier `SUITE-1@2` run at the same serve settings and image, on 2026-11-29 with the kit at release v0.6.9, passed 2 of 3 counted stages: the backend stage ended with an empty change, so there was nothing to verify. Its three reference exercises passed and its depth probe scored 3/3. The current row's 3/3 is one run of two.
 - **Vulkan against SYCL on Qwen3.8-27B UD-Q6_K** (source: the former operating guide; builds unrecorded): Vulkan decoded about 5.45 tok/s at 893 tokens with about 23 GiB in use; SYCL decoded 21.2 after load. The two readings are not at the same depth.
 - **AutoRound W4A16 on vLLM:** about 24 tok/s at 100k. Build unrecorded. Source: the former operating guide.

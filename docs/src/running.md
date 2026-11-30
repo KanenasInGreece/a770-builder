@@ -81,7 +81,7 @@ Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is
 | `verify <label\|patch> [<seat>] [--test "<cmd>"] [--timeout <s>]` | Applies `<label>.patch` to a clean seat, runs the public and hidden test phases in a fresh sandbox with no model server, bridge or key, writes the verdict, and resets the seat. |
 | `stop-run` | Signals the active run, or ends a waiting start. See [Stopping a run](#stopping-a-run). |
 | `qualify start\|status\|wait\|result\|export\|stop\|list` | Profiles a model in a detached job ([profiling.html](profiling.html#profiling-with-qualify)). |
-| `reset [<seat>]` | Removes every tracked, untracked and ignored change in the seat (default `A770B_SEAT`), keeping only the brief copy. |
+| `reset [<seat>]` | Removes tracked, untracked and ignored changes in the seat (default `A770B_SEAT`), keeping the brief copy; the exception is on [security.html](security.html#after-the-model-has-finished). |
 | `version` | Prints the skill's and checkout's versions; warns when they differ. |
 | `check-update` | Asks `A770B_UPDATE_URL` once for a newer release: exit `0` current, `1` newer, `2` offline. |
 
@@ -91,11 +91,11 @@ Check `status` or `menu` before `run` or `serve`, compare the brief's edit scope
 
 ### How `run` and `serve` manage the server and the seat
 
-- **Locks and a clean seat.** `run` checks the seat and the spec before taking any lock, takes the card lock before the seat's own lock, and refuses a seat with any uncommitted or ignored file (`local-build.sh reset [<seat>]` clears it).
+- **Locks and a clean seat.** `run` checks the seat and the spec before taking any lock, takes the card lock before the seat's own lock, and refuses a seat with any uncommitted or ignored file (`local-build.sh reset [<seat>]` clears it). It also refuses a seat that holds [OpenCode project configuration](security.html#project-configuration-in-the-seat).
 - **Timeouts.** A run has no clock unless `--timeout <seconds>` or a spec `"timeout"` sets one (`--timeout 0` also means none). A profile's `timeout_s` is recorded headroom for callers to compare, never a clock the harness applies. The other waits are covered under [Time limits](#time-limits).
-- **Reuse, switching and rollback.** A running server is reused only when it matches the requested profile, model, backend, context, launch arguments, key and pinned image. A container started for another profile is restarted, not reused under the old name. Switching is refused while a run is active, or when a non-loopback `A770B_HOST` would change backend. If a reload fails, `serve` tries to restore the previous profile; when that happens during `run`, `run` refuses to dispatch (exit `3`).
+- **Reuse, switching and rollback.** A running server is reused only when it matches the requested profile, model, backend, context, launch arguments, key and pinned image; an SGLang server must also pass the [key check](security.html#the-key-on-sglang). A container started for another profile is restarted, not reused under the old name. Switching is refused while a run is active, or when a non-loopback `A770B_HOST` would change backend. If a reload fails, `serve` tries to restore the previous profile; when that happens during `run`, `run` refuses to dispatch (exit `3`).
 - **`AGENTS.md` set aside.** For the run, `run` moves the seat's `AGENTS.md` aside and restores it when OpenCode exits. Left in place, it inflates OpenCode's opening request by tens of thousands of tokens.
-- **Reset after the run.** After the capture is written, the seat is reset: every tracked edit, untracked file and ignored file is removed, except the brief copy under `Local_Documentation/briefs/`. **Never** keep state of your own (such as a hand-made `.env` or `.venv`) in the seat; it does not survive a reset. If the capture fails, the seat is left as it is for inspection.
+- **Reset after the run.** After the capture is written, the seat is reset: every tracked edit, untracked file and ignored file is removed, except the brief copy under `Local_Documentation/briefs/` (and a nested Git repository, see [security.html](security.html#after-the-model-has-finished)). **Never** keep state of your own (such as a hand-made `.env` or `.venv`) in the seat; it does not survive a reset. If the capture fails, the seat is left as it is for inspection.
 
 ### Attaching to an existing server
 
@@ -158,7 +158,7 @@ The capture keeps the snapshot as `$A770B_DATA/results/<label>.spec.json` and wh
 
 After OpenCode exits, `harness/capture_task.sh` inspects the seat without executing anything the model wrote, and writes to `$A770B_DATA/results/`:
 
-- `<label>.patch`: the full tracked diff, including binary changes, plus every new regular file except the brief copy. Symlinks in the seat are named in the report, never followed, and left out of the patch.
+- `<label>.patch`: the full tracked diff, including binary changes, plus every new regular file except the brief copy. A symlink the model made, new or put where a tracked file, directory or link was, is named in the report, not read through, and left out of the patch. A tracked path turned into a link, and every tracked path below a directory turned into one, is therefore absent from the patch, not deleted by it. A repository's own unchanged symlinks are not affected.
 - `<label>.task.md`: `git status`, the start of the diff and of each new file, ignored files left behind, the model's own (unverified) test summary, the specification echo, the end of the build log, server-side timings and token counts, and whether the sandbox ran out of memory.
 - For managed llama.cpp and vLLM runs, `<label>.counters.json`, the `/metrics` difference across the run.
 
@@ -170,7 +170,7 @@ After OpenCode exits, `harness/capture_task.sh` inspects the seat without execut
 bash <skill-dir>/scripts/local-build.sh verify <label_or_patch> [<seat>] [--test "<cmd>"] [--timeout <seconds>]
 ```
 
-1. **Preflight.** `verify` removes the previous `<label>.verify.md` and `<label>.verify.json`, then refuses when the patch is missing or empty, the seat is not clean, a hidden test is missing, a symlink or over 64 KiB, or the patch does not apply.
+1. **Preflight.** `verify` removes the previous `<label>.verify.md` and `<label>.verify.json`, then refuses when the patch is missing or empty, the seat is not clean, a hidden test is missing, a symlink or over 64 KiB, the patch does not apply, or it would create or retarget a symlink (judged by applying it to a throwaway copy of the index).
 2. **The public phase.** `--test "<cmd>"` wins over the spec's `verify.test`; either runs through `bash -c`. **Never** follow the test runner with `echo` or any command that exits `0` after a failure. With neither, `verify` runs pytest on the `test/*.py` and `tests/*.py` files the patch adds or changes; with none of those and no hidden tests, it refuses.
 3. **The hidden phase.** Hidden tests are copied into `tests/_hidden_<name>` after the patch applies and run only if the public phase passed or there was none. They guard against a model that writes tests to its own reading of the brief; a person still reads the patch.
 4. **The sandbox.** Each phase runs in a fresh sandbox with no model server, bridge or key. With `--timeout`, both phases share one deadline. Where a transient user scope can be created, each phase runs in one so an out-of-memory kill is recorded; otherwise the result records `oom` as `unknown`.
@@ -296,7 +296,7 @@ For containerized llama.cpp, set `A770B_MODELS` to the directory containing the 
 | `vulkan` | `compose/a770-vulkan.yaml` | `compose/a770-vulkan.env` | llama.cpp, `full-vulkan` image |
 | `sycl` | `compose/a770-sycl.yaml` | `compose/a770-sycl.env` | llama.cpp, `full-intel` image, after oneAPI setup |
 | `vllm` | `compose/vllm.yaml` | `compose/vllm.env` | `vllm serve`, after oneAPI setup |
-| `sglang` | `compose/b70-sglang.yaml` | `compose/b70-sglang.env` | `python3 -m sglang.launch_server` |
+| `sglang` | `compose/b70-sglang.yaml` | `compose/b70-sglang.env` | `sglang.launch_server`, started through `harness/sglang_launch.py` ([the key](security.html#the-key-on-sglang)) |
 
 1. **Find the card's DRM nodes and the host group ids.** **Never** assume `/dev/dri/card0` or `/dev/dri/renderD128` (the numbers move between boots), and **never** pass all of `/dev/dri` into a container (that exposes other GPUs):
 

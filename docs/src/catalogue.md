@@ -19,7 +19,7 @@ Every number names the context or depth it was measured at, because the same mod
 - **VRAM at served context.** The sample recorded in `vram_gib_after_load` at the window named: usually the after-load reading, though the column can be a start sample or a higher one (on `flashnext-ram24` it is already the 31.19 GiB sweep peak, with the 27.31 GiB start-gate sample in `evidence`). Prompt use can be several GiB above a start sample, and each engine has its own startup threshold ([running.html](running.html#required-host-settings)), so check the row's measured prompt peak and the engine's threshold when sizing a run.
 - **Decode / prefill at 8k.** Tokens per second at an 8,192-token prompt. A dash means that pair was not measured, not that it was zero.
 - **Decode / prefill at far end.** The same pair at the deepest prompt the row's window sweep measured, with that depth named.
-- **Measured on.** The card, engine, build and backend.
+- **Measured on.** The card, engine and backend, and the build where the row records one.
 - **Instrument.** The task test the row was graded on, with its version. What makes two rows comparable is on [kit-tests.html](kit-tests.html#kit_version-and-comparability).
 
 Rows whose instrument begins `seat:` were graded on an earlier single-task instrument, not the kit; their task results compare only with each other. `bash skills/local-build/scripts/local-build.sh profiles --name <profile>` prints a row's full card, including `use_for`, `evidence`, `fit`, `sampling`, the kernel evidence where measured, and the computed `builder_class` and `comparable_with`. Field meanings are in [kit/PROFILE.md](https://github.com/KanenasInGreece/a770-builder/blob/main/kit/PROFILE.md).
@@ -55,7 +55,7 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
 - **Watch for:**
   - `GGML_VK_DISABLE_COOPMAT=1` is the default because cooperative-matrix shaders freeze the A770. Mesa reports `matrix cores: none` on both the A770 and the B70, so unsetting the flag does not promise an XMX path; measure it per card and image.
   - Flash attention is a per-family condition. Every Gemma 4 measured on the A770 with flash attention on collapsed on long prefill and reset the GPU; with it off the same weights ran clean. Without flash attention llama.cpp cannot quantise the V cache, so such a row runs V at `f16`. A new family is tried both ways before its numbers are believed.
-  - On the A770, decode on the 27B Qwen files is compute-bound: it is the same across the IQ2_XS, IQ3_XXS and IQ3_S files and across `q4_0`, `q4_1` and `q8_0` KV, so a denser file costs no decode speed.
+  - On the A770, decode on the 27B Qwen files is compute-bound: in the llama.cpp b10805 measurements it was the same across the IQ2_XS, IQ3_XXS and IQ3_S files and across `q4_0`, `q4_1` and `q8_0` KV, so a denser file costs no decode speed.
   - On the B70, a Vulkan screening run of the Qwen3.8-27B UD-Q6_K file was slow at its measured prompt depth (see [measurements.html](measurements.html#supplementary-measurements-of-adopted-profiles)). Compare both backends at the same depth before attributing a difference to the kernel, and before writing a family off.
 
 ### llama.cpp, SYCL backend
@@ -65,7 +65,7 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
 - **Watch for:**
   - Serve the CA-refreshed build named in `compose/a770-sycl.env.example`, never the base digest; the trust gate refuses it ([security.html](security.html)).
   - SYCL prints no `matrix cores:` line. The CPU backend always loads beside it; that is not CPU decode. llama-bench JSON (`backends`, `n_gpu_layers`) is the proof the GPU ran.
-  - On the A770, the SYCL server does not load windows above the SYCL row's served context; its `use_for` says so.
+  - On the A770, the September 2026 measurement found the SYCL server segfaulting on windows above 100,000; the current SYCL row serves a larger one ([measurements.html](measurements.html#a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15)).
   - A row's `measured_on` can name a newer llama.cpp build than the base image the envelope example names ([below](#qwen38-27b-ud-q6_k-on-sycl-b70-qwen38-27b-udq6k-sycl)).
   - On the B70, a SYCL comparison of Inkling 2 Mini selected XMX GEMM and failed during a 24k-token prompt at a `GET_ROWS` kernel integer-range limit.
 
@@ -108,7 +108,7 @@ Serve with flash attention off and V at `f16`. Ask it precise questions about a 
 
 ### Qwen3.8-27B GSQ-RCO on the A770
 
-- The reasoning budget in the row is what lets a delegated build finish: unbudgeted, the 27B spent over 15,000 tokens in one reply and never reached a tool call.
+- Check the row's `thinking` field. The 27B's inference rows are served with no reasoning budget, so a reply is limited only by the client's output limit; the display row carries a budget. In an earlier trial an unbudgeted 27B spent over 15,000 tokens in one reply and never reached a tool call.
 - Keep `-ub 512`. `-ub 1024` gave four percent more prefill for 0.34 GiB more peak VRAM; `-ub 2048` exceeds the inference cap.
 - The display-card IQ3_S trial was a separate measurement, and its peak during prefill exceeded the stated post-load cap ([measurements.html](measurements.html#supplementary-measurements-of-adopted-profiles)). Use the published profile for its named artifact. Measure a different artifact and its peak on your card before relying on it; `profiles --served` shows an override but does not measure it.
 - Speculative decoding lost throughput on the A770 (see [measurements.html](measurements.html#a770-speculative-decoding)).
@@ -163,7 +163,7 @@ Replace `level_zero:1` with the index verified for your host and set `A770B_ONEA
 
 ### Qwen3.8-27B UD-Q6_K on SYCL, B70 (`qwen38-27b-udq6k-sycl`)
 
-The row's `measured_on` names llama.cpp b12815, built as a local image with the CA refresh. The base digest in the SYCL envelope example is an older build, so build and pin an image of the named build by the trust procedure on [security.html](security.html). The row's `thinking` field sets no reasoning budget: a reply is limited only by the client's output limit.
+The row's `measured_on` names llama.cpp b12815, built as a local image with the CA refresh, as do the Q6_K-OQ8 and Q6_K-QKV8-MTP rows. The base digest in the SYCL envelope example is an older build, so build and pin an image of the named build by the trust procedure on [security.html](security.html). The three rows' `thinking` fields set no reasoning budget: a reply is limited only by the client's output limit.
 
 ### Qwen3-Coder-30B-A3B AutoRound on vLLM, B70 (`intel-qwen3-coder-30b-a3b-w4a16-vllm`)
 

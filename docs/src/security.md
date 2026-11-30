@@ -4,7 +4,7 @@ This page says what the sandbox gives the local model, what the harness does on 
 
 ## The sandbox
 
-Builds and `verify` phases run inside `bubblewrap`, set up by [harness/sandbox_run.sh](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/sandbox_run.sh). Before anything is mounted, the script judges the working tree by the harness's path policy: it refuses to run while `A770B_REFUSE` is empty, and refuses a tree that is, contains or lies inside a protected checkout, an agent home, `~/.config`, `~/.ssh`, the harness's own project or its logs, results, hidden tests and cache. It also refuses a missing tree or client configuration, or a missing `bwrap`, `socat`, `uv` or `setpriv`.
+Builds and `verify` phases run inside `bubblewrap`, set up by [harness/sandbox_run.sh](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/sandbox_run.sh). Before anything is mounted, the script judges the working tree by the harness's path policy: it refuses to run while `A770B_REFUSE` is empty, and refuses a tree that is, contains or lies inside a protected checkout, an agent home, `~/.config`, `~/.ssh`, the harness's own project or its logs, results, hidden tests and cache. It also refuses a missing tree or client configuration, or a missing `bwrap`, `socat`, `uv` or `setpriv`. For a model run it also refuses a seat that holds [project configuration](#project-configuration-in-the-seat).
 
 ### What is mounted
 
@@ -37,18 +37,42 @@ The client's data directory starts empty for each run, and the environment is cl
 
 Inside the sandbox, the rendered configuration denies shell commands by default and allows a list, turns off MCP, web fetch and skills, and denies its file-read tool `.env` and key files. A run specification can add command patterns, never remove one, and the harness's deny rules are rendered after them ([running.html](running.html#run-specification---spec-specjson)). These rules are a second layer: the boundary is the sandbox.
 
+A tool call that OpenCode sees reaching outside the seat is refused (`external_directory` is `deny`): the model is told so and the run continues, and OpenCode's own saved tool output stays readable. This is the client's check on the paths in a call; a program the model runs is held by the sandbox alone.
+
+### Project configuration in the seat
+
+OpenCode reads `opencode.json`, `opencode.jsonc` and `.opencode` in the seat root as project configuration, over the rendered configuration, so they can grant permissions and load plugins and tools.
+
+- While one of the three exists there, as a file, directory or symlink, tracked or not, `run`, `build_local.sh`, `sandbox_run.sh` for a model run, `run_one.sh` and `measure_overhead.sh` refuse (exit `2`) before they start anything. `verify` starts no OpenCode, so it does not refuse them.
+- The reset removes an untracked one. A tracked one has to leave the repository the seat is cloned from.
+- A repository's `AGENTS.md` is not affected.
+- A managed configuration under `/etc/opencode` on the host would override the rendered one too, in the sandbox as well, since `/etc` is mounted there. Only root can write it, and the harness does not look for it.
+- The names are those OpenCode 1.19.6 reads; another release has to be checked again.
+
 ## After the model has finished
 
 - The capture reads the seat with Git commands that ignore global and system configuration and switch off hooks, LFS filters, pagers, credential helpers, external diff programs and textconv. It executes nothing the model wrote.
-- The host never follows a symlink the model left.
-- The reset removes tracked, untracked and ignored changes, keeping only the harness's own brief copies.
+- The host does not read through a symlink the model left. The patch leaves it out, and `verify` refuses a patch that would create or retarget one ([running.html](running.html#what-the-capture-records)).
+- The reset removes tracked, untracked and ignored changes, keeping only the harness's own brief copies. An untracked directory that is itself a Git repository is left, except under the three [project configuration](#project-configuration-in-the-seat) names; the seat then reads as dirty and the next run refuses it.
 - `verify` applies the patch to a clean seat and runs the tests in a fresh sandbox. A passing verdict covers those checks, not whether they cover the brief.
 
 ## The model server and its key
 
 - Container servers publish their port on `127.0.0.1` only, and are given the builder card's two device nodes rather than all of `/dev/dri`.
-- The llama.cpp, vLLM and managed Strata servers are started with an API key from `A770B_API_KEY_FILE`. The harness creates the file readable by you alone (mode `0600`).
+- The llama.cpp, vLLM, SGLang and managed Strata servers the harness starts take an API key from `A770B_API_KEY_FILE`. The harness creates the file readable by you alone (mode `0600`).
+- The harness does not put the key on a command line, which other users of the host can read: servers read the mounted key file, and the harness's clients and its configuration renderer take it from a file, a header file or their environment.
 - A build's client configuration carries the key, so the model inside a build can read it. For a server the harness manages, it opens only that server. Delete the file to rotate it; the next `serve` makes a new one.
+
+### The key on SGLang
+
+SGLang takes the key only as a flag and may log its arguments. The container therefore runs [harness/sglang_launch.py](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/sglang_launch.py), which adds `--api-key` inside the interpreter, runs the server as its child and replaces the key in the container's stdout and stderr with `[api key redacted]`. A file SGLang writes itself into a mounted directory is not rewritten.
+
+- The key must be 8 or more characters of letters, digits and `._~+/=-`.
+- `--api-key` or `--admin-api-key`, or a shortening of either such as `--api` or `--admin`, in `--extra` or a profile's `extra` stops the server at launch.
+- The harness does not build the image, so once the server is healthy [harness/sglang_key_check.py](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/sglang_key_check.py) asks it: chat completions without a key or with a wrong one must be refused, `/generate` without a key must be refused or absent, `/server_info` and `/get_server_info` must not hand out the key, the key must open `/v1/models`, and no process command line may carry it. Otherwise the container is stopped and the start fails (exit `3`).
+- A running SGLang server is reused only if it passes the same check. The check is made then and at start, not continuously.
+- It samples the routes named above and no others. SGLang may answer its health and metrics routes without a key; this has not been verified on a real image, none being present when the check was written.
+- A server you started yourself and attach to is not checked.
 
 ## Image trust checks
 
@@ -70,7 +94,7 @@ The harness runs as you, outside the sandbox.
 - Use one operator account. `docker` is root-equivalent; do not add a service user or a second account to it.
 - Judge a run by its capture and `verify`, never by its exit code or the model's own summary, and read the patch before merging it.
 - Never run a test file the model wrote on the host to see whether it passes.
-- Leave `SANDBOX` unset. `SANDBOX=0` runs the client unconfined and exists for testing the harness.
+- Leave `SANDBOX` unset. `SANDBOX=0` runs the client unconfined and exists for testing the harness. An unconfined run (`SANDBOX=0`, or `measure_overhead.sh`) drops `OPENCODE_PERMISSION`, `OPENCODE_CONFIG_CONTENT` and `OPENCODE_CONFIG_DIR`, but still reads your own OpenCode configuration.
 - Keep host `uv`, and every image you serve, current with the trust checks above.
 - Keep keys, tokens and host-specific `.env` files out of commits.
 

@@ -38,7 +38,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <p>This page keeps measurements that have no registry field: the evidence and history behind each rejected model or setting listed on <a href="catalogue.html#rejected-models-and-settings">catalogue.html</a>, trials that never received a ruling, the measurements that current profiles replaced, and supplementary measurements of adopted profiles. The current numbers of a profile are in its registry row, shown on <a href="catalogue.html#measured-profiles">catalogue.html</a>.</p>
 <h2 id="how-to-read-this-page">How to read this page</h2>
 <ul>
-<li><strong>Sources.</strong> Unless an entry names another, the source is the former model ledger, <a href="https://github.com/KanenasInGreece/a770-builder/blob/e1dff43/config/models.md">config/models.md at commit <code>e1dff43</code></a>. &quot;The former operating guide&quot; is the operating guide that this documentation replaced. The <a href="#replaced-measurements-of-current-profiles">replaced measurements</a> come from the <a href="https://github.com/KanenasInGreece/a770-builder/blob/v0.6.9/config/models.md">model ledger as released in v0.6.9</a> and the <a href="https://github.com/KanenasInGreece/a770-builder/blob/v0.6.8/config/registry/b70.inference.json">B70 registry as released in v0.6.8</a>. Commits and release tags cited are from the repository&#x27;s history.</li>
+<li><strong>Sources.</strong> Unless an entry names another, the source is the former model ledger, <a href="https://github.com/KanenasInGreece/a770-builder/blob/e1dff43/config/models.md">config/models.md at commit <code>e1dff43</code></a>. &quot;The former operating guide&quot; is the operating guide that this documentation replaced. The <a href="#replaced-measurements-of-current-profiles">replaced measurements</a> come from the <a href="https://github.com/KanenasInGreece/a770-builder/blob/v0.6.9/config/models.md">model ledger as released in v0.6.9</a>, the <a href="https://github.com/KanenasInGreece/a770-builder/blob/cb3b319/config/models.md">model ledger at commit <code>cb3b319</code></a> (the A770 27B and B70 Q6_K rows) and the <a href="https://github.com/KanenasInGreece/a770-builder/blob/v0.6.8/config/registry/b70.inference.json">B70 registry as released in v0.6.8</a>. Commits and release tags cited are from the repository&#x27;s history.</li>
 <li><strong>Dates.</strong> A measurement date is given only where a source records one; otherwise it is &quot;date unrecorded&quot;, and the first commit that published the measurement is named instead.</li>
 <li><strong>Speeds</strong> are decode / prefill in tokens per second unless labelled otherwise, each with the prompt depth it was measured at.</li>
 <li><strong>Instruments.</strong> <code>seat: Shared_Memory@3c8e2bb</code> is the earlier single-task instrument; <code>SUITE-1@&lt;kit_version&gt;</code> is the kit (<a href="kit-tests.html#kit_version-and-comparability">kit-tests.html</a>). Results compare only within one instrument and one card and build.</li>
@@ -97,7 +97,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>Detailed results, first published in <code>1b8fec5</code> (2026-11-21, v0.6.1), run dates unrecorded: on Qwen3.5-9B a separate draft model lost throughput; its embedded MTP head gave 10% more short decode, 28% less decode after a 17,255-token prompt, and 7% less prefill. Qwen3.8-27B IQ3_S-MTP decode fell from 8.7 to 7.0 on Vulkan and from 10.9 to 9.5 on SYCL; its 196,608-token MTP load failed. Builds unrecorded.</li>
 </ul>
 <h3 id="b70-september-2026-kit-queue">B70: September 2026 kit queue</h3>
-<p>Run on 2026-09-24 and published in <code>d05931a</code> (first released in v0.3.5). At that commit the checkout&#x27;s <code>VERSION</code> read 0.3.4 and <code>kit/suite.json</code> read <code>SUITE-1@1</code>; the exact harness revision of each run is unconfirmed. The queue used a 32,768-token window, K/V <code>q8_0</code>, reasoning on with no task budget, and counted a stage past 25 minutes as a timeout; its vLLM stages stored no token counts. UD-Q6_K was first adopted from a 2026-09-20 measurement with a 2,048-token task budget, since <a href="#replaced-measurements-of-current-profiles">replaced</a>; the adopted Q6_K-OQ8 and Q6_K-QKV8-MTP rows come from reruns on 2026-10-05. Speeds are llama-bench decode / prefill at depth 0 and an 8k prompt unless labelled; results are counted stages · reference exercises, then kit wall time.</p>
+<p>Run on 2026-09-24 and published in <code>d05931a</code> (first released in v0.3.5). At that commit the checkout&#x27;s <code>VERSION</code> read 0.3.4 and <code>kit/suite.json</code> read <code>SUITE-1@1</code>; the exact harness revision of each run is unconfirmed. The queue used a 32,768-token window, K/V <code>q8_0</code>, reasoning on with no task budget, and counted a stage past 25 minutes as a timeout; its vLLM stages stored no token counts. UD-Q6_K was first adopted from a 2026-09-20 measurement with a 2,048-token task budget, since <a href="#replaced-measurements-of-current-profiles">replaced</a>; Q6_K-OQ8 and Q6_K-QKV8-MTP were adopted from reruns on 2026-10-05, since replaced too. Speeds are llama-bench decode / prefill at depth 0 and an 8k prompt unless labelled; results are counted stages · reference exercises, then kit wall time.</p>
 <div class="wide"><table>
 <thead><tr><th>Checkpoint</th><th>Engine</th><th>Decode / prefill</th><th>Peak VRAM</th><th>Kit</th><th>Wall</th></tr></thead>
 <tbody>
@@ -124,7 +124,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li><strong>Qwen3.5-9B Q4_K_M ladder run</strong>, A770 inference, llama.cpp b10805 Vulkan, the same development checkout and instrument <code>SUITE-1@0.1.5</code>, 2026-09-09, published <code>200f573</code>: loaded in 3.3 s at 9.49 GiB, no reset. Prefill / decode 576 / 46 at the shallow end, 414 / 36 at 8k, 219 / 23 at 32k, 89 / 12 at 100k. The far end, 99,847 tokens, answered after 581 s of prefill at 159 and decoded at 11.5. Depth probe 3/3 at 100,000. Suite 1 of 3 counted stages (backend passed; front end and C++ failed), mean wall 86 s; design note passed; stopped after 4 of 7 stages, before the references. The registry row records a later run.</li>
 </ul>
 <h2 id="replaced-measurements-of-current-profiles">Replaced measurements of current profiles</h2>
-<p>Each of these was once the registry row of a profile that has since been measured again. All three were graded on <code>SUITE-1@1</code>, so their task results are not compared with the current rows. The two sides also differ in window, build or serve settings, as stated.</p>
+<p>Each of these was once the registry row of a profile that has since been measured again. All were graded on <code>SUITE-1@1</code>, so their task results are not compared with the current rows. The two sides also differ in window, build or serve settings, as stated.</p>
 <h3 id="b70-qwen38-27b-udq6k-sycl-2026-09-20">B70: <code>qwen38-27b-udq6k-sycl</code>, 2026-09-20</h3>
 <p>Full ladder, llama.cpp b10920 SYCL (full-intel container), 100,000-token window, K/V <code>q8_0</code>, a 2,048-token task budget, the harness&#x27;s default sampling, <code>SUITE-1@1</code>.</p>
 <ul>
@@ -148,6 +148,40 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>Three llama-benchy trials at 8,192 prompt tokens averaged 28.7 decode and 1,337 prefill. The 31,632-token sweep decoded at 33.5 with 18.9 s to first token and no reset.</li>
 <li>Depth probe 2/3 at 31,522 tokens. Counted stages 3/3 (mean wall 473 s).</li>
 </ul>
+<h3 id="a770-qwen38-27b-iq3s-vulkan-2026-09-15">A770: <code>qwen38-27b-iq3s-vulkan</code>, 2026-09-15</h3>
+<p>Recorded as <code>Arc A770 16 GB, llama.cpp b10805 Vulkan</code>; suite on 2026-09-15, <code>SUITE-1@1</code>.</p>
+<ul>
+<li>196,608-token window, K/V <code>q4_0</code>, reasoning effort low with a 2,048-token budget.</li>
+<li>14.62 GiB after load; 14.82 GiB peak during a 32k prompt.</li>
+<li>Decode / prefill: 7.9 / 71 at 8k, 6.2 / 58 at 32k, 4.9 / 42 at 64k; 100k not run. The 64,000-token far end took 753 s to first token.</li>
+<li>Depth probe not run. Counted stages 3/3 (mean wall 1658 s). <code>useful_ctx</code> was 98,304 by the four-tokens-a-second rule of that date.</li>
+<li>The budget was ruled on 2026-09-13: with none, the model spent 15,415 generated tokens in one reply without reaching a tool call, and with it the gpu-hang-check build passed 13/13.</li>
+</ul>
+<h3 id="a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15">A770: <code>qwen38-27b-iq3s-sycl</code>, 2026-09-13 and 2026-09-15</h3>
+<p>llama-bench run of 2026-09-13 and suite of 2026-09-15, llama.cpp SYCL (full-intel container), <code>SUITE-1@1</code>.</p>
+<ul>
+<li>100,000-token window, K/V <code>q8_0</code>, reasoning effort low with a 2,048-token budget; 14.61 GiB after load.</li>
+<li>llama-bench decode / prefill: 9.91 / 358.35 at 8k, 8.0 / 297.17 at 32k, 6.29 / 242.48 at 64k.</li>
+<li>131,072 did not load then: the SYCL server segfaulted above 100,000.</li>
+<li>Depth probe not run. Counted stages 3/3 (mean wall 1697 s) and all three reference exercises passed.</li>
+</ul>
+<h3 id="b70-qwen38-27b-q6k-qkv8-mtp-sycl-2026-10-05">B70: <code>qwen38-27b-q6k-qkv8-mtp-sycl</code>, 2026-10-05</h3>
+<p>Ladder, llama.cpp b10920 SYCL, 100,000-token window, K/V <code>q8_0</code>, a 2,048-token task budget, speculation off, <code>SUITE-1@1</code>.</p>
+<ul>
+<li>24.71 GiB after load; 1.09 GiB of host buffers.</li>
+<li>llama-bench decode / prefill: 21.45 / 1015.51 at depth 0, 19.1 / 762.94 at 8k, 14.6 / 685.4 at 32k, 8.9 / 512.03 at 98,976.</li>
+<li>Far end 8.9 / 624 at 98,855 tokens with 146.5 s to first token; the suite delivered 17.9 / 583.</li>
+<li>Depth probe 3/3 at 98,976 tokens. Counted stages 3/3 (mean wall 888.0 s) and all three reference exercises passed.</li>
+</ul>
+<h3 id="b70-qwen38-27b-q6k-oq8-sycl-2026-10-05">B70: <code>qwen38-27b-q6k-oq8-sycl</code>, 2026-10-05</h3>
+<p>Ladder, llama.cpp b10920 SYCL, 100,000-token window, K/V <code>q8_0</code>, a 2,048-token task budget, <code>SUITE-1@1</code>.</p>
+<ul>
+<li>24.46 GiB after load; 1.09 GiB of host buffers.</li>
+<li>llama-bench decode / prefill: 21.96 / 1012.14 at depth 0, 19.5 / 805.04 at 8k, 14.8 / 702.13 at 32k, 9.0 / 530.64 at 98,976.</li>
+<li>Far end 9.0 / 665 at 98,855 tokens with 137.5 s to first token; the suite delivered 18.5 / 610.</li>
+<li>Depth probe 3/3 at 98,976 tokens. Counted stages 3/3 (mean wall 765.3 s) and all three reference exercises passed, from a suite re-run the same day after the ladder&#x27;s own suite failed to grade.</li>
+<li>The current row differs in build, window, budget, bench tool and instrument.</li>
+</ul>
 <h2 id="supplementary-measurements-of-adopted-profiles">Supplementary measurements of adopted profiles</h2>
 <p>Dates are unrecorded unless stated.</p>
 <h3 id="arc-a770-display-llamacpp-b10805-vulkan-seat-shared_memory3c8e2bb">Arc A770, display (llama.cpp b10805 Vulkan, <code>seat: Shared_Memory@3c8e2bb</code>)</h3>
@@ -165,11 +199,13 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <h3 id="arc-a770-inference-llamacpp-b10805-vulkan-seat-shared_memory3c8e2bb-unless-named">Arc A770, inference (llama.cpp b10805 Vulkan, <code>seat: Shared_Memory@3c8e2bb</code> unless named)</h3>
 <ul>
 <li><strong><code>qwen35-9b-q4km-vulkan</code>:</strong> 43.7 / 439 at 8k and 11.6 / 147 at 100k; 626 s to first token on the 100k prompt; task 6 tests, 122 s (instruct line); on <code>SUITE-1@1</code>, 1 of 3 counted stages (backend). The registry row holds a later llama-bench reading (build b10902) and a later suite run.</li>
-<li><strong><code>qwen38-27b-iq3s-vulkan</code></strong> (published <code>14667a0</code>, 2026-09-08): 14.82 GiB peak during a 32k prompt; task 10 tests in 546 s under its card line (temperature 1.0, top_p 0.95), and 5 tests in 664 s at the client&#x27;s temperature 0. The quantiser&#x27;s own card puts this file at 100.2% of BF16.</li>
+<li><strong><code>qwen38-27b-iq3s-vulkan</code>, September measurement</strong> (published <code>14667a0</code>, 2026-09-08): 14.82 GiB peak during a 32k prompt; task 10 tests in 546 s under its card line (temperature 1.0, top_p 0.95), and 5 tests in 664 s at the client&#x27;s temperature 0. The quantiser&#x27;s own card puts this file at 100.2% of BF16.</li>
+<li><strong><code>qwen38-27b-iq3s-vulkan</code>, current run</strong> (2026-11-29 17:22 UTC to 2026-11-30, llama.cpp b11870, full-vulkan container): load 172 s; 15.04 GiB peak under a 15.3 GiB cap (whole-card percentage times the card total).</li>
 </ul>
 <h3 id="arc-pro-b70-llamacpp-b10920-sycl-unless-named">Arc Pro B70 (llama.cpp b10920 SYCL unless named)</h3>
 <ul>
-<li><strong>Kit wall times of the adopted runs:</strong> <code>qwen38-27b-q6k-qkv8-mtp-sycl</code> 1.3 h, <code>qwen38-27b-q6k-oq8-sycl</code> 1.2 h, <code>qwen38-27b-exl3-4bpw-vllm</code> 1.8 h (vLLM 0.26 XPU).</li>
+<li><strong>Kit wall times:</strong> <code>qwen38-27b-q6k-qkv8-mtp-sycl</code> 1.3 h and <code>qwen38-27b-q6k-oq8-sycl</code> 1.2 h in their 2026-10-05 runs (since <a href="#replaced-measurements-of-current-profiles">replaced</a>); <code>qwen38-27b-exl3-4bpw-vllm</code> 1.8 h (vLLM 0.26 XPU).</li>
+<li><strong><code>qwen38-27b-q6k-oq8-sycl</code>, current run</strong> (2026-11-30, llama.cpp b12815): <code>-ub 512</code>, 28.8 GiB cap, 25.29 GiB peak. An earlier <code>SUITE-1@2</code> run at the same serve settings and image, on 2026-11-29 with the kit at release v0.6.9, passed 2 of 3 counted stages: the backend stage ended with an empty change, so there was nothing to verify. Its three reference exercises passed and its depth probe scored 3/3. The current row&#x27;s 3/3 is one run of two.</li>
 <li><strong>Vulkan against SYCL on Qwen3.8-27B UD-Q6_K</strong> (source: the former operating guide; builds unrecorded): Vulkan decoded about 5.45 tok/s at 893 tokens with about 23 GiB in use; SYCL decoded 21.2 after load. The two readings are not at the same depth.</li>
 <li><strong>AutoRound W4A16 on vLLM:</strong> about 24 tok/s at 100k. Build unrecorded. Source: the former operating guide.</li>
 </ul>
