@@ -97,7 +97,7 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
   - The Level Zero selector must be the single indexed device matching the builder card; ambient Level Zero and SYCL filters must be cleared ([running.html](running.html#managed-native-strata-engine-strata)).
   - Strata's own Intel guide calls for `--spec 2` or higher with native IQ packs; a draft setting is part of the measured configuration.
   - Pinned host memory comes out of system RAM, so set the host `MemAvailable` floor and run under a memory scope with a hard limit.
-  - On an A770 16 GB, one trial loaded a 55 GiB IQ1_M model on a 30 GiB host only with 19.45 GiB of experts pinned in host memory and `A770B_MIN_AVAIL_MB=2048`, below the 20000 default. It decoded about 5.5 tokens a second and passed two of the three counted kit stages ([measurements.html](measurements.html#trials-without-a-rejection-ruling)).
+  - On an A770 16 GB with a 30 GiB host, one trial of a 55 GiB IQ1_M model needed 19.45 GiB of experts pinned in host memory with `STRATA_VERIFY_NO_HOST=1`. Managed Strata stops the server when host `MemAvailable` falls below `A770B_MIN_AVAIL_MB`; it fell to 5.6 GiB here, and the trial set 2048, below the 20000 default. Swap in use reached 1.8 GiB (6.3 GiB in an earlier run without the kit), and the engine warned that no VRAM was free. It decoded about 5.5 tokens a second and passed two of the three counted kit stages ([measurements.html](measurements.html#trials-without-a-rejection-ruling)).
 
 ## Operating notes for particular combinations
 
