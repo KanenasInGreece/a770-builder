@@ -31,14 +31,13 @@ A770B_PROJECT="${A770B_PROJECT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 _a770b_load(){ [ -f "$1" ] && { set -a; . "$1"; set +a; }; return 0; }
 # Values set by the caller win over files. Each exported A770B_ variable is saved whole by name, so a value that holds a
 # newline is quoted as one word and no line inside it is ever evaluated on its own.
-mapfile -t _caller_names < <(compgen -e A770B_)
 _caller_exported=()
-for _caller_name in "${_caller_names[@]}"; do
+for _caller_name in "${!A770B_@}"; do
   [ "${!_caller_name@a}" != x ] || _caller_exported+=("$_caller_name")
 done
 _a770b_snapshot=""
 [ "${#_caller_exported[@]}" -eq 0 ] || _a770b_snapshot=$(declare -p "${_caller_exported[@]}")
-unset _caller_names _caller_exported _caller_name
+unset _caller_exported _caller_name
 _a770b_load "$A770B_PROJECT/config/builder.env"
 _a770b_load "${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/builder.env"
 eval "$_a770b_snapshot"                                  # a mode from the calling environment names the per-mode files

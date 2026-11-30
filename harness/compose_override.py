@@ -30,8 +30,21 @@ def argv_signature(entrypoint, argv):
     return hashlib.sha256(b"\0".join(field.encode() for field in fields)).hexdigest()
 
 
+def _escape(word):
+    """Compose interpolates $ in a compose file and reads $$ as one literal $."""
+    return str(word).replace("$", "$$")
+
+
+def _unescape(word):
+    """The word Compose passes on. A lone $ would be interpolated, so such a file is refused."""
+    word = str(word)
+    if "$" in word.replace("$$", ""):
+        raise ValueError("services.llama holds an unescaped $")
+    return word.replace("$$", "$")
+
+
 def llama_service_signature(service):
-    """The argv signature of one compose services.llama object.
+    """The argv signature of one override services.llama object, over the words the container receives.
 
     A missing entrypoint is empty. command is the argv word list.
     """
@@ -41,29 +54,29 @@ def llama_service_signature(service):
     if entrypoint is None:
         entrypoint_s = ""
     elif isinstance(entrypoint, list):
-        entrypoint_s = " ".join(str(part) for part in entrypoint)
+        entrypoint_s = " ".join(_unescape(part) for part in entrypoint)
     elif isinstance(entrypoint, str):
-        entrypoint_s = entrypoint
+        entrypoint_s = _unescape(entrypoint)
     else:
         raise ValueError("services.llama.entrypoint is not a string or a list")
     command = service.get("command")
     if not isinstance(command, list):
         raise ValueError("services.llama.command is not a list")
-    return argv_signature(entrypoint_s, command)
+    return argv_signature(entrypoint_s, [_unescape(word) for word in command])
 
 
 def override(argv, entrypoint=None, pull_policy=None, labels=None):
-    """The compose override document for an argv list."""
+    """The compose override document for an argv list. Every word and label value arrives literally."""
     svc = {}
     if entrypoint:
         ep = list(entrypoint) if isinstance(entrypoint, (list, tuple)) else entrypoint.split()
         if ep:
-            svc["entrypoint"] = ep
+            svc["entrypoint"] = [_escape(part) for part in ep]
     if pull_policy:
         svc["pull_policy"] = pull_policy
     if labels:
-        svc["labels"] = dict(labels)
-    svc["command"] = list(argv)
+        svc["labels"] = {key: _escape(value) for key, value in labels.items()}
+    svc["command"] = [_escape(word) for word in argv]
     return {"services": {"llama": svc}}
 
 
