@@ -324,13 +324,15 @@ _NAMED_TEXT = (
     "kit/PROFILE.md",
     "AGENTS.md",
     "README.md",
-    "docs/OPERATING.md",
+    "docs/src/running.md",
+    "docs/src/profiling.md",
     "skills/local-build/SKILL.md",
-    "config/models.md",
+    "docs/src/catalogue.md",
+    "docs/src/measurements.md",
     "harness/ladder.sh",
     "harness/ladder_row.py",
     "harness/ctx_sweep.sh",
-    "render_readme.sh",
+    "harness/docs_pages.py",
 )
 
 
@@ -353,7 +355,7 @@ def test_i10_old_rule_wording_is_only_on_legacy_rows():
         for number, line in enumerate(text.splitlines(), 1):
             if any(phrase in line for phrase in _OLD_RULE) and "legacy" not in line:
                 bad.append(f"{rel}:{number}")
-        if rel == "docs/OPERATING.md":
+        if rel.startswith("docs/src/"):
             for sentence in _unmarked_decode_floor(text):
                 bad.append(f"{rel}: {sentence}")
     assert bad == [], bad

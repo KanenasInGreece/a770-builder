@@ -1,20 +1,21 @@
 <!-- local-build:begin -->
-## Local builder seat — `/local-build` (ruled 2026-09-07)
-A LOCAL model on this machine's Intel Arc card executes bounded, well-specified work you choose to delegate (a small change to named
+## Local builder seat — `/local-build`
+A LOCAL model on this machine's Intel Arc card does bounded, well-specified work you choose to delegate (a small change to named
 files, tests from a specification, the read of a file your window cannot hold) and stands in when the online seats are
-down or rate-limited. Skill: the `local-build` folder in YOUR OWN skill directory (script `scripts/local-build.sh`). Run `local-build.sh menu` (or `profiles`) to see this machine's measured models — the tables live there, not in this file.
+down or rate-limited. The same skill profiles models and reports what the card can run. Load the `local-build` skill from
+YOUR OWN skill directory before using it. `local-build.sh menu` lists this machine's measured models; `local-build.sh report`
+adds which engines are usable, which profiled weights are missing and which weights have no profile.
 <!-- local-build:installed:begin -->
 <!-- local-build:installed:end -->
-Call:
-`bash <your-skill-dir>/local-build/scripts/local-build.sh run [<seat>] <brief.md> [--spec <spec.json>] [--profile <name>]` — it starts or
-switches the server, dispatches the brief through opencode inside the sandbox, captures diff + tests + timings, resets the seat;
-`menu` lists what is already up and what would need a restart.
-`bash <your-skill-dir>/local-build/scripts/local-build.sh qualify start --engine <llama|llama.cpp|vllm|sglang|strata> --model <name>` starts a qualification that continues after the caller exits; `qualify result <job>` and `qualify export <job>` read the job.
-A specification beside the brief sets, for that run, the card (the seat's standing instructions), the edit scope, extra commands,
-prepared definitions, `verify.test` and hidden acceptance tests (see SKILL.md); the harness's floor is never lowered by it.
-Judge the result by the capture (`~/local-ai/results/<label>.task.md`) and by `verify <label>`, which re-runs the tests in
-a fresh sandbox — never by exit code. Hard rules: a STANDALONE CLONE only, never a live checkout or a linked worktree
-(the script refuses both) · the VRAM cap and ubatch are the card mode's (`A770B_CARD_MODE`) — never raise them by
-hand · speculative decoding is qualified per model artifact, engine build, backend and card · every `opencode run` from a non-TTY shell takes `< /dev/null` and uses OpenCode 1.19.6, installed for the run when `PATH` is not OpenCode 1 and no directory was selected · a run is ended with
-`local-build.sh stop-run`, never by process name.
+Delegate: `bash <your-skill-dir>/local-build/scripts/local-build.sh run [<seat>] <brief.md> [--profile <name>] [--spec <spec.json>]`
+(the profile comes from `--profile` or `"profile"` in the spec).
+Profile unattended: `bash <your-skill-dir>/local-build/scripts/local-build.sh qualify start --engine <llama|llama.cpp|vllm|sglang|strata> --model <name>`,
+then `qualify result <job>` and `qualify export <job>`.
+Judge a delegated result by the capture (`$A770B_DATA/results/<label>.task.md`, by default under `~/local-ai`) and by
+`verify <label>`, never by an exit code. A run is never failed for taking long; a time limit exists only if the caller sets one.
+Hard rules: a STANDALONE CLONE only, never a live checkout or a linked worktree · the VRAM cap and ubatch are the card
+mode's (`A770B_CARD_MODE`), never raised by hand · speculative decoding only as qualified per model artifact, engine
+build, backend and card · every `opencode run` from a non-TTY shell takes `< /dev/null` and uses OpenCode 1.19.6,
+installed for the run when `PATH` is not OpenCode 1 and no directory was selected · end a run with `local-build.sh stop-run`,
+never by process name.
 <!-- local-build:end -->

@@ -974,8 +974,8 @@ def test_fit_report_first_line(kit_env, tmp_path):
 
 
 def test_i20_docs_name_qualify_as_default():
-    """README and AGENTS name qualify as the profiling step. The ladder is for one rung."""
-    for name in ("README.md", "AGENTS.md"):
+    """The profiling page and AGENTS name qualify as the profiling step. The ladder is for one rung."""
+    for name in ("docs/src/profiling.md", "AGENTS.md"):
         text = open(os.path.join(PROJECT, name), encoding="utf-8").read()
         for needle in ("local-build.sh qualify start", "qualify result", "qualify export"):
             assert needle in text, (name, needle)

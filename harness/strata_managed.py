@@ -174,7 +174,9 @@ def prepare_config(path):
         if not isinstance(doc.get(field), str) or not doc[field]:
             raise ValueError(f"prepared config requires {field}")
     exe, cwd, tok = (Path(doc[field]) for field in ("exe", "cwd", "tokenizer"))
-    if not all(p.is_absolute() for p in (exe, cwd, tok)) or not cwd.is_dir() or not os.access(exe, os.X_OK):
+    # is_file: hashing a FIFO would wait for a writer that never comes.
+    if not all(p.is_absolute() for p in (exe, cwd, tok)) or not cwd.is_dir() or not exe.is_file() \
+            or not os.access(exe, os.X_OK):
         raise ValueError("prepared config needs an absolute executable, cwd and tokenizer directory")
     if not all((tok / name).is_file() for name in ("vocab.json", "tokenizer.json")):
         raise ValueError("prepared tokenizer needs vocab.json and tokenizer.json")
@@ -256,7 +258,7 @@ def prepare_config(path):
                  "host_memory_settings": host_memory_settings(env, args)}
 
 
-# The config's host-memory knobs (docs/OPERATING.md, Managed Strata): the pinned host mirror and its guard, and the
+# The config's host-memory knobs (docs/src/running.md, Managed native Strata): the pinned host mirror and its guard, and the
 # engine flags that place experts and per-layer embeddings in host memory. A VRAM reserve is not one of them.
 HOST_MEMORY_ENV = ("STRATA_MIRROR_MIB", "STRATA_VERIFY_NO_HOST")
 HOST_MEMORY_FLAGS = ("--expert-cache", "--stream-experts", "--ple-io")

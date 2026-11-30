@@ -9,6 +9,8 @@
 #   menu              ready / also / the cold full slice as JSON, for a caller picking a row
 #   doctor            what this machine lacks to run the seat, one line per check; exit 1 when anything is missing
 #   The mode: A770B_CARD_MODE=display (the default, the tested set under a 13.0 cap) or inference (a card that draws no desktop: its own registry under 15.3)
+#   report [--json]   this host's card and mode, which engines are usable here, and which profiles can run now
+#                     (reads local files and local image listings only; starts, writes and downloads nothing)
 #   check-update      ask GitHub for the latest release and compare it with this copy (on demand only; nothing else ever calls out)
 # The installed copy finds the project through A770B_PROJECT: the environment, then
 # ${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env, then the default ~/local-ai/A770_Builder. Every other path
@@ -72,6 +74,8 @@ fi
 [ -r "$A770B_PROJECT/harness/env.sh" ] || die "project not found at $A770B_PROJECT (set A770B_PROJECT in $_cfg or the environment)"
 # qualify refuses a symlinked data directory; env.sh must not create through it first.
 [ "${1:-}" != qualify ] || export A770B_DEFER_DATA_DIRS=1
+# report changes nothing: no data directories, and no bytecode cache from the python the loaders run.
+[ "${1:-}" != report ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
 . "$A770B_PROJECT/harness/env.sh" || { [ "${1:-}" = "doctor" ] || exit 2; }; . "$A770B_PROJECT/harness/guard.sh"
 # shellcheck disable=SC1091
 . "$A770B_PROJECT/harness/serve_envelope.sh"
@@ -932,7 +936,7 @@ doctor(){
   fi
   for p in $A770B_PROFILES; do
     m=$(a770b_profile_var "$p" MODEL); mp=$(a770b_model_path "$m")
-    if [ -r "$mp" ]; then echo "ok   model for $p: $mp"; else echo "MISSING model for $p: $mp not found; download it (docs/OPERATING.md) or set A770B_$(printf '%s' "$p" | tr 'a-z-' 'A-Z_')_MODEL"; missing=$((missing+1)); fi
+    if [ -r "$mp" ]; then echo "ok   model for $p: $mp"; else echo "MISSING model for $p: $mp not found; download it (docs/src/running.md) or set A770B_$(printf '%s' "$p" | tr 'a-z-' 'A-Z_')_MODEL"; missing=$((missing+1)); fi
   done
   warn_list=$(python3 "$A770B_PROJECT/harness/profiles.py" card --file "$A770B_PROFILES_FILE" --served 2>/dev/null | python3 -c 'import json,sys; [print(w) for w in json.load(sys.stdin).get("warnings", [])]' 2>/dev/null)
   if [ -n "$warn_list" ]; then
@@ -977,8 +981,38 @@ doctor(){
   [ -d "$A770B_UV_CACHE" ] && echo "ok   uv cache at $A770B_UV_CACHE" || { echo "MISSING uv cache at $A770B_UV_CACHE: run bash harness/warm_cache.sh once (the sandbox has no network)"; missing=$((missing+1)); }
   if [ "$missing" = 0 ]; then echo "ok   doctor: all checks passed"; return 0; else echo "MISSING doctor: $missing missing"; return 1; fi
 }
+# report_records — what harness/report.py judges, one tab-separated record per line, read through the same loaders
+# serve uses: env.sh's profile variables, _profile_engine, select_serve_envelope and _value_for. Only the named
+# settings are written as records, and report.py prints no key or token; its process still inherits the environment.
+report_records(){ local var p m be
+  for var in A770B_CARD A770B_CARD_MODE A770B_CARD_VRAM_TOTAL A770B_VRAM_CAP_GIB A770B_MODELS A770B_PROFILES_FILE \
+      A770B_DOCKER A770B_GPU_MATCH A770B_VK_DEVICE_SELECT A770B_HOST A770B_PORT A770B_FRAMEWORK_PORTS A770B_ALLOW_NO_NVTOP; do
+    printf 'setting\t%s\t%s\n' "$var" "${!var:-}"
+  done
+  [ -n "$A770B_PROFILES" ] || printf 'note\t%s\n' "$(empty_registry_line)"
+  for p in $A770B_PROFILES; do
+    m=$(a770b_profile_var "$p" MODEL)
+    [ -z "$m" ] || m=$(a770b_model_path "$m")
+    printf 'profile\t%s\t%s\t%s\t%s\t%s\n' "$p" "$(_profile_engine "$p" 2>/dev/null)" \
+      "$(a770b_profile_var "$p" BACKEND)" "$m" "$(a770b_profile_var "$p" VLLM_IMAGE)"
+  done
+  for be in vulkan sycl vllm sglang; do
+    (
+      select_serve_envelope "$be"
+      printf 'envelope\t%s\t%s\t%s\n' "$be" "$A770B_COMPOSE_FILE" "$A770B_COMPOSE_ENV_FILE"
+      for var in A770B_LLAMA_IMAGE A770B_VLLM_IMAGE A770B_SGLANG_IMAGE A770B_DRM_CARD A770B_DRM_RENDER A770B_RENDER_GID \
+          A770B_VIDEO_GID A770B_BY_PATH_DIR A770B_SGLANG_CARD_NODE A770B_SGLANG_RENDER_NODE A770B_SGLANG_PACK \
+          A770B_SGLANG_PLUGIN A770B_SGLANG_NVTIER A770B_SGLANG_MOE_PY A770B_SGLANG_MOE_SO A770B_SGLANG_QSA_SO \
+          A770B_SGLANG_HC A770B_SGLANG_N107QSA A770B_SGLANG_QSA_BASE A770B_SGLANG_QSA_OVERLAY A770B_SGLANG_TCACHE \
+          EXL3_NVTIER_NO_VICTIM; do
+        printf 'value\t%s\t%s\t%s\n' "$be" "$var" "$(_value_for "$var")"
+      done
+    )
+  done
+}
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
+  report) shift; report_records | python3 -B "$A770B_PROJECT/harness/report.py" "$@"; exit "${PIPESTATUS[1]}" ;;
   serve)  card_lock; [ -n "${2:-}" ] || { if [ -n "$A770B_PROFILES" ]; then die "serve needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }; serve "$2" ;;
   bench)  [ -n "${2:-}" ] || { if [ -n "$A770B_PROFILES" ]; then die "serve needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }; case "$2" in --*) die "unknown arg $2";; esac; shift; bench_profile "$@" ;;
   reset)  WT=$(guard_worktree "${2:-$A770B_SEAT}") || exit 2; seat_lock "$WT"; reset_worktree "$WT" ;;
@@ -1680,6 +1714,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | version | check-update" >&2; exit 2 ;;
 esac
 fi

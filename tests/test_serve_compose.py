@@ -253,6 +253,9 @@ if args[:2] == ["image", "inspect"]:
     if daemon_down():
         print("Cannot connect to the Docker daemon at unix:///var/run/docker.sock", file=sys.stderr)
         sys.exit(1)
+    if args[-1] in os.environ.get("FAKE_DOCKER_MISSING_IMAGES", "").split():
+        print(f"Error: No such image: {{args[-1]}}", file=sys.stderr)
+        sys.exit(1)
     print("sha256:0000000000000000000000000000000000000000000000000000000000000000")
     sys.exit(0)
 

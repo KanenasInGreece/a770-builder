@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the profiles registry: config/registry/<card>.<mode>.json + harness/profiles.py."""
 
+import html as html_lib
 import json
 import tempfile
 import shutil
@@ -9,6 +10,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -17,6 +19,10 @@ PROFILES_JSON = ROOT / "config" / "registry" / "a770.display.json"
 PROFILES_INFERENCE_JSON = ROOT / "config" / "registry" / "a770.inference.json"
 PROFILES_PY = ROOT / "harness" / "profiles.py"
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+
+sys.path.insert(0, str(ROOT / "harness"))
+
+import docs_pages  # noqa: E402
 
 
 def load_base() -> dict:
@@ -431,12 +437,11 @@ def test_tracked_skill_and_snippet_present_no_model_list():
 
 
 def _temp_project(tmp_path: Path, registries: dict[str, dict] | None = None) -> Path:
-    """A temp project with a copy of cards.json, README.md, config/models.md and the given registry files
-    (default: copies of the tracked ones), so rendering never writes the tracked tree."""
+    """A temp project with a copy of cards.json and the given registry files (default: copies of the tracked
+    ones), so rendering never writes the tracked tree."""
     root = tmp_path / "proj"
     (root / "config" / "registry").mkdir(parents=True)
-    for rel in ("config/cards.json", "README.md", "config/models.md"):
-        shutil.copy(ROOT / rel, root / rel)
+    shutil.copy(ROOT / "config/cards.json", root / "config" / "cards.json")
     if registries is None:
         for f in (ROOT / "config" / "registry").glob("*.json"):
             shutil.copy(f, root / "config" / "registry" / f.name)
@@ -446,32 +451,55 @@ def _temp_project(tmp_path: Path, registries: dict[str, dict] | None = None) -> 
     return root
 
 
-def test_render_catalogue_is_byte_stable_and_lists_every_card(tmp_path):
-    """I7 — render --catalogue writes the table between the markers in README and config/models.md, lists every
-    card's rows with card and measured_on, sorted card -> mode -> name, and is byte-stable: a render of the
-    tracked registries reproduces the tracked documents exactly, and a second render changes nothing."""
-    root = _temp_project(tmp_path)
-    result = run("render", "--catalogue", "--root", str(root))
-    assert result.returncode == 0, result.stderr
-    assert (root / "README.md").read_bytes() == (ROOT / "README.md").read_bytes(), "tracked README is stale"
-    assert (root / "config" / "models.md").read_bytes() == (ROOT / "config" / "models.md").read_bytes()
-    first = (root / "README.md").read_bytes()
-    assert run("render", "--catalogue", "--root", str(root)).returncode == 0
-    assert (root / "README.md").read_bytes() == first
+def _pages_project(tmp_path: Path, registries: dict[str, dict] | None = None) -> Path:
+    """_temp_project plus the page sources, the committed pages and the kit suite that docs_pages.py reads."""
+    root = _temp_project(tmp_path, registries)
+    shutil.copytree(ROOT / "docs", root / "docs")
+    (root / "kit").mkdir()
+    shutil.copy(ROOT / "kit" / "suite.json", root / "kit" / "suite.json")
+    return root
 
-    text = first.decode("utf-8")
-    section = text[text.index("<!-- catalogue:begin -->"):text.index("<!-- catalogue:end -->")]
-    assert "| card | mode | profile | model |" in section and "| measured_on |" in section
-    data_lines = [ln for ln in section.splitlines() if ln.startswith("| a770 |") or ln.startswith("| b70 |")]
-    triples = [tuple(cell.strip() for cell in ln.strip("|").split("|")[:3]) for ln in data_lines]
-    assert triples == sorted(triples)
-    assert len(data_lines) == len(_registry_names_by_file())
-    # measured_on and the instrument are the last two cells (a blank cell is a failure)
-    for (card, mode, name), ln in zip(triples, data_lines):
-        prof = _registry_names_by_file()[(card, mode, name)]
-        cells = [cell.strip() for cell in ln.strip().strip("|").split("|")]
-        assert cells[-2] == prof["measured_on"], ln
-        assert cells[-1] == prof["instrument"], ln
+
+def _build_pages(root: Path, *args: str):
+    return subprocess.run([sys.executable, "-B", str(ROOT / "harness" / "docs_pages.py"), "--root", str(root), *args],
+                          capture_output=True, text=True)
+
+
+def _html_rows(text: str) -> list[list[str]]:
+    """The cells of every row of the catalogue table, as plain text."""
+    table = text[text.index('<table id="profiles">'):]
+    body = table[table.index("<tbody>"):table.index("</tbody>")]
+    return [[html_lib.unescape(re.sub(r"<[^>]+>", "", cell)) for cell in re.findall(r"<td>(.*?)</td>", row)]
+            for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body)]
+
+
+def _committed_catalogue() -> str:
+    return (ROOT / "docs" / "catalogue.html").read_text(encoding="utf-8")
+
+
+def test_render_catalogue_is_byte_stable_and_lists_every_card(tmp_path):
+    """I7 — docs_pages.py writes the catalogue page with every card's rows with card and measured_on, sorted
+    card -> mode -> name, and is byte-stable: a build of the tracked registries reproduces the tracked pages
+    exactly, and a second build changes nothing."""
+    root = _pages_project(tmp_path)
+    result = _build_pages(root)
+    assert result.returncode == 0, result.stderr
+    page = root / "docs" / "catalogue.html"
+    assert page.read_bytes() == (ROOT / "docs" / "catalogue.html").read_bytes(), "tracked catalogue page is stale"
+    first = page.read_bytes()
+    assert _build_pages(root).returncode == 0
+    assert page.read_bytes() == first
+
+    rows = _html_rows(first.decode("utf-8"))
+    expected = _registry_names_by_file()
+    keys = sorted(expected)
+    assert len(rows) == len(keys)
+    for (card, mode, name), cells in zip(keys, rows):
+        prof = expected[(card, mode, name)]
+        assert cells[0] == f"{card} {mode}" and cells[1].split(" ")[0] == name, cells
+        # measured_on and the instrument are the last two cells (a blank cell is a failure)
+        assert cells[-2] == prof["measured_on"], cells
+        assert cells[-1] == prof["instrument"], cells
 
 
 def _registry_names_by_file() -> dict[tuple, dict]:
@@ -484,14 +512,14 @@ def _registry_names_by_file() -> dict[tuple, dict]:
 
 
 def test_render_catalogue_refuses_an_invalid_registry(tmp_path):
-    """F8 — the catalogue is never rendered from a file check refuses, and the documents stay untouched."""
-    root = _temp_project(tmp_path)
+    """F8 — the catalogue is never rendered from a file check refuses, and the pages stay untouched."""
+    root = _pages_project(tmp_path)
     (root / "config" / "registry" / "b70.inference.json").write_text("{ not json", encoding="utf-8")
-    before = (root / "README.md").read_bytes()
-    result = run("render", "--catalogue", "--root", str(root))
+    before = (root / "docs" / "catalogue.html").read_bytes()
+    result = _build_pages(root)
     assert result.returncode == 2
     assert "b70.inference.json" in result.stderr
-    assert (root / "README.md").read_bytes() == before
+    assert (root / "docs" / "catalogue.html").read_bytes() == before
 
 
 def test_render_installed_refuses_an_invalid_registry(tmp_path):
@@ -2711,12 +2739,12 @@ def test_render_prints_em_dash_when_8k_decode_is_null(tmp_path):
     data = load_base()
     prof = data["profiles"]["qwen35-9b-q4km-vulkan"]
     prof["speed"]["decode_tps"]["8k"] = None
-    root = _temp_project(tmp_path, {"a770.display.json": data})
-    result = run("render", "--catalogue", "--root", str(root))
+    root = _pages_project(tmp_path, {"a770.display.json": data})
+    result = _build_pages(root)
     assert result.returncode == 0, result.stderr
-    text = (root / "README.md").read_text(encoding="utf-8")
-    section = text[text.index("<!-- catalogue:begin -->"):text.index("<!-- catalogue:end -->")]
-    assert "— / " in section
+    rows = _html_rows((root / "docs" / "catalogue.html").read_text(encoding="utf-8"))
+    row = next(cells for cells in rows if cells[1] == "qwen35-9b-q4km-vulkan")
+    assert row[6].startswith("— / "), row
     installed = run("render", "--installed", "--root", str(root), "--card", "a770", "--mode", "display")
     assert installed.returncode == 0, installed.stderr
     assert "8k decode not measured" in installed.stdout
@@ -3320,16 +3348,23 @@ def test_speed_pair_formats_each_measured_cell_independently(decode, prefill, sh
     assert _profiles_module()._speed_pair(decode, prefill) == shown
 
 
-def test_html_recap_keeps_measured_prefill_when_decode_is_missing():
-    result = subprocess.run(["bash", str(ROOT / "render_readme.sh")], cwd=ROOT, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    html = (ROOT / "README.html").read_text(encoding="utf-8")
+def test_catalogue_page_keeps_measured_prefill_when_decode_is_missing():
+    html = _committed_catalogue()
     assert "— / 1893.1 tok/s" in html
     assert "30.3 / 868.6 tok/s" in html
 
 
 def _catalogue_cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _catalogue_table(rows: list[dict]) -> list[str]:
+    """The catalogue page's table for these rows, one pipe-joined line each under a header and a separator."""
+    full = [dict(row, prof=dict({"backend": "x"}, **row["prof"])) for row in rows]
+    with mock.patch.object(docs_pages.profiles, "_catalogue_rows", lambda: (full, [])):
+        text = docs_pages.catalogue_block()
+    header = "| " + " | ".join(docs_pages.CATALOGUE_COLUMNS) + " |"
+    return [header, "|---|"] + ["| " + " | ".join(cells) + " |" for cells in _html_rows(text)]
 
 
 def _catalogue_label_gaps(mod, rows: list[dict], table: list[str]) -> list[str]:
@@ -3408,7 +3443,7 @@ def test_catalogue_labels_every_speed_and_vram_with_its_depth():
     mod = _profiles_module()
     rows, errors = mod._catalogue_rows()
     assert not errors, errors
-    table = mod._catalogue_table(rows)
+    table = _catalogue_table(rows)
     assert "at 8k" in table[0]
     assert "far end" in table[0]
     assert "served" in table[0]
@@ -3429,7 +3464,7 @@ def test_catalogue_labels_every_speed_and_vram_with_its_depth():
         "prefill_tps": {"8k": 80},
         "far_end": {"tokens": 50000, "decode_tps": 3, "prefill_tps": 9},
     })
-    rendered = mod._catalogue_table([synthetic])
+    rendered = _catalogue_table([synthetic])
     assert _catalogue_label_gaps(mod, [synthetic], rendered) == []
     cells = _catalogue_cells(rendered[-1])
     cells[7] = "3 / 9 tok/s"
@@ -3441,7 +3476,7 @@ def test_catalogue_labels_every_speed_and_vram_with_its_depth():
     unlabelled_8k = "| " + " | ".join(bare_8k) + " |"
     assert _catalogue_label_gaps(mod, [synthetic], rendered[:2] + [unlabelled_8k])
     missing = _one_catalogue_row({"decode_tps": {"8k": None}, "prefill_tps": {"8k": None}})
-    missing_table = mod._catalogue_table([missing])
+    missing_table = _catalogue_table([missing])
     assert _catalogue_cells(missing_table[-1])[6] == "—"
     assert "— / — tok/s at 8k" not in missing_table[-1]
     assert _catalogue_label_gaps(mod, [missing], missing_table) == []
@@ -3454,7 +3489,7 @@ def test_8k_cell_is_one_dash_when_both_speeds_are_missing():
     assert mod._8k_cell({"decode_tps": {"8k": None}, "prefill_tps": {"8k": 20}}) == "— / 20 tok/s at 8k"
     assert mod._8k_cell({"decode_tps": {"8k": 4}, "prefill_tps": {"8k": None}}) == "4 / — tok/s at 8k"
     row = _one_catalogue_row({"decode_tps": {"8k": None}, "prefill_tps": {"8k": None}})
-    assert _catalogue_cells(mod._catalogue_table([row])[-1])[6] == "—"
+    assert _catalogue_cells(_catalogue_table([row])[-1])[6] == "—"
 
 
 def test_served_vram_cell_never_drops_the_context():
@@ -3466,22 +3501,16 @@ def test_served_vram_cell_never_drops_the_context():
     assert mod._served_vram_cell(1.5, None) != "1.5 GiB"
 
 
-def test_html_recap_shows_the_catalogue_columns():
-    """The local recap uses the catalogue's columns, far-end cell, and served-context VRAM label."""
-    script = (ROOT / "render_readme.sh").read_text(encoding="utf-8")
-    assert "_8k_cell" in script and "_far_end_cell" in script and "_served_vram_cell" in script
-    assert 'f"{vram} GiB"' not in script
-    result = subprocess.run(["bash", str(ROOT / "render_readme.sh")], cwd=ROOT, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    html = (ROOT / "README.html").read_text(encoding="utf-8")
+def test_catalogue_page_shows_the_catalogue_columns():
+    """The committed page has the catalogue's columns, far-end cell, and served-context VRAM label."""
+    html = _committed_catalogue()
+    assert "".join(f"<th>{name}</th>" for name in docs_pages.CATALOGUE_COLUMNS) in html
     mod = _profiles_module()
-    names = [cell.strip() for cell in mod.CATALOGUE_HEADER.strip().strip("|").split("|")]
-    assert "".join(f"<th>{name}</th>" for name in names) in html
     rows, errors = mod._catalogue_rows()
     assert not errors, errors
-    for line in mod._catalogue_table(rows)[2:]:
-        for cell in _catalogue_cells(line)[5:9]:
-            assert cell in html, cell
+    committed = _html_rows(html)
+    for line in _catalogue_table(rows)[2:]:
+        assert _catalogue_cells(line) in committed, line
     assert "— / — tok/s at 8k" not in html
     assert re.search(r">\d[\d.]*(?:\.\d+)? GiB<", html) is None
 
@@ -3489,7 +3518,7 @@ def test_html_recap_shows_the_catalogue_columns():
 def test_catalogue_far_end_without_a_measurement_is_a_dash():
     """No far-end object means an em dash. The cell is not filled from the 8k sample or from the window."""
     mod = _profiles_module()
-    table = mod._catalogue_table([{
+    table = _catalogue_table([{
         "card": "a770",
         "mode": "display",
         "name": "no-far",
@@ -3516,22 +3545,16 @@ def test_snippet_sentence_names_the_8k_depth_on_a_quoted_speed():
 
 
 def _unlabeled_readme_measures(text: str) -> list[str]:
-    """Sentences in README.md, outside the catalogue, that state a speed, a memory size, or a time in
+    """Sentences in README.md that state a speed, a memory size, or a time in
     seconds without a depth or context cue in that same sentence.
 
     Known limits. A sentence is the text between '. ' (a period and a space), after line breaks are turned
     into spaces, so a figure and its cue have to share that span. The units are only tok/s, GiB, and the
     word seconds: minutes, milliseconds, a bare s, GB, and MiB are not checked. A cue is a number followed
     by k, -token, or tokens, or the word window, context, or depth, anywhere in the sentence. One cue covers
-    every figure in the sentence; the cue is not checked to belong to the same measurement. The catalogue
-    block is removed first. Versions and counts that do not use those units are ignored.
+    every figure in the sentence; the cue is not checked to belong to the same measurement. Versions and
+    counts that do not use those units are ignored.
     """
-    text = re.sub(
-        r"<!-- catalogue:begin -->.*?<!-- catalogue:end -->",
-        " ",
-        text,
-        flags=re.S,
-    )
     measured = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:tok/s|GiB|seconds)\b", re.I)
     cue = re.compile(
         r"\d[\d,]*(?:\.\d+)?\s*(?:k\b|-token\b|tokens\b)|\b(?:window|context|depth)\b",
@@ -3558,7 +3581,7 @@ def test_catalogue_shows_the_b70_strata_row_at_one_decimal_and_keeps_raw_registr
     mod = _profiles_module()
     rows, errors = mod._catalogue_rows()
     assert not errors, errors
-    table = mod._catalogue_table(rows)
+    table = _catalogue_table(rows)
     strata = [ln for ln in table if "| qwen38-flash-next-iq3s-strata |" in ln]
     assert len(strata) == 1, table
     assert "| 30.3 / 868.6 tok/s at 8k |" in strata[0], strata[0]
@@ -3745,8 +3768,6 @@ def test_i2_profiles_check_refuses_a_forbidden_extra(tmp_path):
 
 
 def test_tracked_catalogue_documents_show_the_strata_row_at_one_decimal():
-    for rel in ("README.md", "config/models.md"):
-        text = (ROOT / rel).read_text(encoding="utf-8")
-        section = text[text.index("<!-- catalogue:begin -->"):text.index("<!-- catalogue:end -->")]
-        assert "30.333112634233345" not in section and "868.6169739621819" not in section, rel
-        assert "| 30.3 / 868.6 tok/s at 8k |" in section, rel
+    text = _committed_catalogue()
+    assert "30.333112634233345" not in text and "868.6169739621819" not in text
+    assert "<td>30.3 / 868.6 tok/s at 8k</td>" in text
