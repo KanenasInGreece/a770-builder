@@ -26,6 +26,9 @@
     "skill": { "*": "deny" },
     "webfetch": "deny",
     "doom_loop": "allow",
+    // A path outside the project is refused and the run goes on. The default, "ask", is rejected when nobody can
+    // answer and ends the session. OpenCode still lets its own tool-output files be read.
+    "external_directory": "deny",
     "edit": { __EDIT_RULES__ },
     "read": { "*": "allow", "**/.env": "deny", "**/.env.*": "deny", "**/.envrc": "deny", "**/*.pem": "deny", "**/*.key": "deny", "**/id_*": "deny" },
     "bash": {

@@ -554,7 +554,10 @@ def main() -> int:
     render_parser.add_argument("--template", "-T", required=True, help="Path to template file")
     render_parser.add_argument("--out", "-O", required=True, help="Output file path")
     render_parser.add_argument("--baseurl", "-u", required=True, help="Base URL")
-    render_parser.add_argument("--apikey", "-k", required=True, help="API key")
+    render_parser.add_argument(
+        "--apikey", "-k", default=os.environ.get("A770B_RENDER_APIKEY"),
+        help="API key. The harness passes it in A770B_RENDER_APIKEY: a command line is readable by other users",
+    )
     render_parser.add_argument("--ctx", "-c", required=True, help="Context window size")
     render_parser.add_argument("--output", "-m", required=True, help="Output window size")
     render_parser.add_argument("--name", "-n", required=True, help="Agent name")
@@ -582,6 +585,8 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.command == "render":
+        if args.apikey is None:
+            parser.error("render needs a key: A770B_RENDER_APIKEY or --apikey")
         return cmd_render(args)
     elif args.command == "check":
         return cmd_check(args)

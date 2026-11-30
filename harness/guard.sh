@@ -85,6 +85,19 @@ guard_worktree(){
   printf '%s\n' "$real"
 }
 
+# guard_seat_config <worktree> — exits 2 when the seat root holds a path OpenCode 1.19.6 reads as project
+# configuration. Its permission rules, agents, plugins, tools, MCP servers and providers there outrank the profile in
+# OPENCODE_CONFIG. Called by every script that launches OpenCode, before it starts anything. OPENCODE_DISABLE_PROJECT_CONFIG
+# is not the answer: it also drops the repository's AGENTS.md.
+guard_seat_config(){
+  local wt="$1" name
+  for name in opencode.json opencode.jsonc .opencode; do
+    [ -e "$wt/$name" ] || [ -L "$wt/$name" ] || continue
+    echo "⛔ refusing: $wt/$name exists. OpenCode reads it as project configuration, which overrides the harness's permission rules and can load code. Remove it from the seat, or from the repository the seat is cloned from; local-build.sh reset removes an untracked one" >&2
+    exit 2
+  done
+}
+
 # safe_git <worktree> <args…> — host-side git against a tree the sandboxed model can write to. Every config-driven
 # code path is neutralised on the command line (review finding: a model-written .git/config would otherwise run on the
 # host at the next `git status`); the sandbox additionally mounts .git/config, .git/hooks and .git/info read-only.
@@ -113,9 +126,43 @@ reset_worktree(){ local wt="$1"
   [ -L "$wt/Local_Documentation/briefs" ] && rm -f -- "$wt/Local_Documentation/briefs"
   [ -L "$wt/Local_Documentation" ] && rm -f -- "$wt/Local_Documentation"
   safe_git "$wt" clean -fdxq -e /Local_Documentation/briefs 2>/dev/null || true
+  # git clean leaves an untracked directory that is itself a repository. An untracked OpenCode configuration path
+  # (guard_seat_config) must not outlive the run that wrote it, whatever it holds.
+  local name tracked
+  for name in opencode.json opencode.jsonc .opencode; do
+    [ -d "${wt:?}/.git" ] || break
+    tracked=$(safe_git "$wt" ls-files -- "$name" 2>/dev/null) || continue
+    [ -n "$tracked" ] || rm -rf -- "${wt:?}/$name"
+  done
   # the briefs directory keeps only the harness's own copies; anything else planted there goes with the rest
   [ -d "$wt/Local_Documentation/briefs" ] && find "$wt/Local_Documentation/briefs" -mindepth 1 -regextype posix-extended ! -regex '.*/brief-[0-9]{8}-[0-9]{6}\.md' -exec rm -rf -- {} + 2>/dev/null
   echo "worktree reset: $(seat_dirty "$wt" | wc -l) entries remain"
+}
+
+# patch_symlinks <worktree> <patch> — apply the patch to a throwaway copy of the index, so the answer is git's own
+# reading of it, whatever its headers say. Prints each path it would leave as a new or changed symlink (mode 120000),
+# quoted. Returns 0 for none, 1 for some, 2 when the patch could not be applied there. The seat is not written.
+patch_symlinks(){
+  local wt="$1" patch tmp rc=0
+  patch=$(realpath -e -- "$2") || return 2
+  tmp=$(mktemp -d) || return 2
+  (
+    export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$tmp/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$wt/.git/objects"
+    mkdir "$tmp/objects" || exit 2
+    [ ! -f "$wt/.git/index" ] || cp -- "$wt/.git/index" "$tmp/index" || exit 2
+    safe_git "$wt" ls-files -s -z > "$tmp/before" && safe_git "$wt" apply --cached "$patch" \
+      && safe_git "$wt" ls-files -s -z > "$tmp/after" || exit 2
+    python3 -I -B -c 'import sys
+read = lambda p: open(p, "rb").read().split(b"\0")
+before = set(read(sys.argv[1]))
+links = [r.split(b"\t", 1)[1] for r in read(sys.argv[2]) if r.startswith(b"120000 ") and r not in before]
+for path in links:
+    print(repr(path.decode("utf-8", "backslashreplace")))
+sys.exit(1 if links else 0)' "$tmp/before" "$tmp/after"
+  ) || rc=$?
+  rm -rf -- "${tmp:?}"
+  [ "$rc" -le 1 ] || rc=2
+  return "$rc"
 }
 
 # llama_pid_alive <pidfile> — prints the pid only if it is alive AND is a llama-server process.

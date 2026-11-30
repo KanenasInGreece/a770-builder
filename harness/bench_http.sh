@@ -68,11 +68,13 @@ fi
 
 [ "${#sizes[@]}" -gt 0 ] || sizes=(8192 32768 65536 100000)
 
-# llama.cpp and vLLM start with this file. The client's default bearer is the word EMPTY,
-# which those servers reject. The printed line is stored beside the result, so the value stays out of it.
-key=""
+# llama.cpp, vLLM and SGLang start with this file. The client's default bearer is the word EMPTY,
+# which those servers reject. The key is not put on a command line, which every user of the host can read:
+# bench_benchy.py is told the file and adds --api-key inside its own interpreter. The printed line, stored beside
+# the result, names the flag and not the value.
 if [ "$dry" != 1 ]; then
-  key=$(a770b_api_key) || { echo "⛔ cannot read the API key file $A770B_API_KEY_FILE" >&2; exit 2; }
+  a770b_api_key >/dev/null || { echo "⛔ cannot read the API key file $A770B_API_KEY_FILE" >&2; exit 2; }
+  export A770B_BENCH_KEY_FILE="$A770B_API_KEY_FILE"
 fi
 check_limit_vars A770B_BENCH_HTTP_MAX_TIME || exit 2
 # llama-benchy through the wrapper that lifts its fixed one-hour limit; the recorded line names it.
@@ -81,7 +83,6 @@ cmd=(uvx --from llama-benchy python "$here/bench_benchy.py"
   --served-model-name "$served"
   --model "$served"
   --tokenizer "$tokenizer"
-  --api-key "$key"
   --pp "${sizes[@]}"
   --tg 128
   --depth 0
@@ -93,19 +94,13 @@ cmd=(uvx --from llama-benchy python "$here/bench_benchy.py"
   --extra-body return_token_ids=false
   --format json
   --save-result "$save")
+# the line as llama-benchy sees it, with where the key comes from in place of the key
 flag_cmd=()
-skip_key=0
 for arg in "${cmd[@]}"; do
-  if [ "$skip_key" = 1 ]; then
-    flag_cmd+=(from-key-file)
-    skip_key=0
-    continue
-  fi
   flag_cmd+=("$arg")
-  if [ "$arg" = "--api-key" ]; then skip_key=1; fi
+  if [ "$arg" = "$tokenizer" ] && [ "${flag_cmd[-2]:-}" = --tokenizer ]; then flag_cmd+=(--api-key from-key-file); fi
 done
 flagline=$(printf '%q ' "${flag_cmd[@]}")
-unset key skip_key
 
 if [ "$dry" = 1 ]; then
   printf '%s\n' "$flagline"

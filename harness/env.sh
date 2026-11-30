@@ -318,9 +318,9 @@ a770b_render_profile(){
   # A770B_ALIAS is the id the server expects. Unset, that is local-builder; an attached run exports the served name.
   local -a model_args=(--model-id "${A770B_ALIAS:-local-builder}")
   if [ -n "${A770B_SPEC:-}" ] && [ -z "${4:-}" ]; then
-    python3 "$A770B_PROJECT/harness/render_profile.py" render --template "$A770B_PROFILE_TEMPLATE" --out "$out" --baseurl "http://$A770B_HOST:$A770B_PORT/v1" --apikey "$key" --ctx "$ctx" --output "$output" --name "$profile" "${model_args[@]}" "${sampling_args[@]}" --spec "$A770B_SPEC" --seat "${A770B_RENDER_SEAT:?the seat the specification is checked against}" --echo "$out.echo.json"
+    A770B_RENDER_APIKEY="$key" python3 "$A770B_PROJECT/harness/render_profile.py" render --template "$A770B_PROFILE_TEMPLATE" --out "$out" --baseurl "http://$A770B_HOST:$A770B_PORT/v1" --ctx "$ctx" --output "$output" --name "$profile" "${model_args[@]}" "${sampling_args[@]}" --spec "$A770B_SPEC" --seat "${A770B_RENDER_SEAT:?the seat the specification is checked against}" --echo "$out.echo.json"
   else
-    python3 "$A770B_PROJECT/harness/render_profile.py" render --template "$A770B_PROFILE_TEMPLATE" --out "$out" --baseurl "http://$A770B_HOST:$A770B_PORT/v1" --apikey "$key" --ctx "$ctx" --output "$output" --name "$profile" "${model_args[@]}" "${sampling_args[@]}"
+    A770B_RENDER_APIKEY="$key" python3 "$A770B_PROJECT/harness/render_profile.py" render --template "$A770B_PROFILE_TEMPLATE" --out "$out" --baseurl "http://$A770B_HOST:$A770B_PORT/v1" --ctx "$ctx" --output "$output" --name "$profile" "${model_args[@]}" "${sampling_args[@]}"
   fi
 }
 a770b_opencode_bin(){

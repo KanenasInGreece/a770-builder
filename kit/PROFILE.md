@@ -19,6 +19,7 @@ reads, not code it executes.
 The kit's own designated first row is the inference `qwen38-27b-iq3s-vulkan` profile: its grading against `kit/SUITE.md` is what
 re-judges the design set by the earlier, sibling-repository instrument, so it is the row this document reproduces
 throughout, abridged to its fields with one gloss each, real values, unedited:
+This example is historical: it shows the row under the earlier seat instrument, not as the registry holds it today.
 
 ```json
 {
@@ -48,8 +49,8 @@ the parameter count · `ctx` the window served · `useful_ctx` the served window
 `capability` the model's own public benchmark numbers · `use_for` what the ladder showed the row is good for.
 Added by `card`, never stored in the file: `"builder_class": true` (the task test passes — a `suite` at 80
 percent or better, else `task_t1` reads pass; the useful window and speed are recorded, not gates) and `"comparable_with": {"instrument": "seat: Shared_Memory@3c8e2bb", "measured_on": "Arc A770 16 GB,
-llama.cpp b10805 Vulkan", "profiles": ["qwen35-9b-q4km-vulkan"]}` (the other inference row shares this row's exact
-`instrument` AND `measured_on` today).
+llama.cpp b10805 Vulkan", "profiles": ["qwen35-9b-q4km-vulkan"]}` (the card's reading in the row's earlier state under
+the seat instrument, not today's).
 
 Besides the fields shown above, every row also carries `architecture` (a one-line prose description — attention
 shape, KV head count, block count), `params_b` (total/active parameters in billions), `extra` (the exact server
@@ -96,7 +97,7 @@ that rung had something to record.
 | `depth_probe_100k` | **ladder** when the far end is close to 100k (`>= 90000` and the probe scored), **human** otherwise; conditional | pass/fail (with the score, e.g. `pass (3/3)`) on whether a detail planted ~85% deep in a large prompt is actually recalled from that depth; written by hand on a smaller far end when that is close enough to call the 100k rung | none |
 | `task_t1` | **human** — never touched by the ladder (its own note says so plainly); Rung 6 on the sibling-repository instrument (`run_one.sh`, T1) for a row reproducing that instrument | pass/fail from the qualification brief run through opencode in that seat; superseded by `suite` for a row measured on the kit | none — this project's own bounded task |
 | `suite` | **ladder** — Rung 6 on the kit (`run_suite.sh <profile>`, or `--model <gguf> --ctx <n> …` for a model with no row yet), summarised by `suite_report.py --json` | `briefs`/`runs`/`passed`/`timeouts`/`mean_wall_s`/`source` from the results file's totals (a stage carrying `counts_toward_pass: false` excluded entirely, so the design stage's own grade, and a reference exercise, never enter the tally); `stages` one entry per stage; `reviewer` pins the reviewer's own profile, model, ctx, sampling and the rubric's hash | none directly — `capability`, below, is the field that reaches outside this project |
-| `requests` | **ladder** — Rung 6 | suite counters: max_prompt_tokens, max_completion_tokens, length_stops, prefill_tps, decode_tps, and the results file name, from counted stages. An engine that cannot yield one leaves it unknown, never zero. `qualify`'s window check on a row that records `max_prompt_tokens` asks for that peak plus 25%, so reference exercises get no headroom of their own. Without it, the check tokenizes the opening prompts of the selected stages, which include a reference exercise only when `--stages` names its id. `A770B_QUALIFY_KIT_PROMPT_TOKENS` replaces both | none |
+| `requests` | **ladder** — Rung 6 | suite counters: max_prompt_tokens, max_completion_tokens, length_stops, prefill_tps, decode_tps, and the results file name, from counted stages. An engine that cannot yield one leaves it unknown, never zero. `qualify`'s window check admits on `A770B_QUALIFY_KIT_PROMPT_TOKENS` when set, else on the tokenized opening prompts of the selected stages, which include a reference exercise only when `--stages` names its id. It refuses when that figure is above the usable window, and adds no margin. A recorded `max_prompt_tokens` never refuses: it is reported, and it is the admission figure only when neither of the other two exists | none |
 | `measured_tasks` | **ladder** — Rung 6 | one entry per counted stage the suite recorded | none |
 | `fit.code` | **ladder** — computed from a completed full task suite (or left `"not measured"`) | the suite's stage pass count, mean stage wall time and total kit elapsed time. An interrupted, failed-to-start or filtered run is retained in the results JSON but is not eligible for a profile suite verdict | none |
 | `fit.think`, `fit.write` | **human** — absent from `ladder.sh`'s own printed row entirely; its closing note names both as still to write | `think` from a reasoning arm measured on this card, or else the model's own card's GPQA/AIME figure, named as the card's; `write` from a reviewer-graded prose brief, or plainly "not measured" — never invented | `think`: the model card's own figure, where quoted rather than measured here; `write`: none, or the rubric's own 0–5 scale |
@@ -208,6 +209,8 @@ reviewer's rubric scores (one rubric, one reviewer profile, pinned per run — a
 instrument).
 
 ## 5. Reading a row
+
+This reading is historical: it describes the §1 example, not the row the registry holds today.
 
 Read the card in §1 plainly: this row builds under its own served line at 8.8 tokens a second at the mouth of the
 window and 6.2 by 32k, holds a useful 98,304 tokens by the legacy four-tokens-a-second rule, clears `builder_class` on

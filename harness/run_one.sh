@@ -31,6 +31,7 @@ LABEL="${1:?label}"; GGUF="${2:?gguf}"; CTX="${3:?ctx}"; shift 3 || shift $#
 # capture_task.sh further down, which guard their own argument only after this script has already moved a file
 # in the tree. A protected tree must lose nothing, not even a rename, before it is refused.
 WT=$(guard_worktree "$A770B_SEAT") || exit 2; R=$A770B_DATA/results
+guard_seat_config "$WT"                                          # before bench_model.sh starts a server
 echo "═══ ROW $LABEL — $(date -Is)"
 if ! bash "$A770B_PROJECT/harness/bench_model.sh" "$LABEL" "$GGUF" "$CTX" "$@"; then echo "✗ bench failed for $LABEL"; bash "$A770B_SERVE_SCRIPT" stop; exit 1; fi
 python3 -c "import json,sys; r=json.load(open('$R/$LABEL.json')); sys.exit(0 if r.get('quality_ok') else 1)" || { echo "✗ quality gate failed for $LABEL — no coding task"; exit 1; }

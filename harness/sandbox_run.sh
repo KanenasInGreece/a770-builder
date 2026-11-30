@@ -78,6 +78,9 @@ WT="${1:?worktree}"; CFG="${2:?profile config}"; shift 2; [ "${1:-}" = "--" ] &&
 WT=$(guard_path_policy "$WT")
 [ -d "$WT" ] || { echo "⛔ sandbox: worktree missing $WT" >&2; exit 2; }
 [ -f "$CFG" ] || { echo "⛔ sandbox: config missing $CFG" >&2; exit 2; }
+# A run with the model bridge, or any command that is opencode itself, is a model run. verify (no bridge) starts no
+# OpenCode, so a repository's own configuration does not stop its tests.
+if [ "${A770B_NO_BRIDGE:-0}" != 1 ] || [ "$(basename -- "${1:-}")" = opencode ]; then guard_seat_config "$WT"; fi
 for t in bwrap socat uv setpriv; do command -v "$t" >/dev/null || { echo "⛔ sandbox: $t not installed" >&2; exit 2; }; done
 A770B_OPENCODE_FETCH=1 a770b_require_opencode_v1 || exit 2
 OC_BIN=$(a770b_opencode_bin)

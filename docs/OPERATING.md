@@ -57,8 +57,20 @@ The reset after every run removes every uncommitted file in the seat, ignored on
 `Local_Documentation/briefs/`, where the harness copies each brief. Keep no state of your own in the seat: a hand-made
 `.env` or `.venv` there does not survive a run, by design.
 
+The profile sets `external_directory` to `deny`: a tool call on a path outside the seat is refused, the model is told so
+and the run continues, and OpenCode's own tool-output files stay readable.
+
+A seat whose root holds `opencode.json`, `opencode.jsonc` or `.opencode` is refused (exit 2) by `run`,
+`build_local.sh`, `sandbox_run.sh` for a model run, `run_one.sh` and `measure_overhead.sh`, before anything starts:
+OpenCode reads them over the harness's profile. An untracked one is removed by `reset`. A tracked one has to leave the
+repository the seat is cloned from. `AGENTS.md` is not affected. A managed OpenCode configuration on the host, under
+`/etc/opencode`, would override the profile too, in the sandbox as well, since `/etc` is mounted there; only root can
+write it, and the harness does not look for it.
+
 `verify <label>` is how a reviewer turns the model's claim into proof. It refuses an empty patch, a seat that is not
-clean (ignored files included), and a patch that does not apply. After the patch passes preflight, `verify` arranges to
+clean (ignored files included), a patch that does not apply, and a patch that would create or retarget a symlink. A
+capture leaves such a path out of the patch and names it in the report; a tracked path the model turned into a link, and
+every tracked path below a directory it turned into one, is therefore absent from the patch, not deleted by it. After the patch passes preflight, `verify` arranges to
 reset the seat on exit, applies the patch, runs each configured phase in a fresh sandbox on the same patched seat with
 no model, no bridge and no key (hidden tests run only if the public phase passes or is absent), and writes
 `<label>.verify.md` and `<label>.verify.json` (plus `A770B_VERIFY_OUT` when set). Both phases share one optional
@@ -116,8 +128,8 @@ own registry, the single source of every profile's numbers — `config/registry/
 what is actually configured on this machine for the mode it is running in, `--served` layered over the environment.
 A card with no registry file is not an error: it shows one line ("no measured models for card … — climb one with
 ladder.sh") until its first row is pasted. Numbers in the tables below are properties of this card, build and
-quantisation, not of the models in general, measured with llama.cpp b10805 and the Vulkan backend, on the
-qualification task.
+quantisation, not of the models in general, and each registry row's `measured_on` names the engine and backend it
+was measured with, and the build where the row records one.
 
 A `builder.env` (or the environment) that names one card's `A770B_<CARD>_MODEL` as another card's file inverts the two
 cards silently — the environment wins over the registry. `local-build.sh doctor` reports it, and `local-build.sh
@@ -163,8 +175,8 @@ is why it is set aside. Every file the model reads lands in that window, and a 1
 | profile | model | window (useful) | VRAM | decode / prefill at 8k | use for |
 |---|---|---|---|---|---|
 | qwen35-9b-q4km-vulkan | Qwen3.5-9B-Q4_K_M.gguf | 262,144 (~262k) | 9.49 GiB at 262,144 served | 43.7 / 439 tok/s | Every ordinary change, tests from a specification, and a read up to its whole window at above five tokens a second; the depth probe is exact at 100k. |
-| qwen38-27b-iq3s-vulkan | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 196,608 (~98k) | 14.62 GiB at 196,608 served | 7.9 / 71 tok/s at 8k | A deliverable larger than its brief, tests from an unfamiliar module, a change touching several files: the best-written output here, at eight tokens a second; useful to about 98k by the legacy four-tokens-a-second rule, so a long read costs minutes per 10k tokens. |
-| qwen38-27b-iq3s-sycl | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 122,880 (~122k) | 13.76 GiB at 122,880 served (whole-card percentage times the card total) | 12.97 / 547 tok/s | The 27B served in the SYCL container (`A770B_SERVE=compose`, `compose/a770-sycl.yaml`) with q4_0 KV, measured at reasoning effort low with no thinking cap; 32,000-token output limit, 90,880 usable; decode 5.9 tok/s at 100k; `SUITE-1@2` 3/3 counted stages and all references, not compared with the `SUITE-1@1` rows above. |
+| qwen38-27b-iq3s-vulkan | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 196,608 (~196k) | 14.72 GiB at 196,608 served (whole-card percentage times the card total) | 6.42 / 116 tok/s at 8k | The 27B served in the Vulkan container (`compose/a770-vulkan.yaml`) with q4_0 KV, measured at reasoning effort low with no thinking cap; 32,000-token output limit, 164,608 usable; slow: decode 2.9 tok/s at 100k, 2302 s to the first token of the 99,875-token request, counted stages 1092 to 6361 s; `SUITE-1@2` 3/3 counted stages and all references. |
+| qwen38-27b-iq3s-sycl | Qwen3.8-27B-GSQ-RCO-IQ3_S.gguf | 122,880 (~122k) | 13.76 GiB at 122,880 served (whole-card percentage times the card total) | 12.97 / 547 tok/s | The 27B served in the SYCL container (`A770B_SERVE=compose`, `compose/a770-sycl.yaml`) with q4_0 KV, measured at reasoning effort low with no thinking cap; 32,000-token output limit, 90,880 usable; decode 5.9 tok/s at 100k; `SUITE-1@2` 3/3 counted stages and all references; compared only with rows sharing both its instrument and its `measured_on`, which neither row above does. |
 
 `useful_ctx` is the served context (`prefill-absorb-v1`). A failed depth probe still caps a measured window at
 8,000, and an unanswered probe leaves the field unset. Decode speed is recorded and does not set the window.
@@ -606,10 +618,13 @@ the check `post-hook-ok` is `unknown` with reason `not-run`.
 The runner refuses a symlink on a path it writes, refuses `--api-key` inside `--extra` or a profile's
 extra, and never places a key on a command line, in `job.json`, in the report, or in the launch
 arguments. Authentication stays in the harness key file. The environment is not recorded. The
-qualification scripts do not use `eval`. A combination that cannot leave the kit a usable window is
-refused before the long run, unless `--fit-only`. A fit-only report says so in its first line and is
-not a quality pass. `A770B_QUALIFY_KIT_PROMPT_TOKENS` supplies the kit prompt budget when the checkout
-cannot count it.
+qualification scripts do not use `eval`. Before the long run, the window check compares the usable window
+(served context less the output limit) with the kit prompt: `A770B_QUALIFY_KIT_PROMPT_TOKENS` when set,
+else the checkout's own tokenized count. A kit prompt above the usable window is refused, and so is a run
+with no figure at all, unless `--fit-only`, `--no-suite` or `--dry-run`. No margin is added. A row's
+recorded `requests.max_prompt_tokens` never refuses: it is reported, and it admits the run when there is
+no kit figure. The check `usable-window-holds-kit` is `unknown` when that recorded peak is above the
+usable window. A fit-only report says so in its first line and is not a quality pass.
 
 ## What is hardcoded now
 
@@ -638,6 +653,19 @@ the sandbox's use of `bubblewrap`, `socat`, `uv`, `setpriv` and the opencode bin
 `bench_http.sh`, `prompt_budget.py fit`, and `depth_probe.sh` can measure a server that is already up. Pass its base URL. fit counts from the tokenizer directory and does not post /tokenize. Health for that URL is any successful `GET /health`. The tokenizer is a model directory or a Hugging Face id, not the served name.
 
 The skill starts SGLang from the profile's tool_parser and reasoning_parser and the compose/b70-sglang.yaml envelope, and still does not package the image. An sglang ladder starts from `compose/b70-sglang.yaml` and takes speed from llama-benchy.
+
+A server the skill starts takes the key in `A770B_API_KEY_FILE`, as llama.cpp and vLLM do. SGLang has the flag
+`--api-key` and may log its arguments, so the container runs `harness/sglang_launch.py`: it adds the flag inside the
+interpreter, off every command line, runs the server as its child and replaces the key in the container's stdout and
+stderr with `[api key redacted]`. A file SGLang writes itself into a mounted directory is not rewritten. The image is not
+built here, so once the server is healthy `harness/sglang_key_check.py` asks it: chat completions without a key or with a
+wrong one must be refused, `/generate` without a key must be refused or absent, `/server_info` and `/get_server_info` must
+not hand out the key, the key must open `/v1/models`, and no process command line may carry it. Otherwise the container is
+stopped and the start fails (exit 3). A running SGLang server is reused only if it passes the same check. A key must be 8
+or more characters of letters, digits and `._~+/=-`. `--api-key` or `--admin-api-key`, or a shortening of either such as
+`--api` or `--admin`, in `--extra` or a profile's `extra` stops the server at launch. A server you started yourself and
+attach to is not checked. The check samples the routes named above and no others: SGLang may answer its health and
+metrics routes without a key, which has not been verified on a real image, none being present when this was written.
 
 ```text
 bash harness/bench_http.sh --base-url http://127.0.0.1:PORT --served-model-name NAME --tokenizer /path/to/model --dry-run
@@ -827,7 +855,7 @@ For the named B70 profile, place the prepared JSON at
 - **Auth.** The skill and kit first request `/v1/models` anonymously. They send the key from `A770B_API_KEY_FILE`
   only if the confirmed Strata endpoint requires authentication. For direct checks, `strata_attach.py attach` and
   `probe` also accept `--auth key` or `--auth none`. They read `/health` anonymously and keep credentials off their
-  command lines. The existing profile renderer still receives `--apikey` in key mode. In unkeyed mode,
+  command lines. The profile renderer receives the key in `A770B_RENDER_APIKEY`, not on its command line. In unkeyed mode,
   OpenCode sends its placeholder bearer, which Strata v0.2.16 ignores when it has no configured key. The harness
   skips key-file creation and still applies the run specification and model ID.
 - **Caller.** The run uses the existing sandboxed OpenCode OpenAI-compatible Chat Completions provider. Its bridge is
@@ -865,6 +893,8 @@ bash harness/run_suite.sh --base-url http://127.0.0.1:PORT/v1 --served-model-nam
 | `render_readme.sh` | generates the operator's local recap page, `README.html` — gitignored, never shipped; `README.md` is the document of record, written and reviewed first at every change, and the recap is regenerated from the repository's current state afterwards, never instead |
 | `harness/` | the scripts that run and guard a profiling or build session: starting the model server, wrapping the coding agent in the sandbox, capturing what it did, and measuring how fast and how far it can go — every script here runs on the host, outside the sandbox |
 | `harness/serve_compose.sh` | the container way a server starts (`A770B_SERVE=compose`, the only value): builds the same llama-server argv from the registry, writes it as a compose override, and recreates the container (`up -d --force-recreate`); enforces the VRAM cap and writes the live-backend sidecar on the host; `plan` prints the argv without touching docker, and `bench` runs a one-shot `/app/llama-bench` in the same image |
+| `harness/sglang_launch.py` | runs inside the SGLang container: adds the server key inside the interpreter and copies the server's output with the key redacted |
+| `harness/sglang_key_check.py` | asks a running SGLang server whether a caller without the key is refused; the start and the reuse of a running server depend on it |
 | `compose/a770-vulkan.yaml` | the container ENVELOPE for `A770B_SERVE=compose`: official llama.cpp `full-vulkan` image (not `server-vulkan`: that image has no `llama-bench`), the `/app/llama-server` entrypoint (the image's own is `tools.sh`, and compose appends `command:` to it), the two PCI DRM nodes, the host group ids, the MESA pin, the read-only GGUF and API-key mounts, and a loopback port. It bakes no model or context — the argv comes from the registry at serve time. A bare `docker compose up` is not the skill's start path (it skips the profile argv, the budget gate, the VRAM cap and the sidecar); `serve` recreates so a profile change takes effect. Take the server down before a bench one-shot. Passthrough unmeasured until a host brings it up. Pin the image by digest after the first pull; `doctor` warns, without failing, while the reference is still the floating tag. |
 | `compose/vllm.yaml` | the container ENVELOPE for vLLM backend serving (`A770B_SERVED_BACKEND=vllm`): `intel/llm-scaler-vllm:0.26.0-b2` pinned by digest, binds internal port 8000 to `A770B_PORT`, engine memory fraction 0.9 of the card; sibling `compose/vllm.env.example` |
 | `harness/build_local.sh` | dispatch a brief through opencode in the seat (never a live checkout), `< /dev/null`, inside the sandbox |

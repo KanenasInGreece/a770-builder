@@ -6,7 +6,10 @@
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
 set -uo pipefail
 check_limit_vars A770B_OVERHEAD_TIMEOUT || exit 2
-WT=$(guard_worktree "$A770B_SEAT") || exit 2; LOG=$A770B_DATA/logs/llamacpp-a770.log
+WT=$(guard_worktree "$A770B_SEAT") || exit 2
+guard_seat_config "$WT"
+unset OPENCODE_PERMISSION OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR   # unconfined: these would override the profile
+LOG=$A770B_DATA/logs/llamacpp-a770.log
 CFG=$A770B_DATA/logs/opencode.overhead.jsonc; a770b_render_profile gemma4-8b-e4b-q4km-vulkan "$A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_CTX" "$CFG" || exit 2
 export OPENCODE_CONFIG=$CFG
 A770B_OPENCODE_FETCH=1 a770b_require_opencode_v1 || exit 2
