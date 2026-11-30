@@ -13,7 +13,6 @@ import calendar
 import fcntl
 import glob
 import json
-import math
 import os
 import re
 import shlex
@@ -31,11 +30,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
 PROFILES_PY = os.path.join(HERE, "profiles.py")
 
-WINDOW_HEADROOM = 0.25
 COMPACTION_PER_REQUESTS = 4
 IDLE_VRAM_TOLERANCE_GIB = 0.5
 HEARTBEAT_S = 30
 VERDICT = "needs-review"
+ROW_PEAK_SOURCE = "requests.max_prompt_tokens"
 TERMINAL_MARKERS = ("DONE", "FAILED", "STOPPED")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 ENGINE_MAP = {
@@ -232,13 +231,10 @@ def _positive_token(value) -> int | None:
 
 
 def _peak_from_row(row: dict | None, stages: list[str] | None) -> int | None:
-    """The row's single-request peak, when a previous run recorded one.
-
-    It is the counted stages' peak: reference exercises get only what the window
-    check's headroom on that figure leaves them.
+    """The row's single-request peak over the counted stages, when a previous run recorded one.
 
     measured_tasks.context_tokens is the cumulative prompt total of a stage, not
-    one request. Using it refuses rows that already passed the kit.
+    one request, so it is not read.
     """
     del stages
     if not isinstance(row, dict):
@@ -428,7 +424,10 @@ def _tokenize_kit(stages: list[str] | None, tokenizer: str | None) -> tuple[int 
 
 
 def kit_prompt_budget(stages: list[str] | None = None, row: dict | None = None, tokenizer: str | None = None) -> tuple[int | None, str]:
-    """Measured kit prompt, or unknown. This does not invent a token count."""
+    """The admission figure and its source, or unknown. This does not invent a token count.
+
+    The declared kit prompt, else the tokenized kit, else the row's recorded peak.
+    """
     raw = os.environ.get("A770B_QUALIFY_KIT_PROMPT_TOKENS")
     if raw is not None and raw != "":
         if not re.fullmatch(r"[1-9][0-9]*", raw):
@@ -437,50 +436,59 @@ def kit_prompt_budget(stages: list[str] | None = None, row: dict | None = None, 
                 f"(it is {raw!r})"
             )
         return int(raw), "A770B_QUALIFY_KIT_PROMPT_TOKENS"
-    peak = _peak_from_row(row, stages)
-    if peak is not None:
-        return peak, "requests.max_prompt_tokens"
     counted, source = _tokenize_kit(stages, tokenizer)
     if counted is not None:
         return counted, source
+    peak = _peak_from_row(row, stages)
+    if peak is not None:
+        return peak, ROW_PEAK_SOURCE
     return None, "no measured kit prompt total"
 
 
 def window_plan(ctx: int, profile_output, stages: list[str] | None = None, row: dict | None = None, tokenizer: str | None = None) -> dict:
-    """Usable window against the kit prompt plus the named headroom."""
+    """Usable window against the prompt that must be sent.
+
+    Only a declared or tokenized kit prompt above the usable window is refused.
+    The row's recorded peak is reported and never refuses.
+    """
     limit = output_limit(ctx, profile_output, os.environ.get("A770B_OUTPUT_TOKENS"))
     usable = int(ctx) - limit
     kit, kit_source = kit_prompt_budget(stages, row, tokenizer)
-    headroom = WINDOW_HEADROOM
-    need = None if kit is None else int(math.ceil(kit * (1.0 + headroom)))
+    peak = _peak_from_row(row, stages)
     left = None if kit is None else usable - kit
+    sizes = f"served ctx {ctx}, output limit {limit}"
+    note = ""
+    if peak is not None:
+        above = ", above the usable window" if peak > usable else ""
+        note = f"; the row's recorded peak prompt is {peak}{above} (never refuses)"
     if kit is None:
         action = "unknown"
         message = (
             f"kit prompt budget is unknown ({kit_source}); "
-            f"served ctx {ctx}, output limit {limit}, usable window {usable}"
+            f"{sizes}, usable window {usable}"
         )
-    elif usable < need:
+    elif kit_source == ROW_PEAK_SOURCE:
+        action = "ok"
+        message = (
+            f"no kit prompt count, so the recorded peak admits the run; "
+            f"usable window {usable}, {sizes}{note}"
+        )
+    elif kit > usable:
         action = "refuse"
         message = (
-            f"usable window {usable} tokens cannot hold the kit prompt {kit} "
-            f"plus {headroom:.0%} headroom (need {need}); "
-            f"served ctx {ctx}, output limit {limit}"
+            f"usable window {usable} tokens cannot hold the kit prompt {kit}; "
+            f"{sizes}{note}"
         )
     else:
         action = "ok"
-        message = (
-            f"usable window {usable} holds kit prompt {kit} plus {headroom:.0%} "
-            f"headroom (need {need}); served ctx {ctx}, output limit {limit}"
-        )
+        message = f"usable window {usable} holds kit prompt {kit}; {sizes}{note}"
     return {
         "served_ctx": int(ctx),
         "output_limit": limit,
         "usable": usable,
         "kit_tokens": kit,
         "kit_source": kit_source,
-        "headroom_ratio": headroom,
-        "need": need,
+        "row_peak_tokens": peak,
         "headroom_left": left,
         "action": action,
         "message": message,
@@ -1866,26 +1874,28 @@ def summarise(job: str, abort_reason: str | None = None) -> dict:
     else:
         fence_check = _check("no-fence-trips", "pass", "events.log", "the watchdog recorded no trip")
     hold = window.get("action")
-    if hold == "ok":
+    # Admitted on a recorded peak above the usable window: not refused, and not shown to hold.
+    unshown = hold == "ok" and (window.get("headroom_left") or 0) < 0
+    if hold == "ok" and not unshown:
         hold_check = _check(
             "usable-window-holds-kit",
             "pass",
             "job.json",
-            "usable window holds the kit prompt plus headroom",
+            "usable window holds the kit prompt",
         )
     elif hold == "refuse":
         hold_check = _check(
             "usable-window-holds-kit",
             "fail",
             "job.json",
-            "usable window holds the kit prompt plus headroom",
+            "usable window holds the kit prompt",
         )
     else:
         hold_check = _check(
             "usable-window-holds-kit",
             "unknown",
             "job.json",
-            "usable window holds the kit prompt plus headroom",
+            "usable window holds the kit prompt",
             window.get("message"),
         )
     card = collected.get("card_free") if isinstance(collected.get("card_free"), dict) else {}

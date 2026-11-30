@@ -618,10 +618,13 @@ the check `post-hook-ok` is `unknown` with reason `not-run`.
 The runner refuses a symlink on a path it writes, refuses `--api-key` inside `--extra` or a profile's
 extra, and never places a key on a command line, in `job.json`, in the report, or in the launch
 arguments. Authentication stays in the harness key file. The environment is not recorded. The
-qualification scripts do not use `eval`. A combination that cannot leave the kit a usable window is
-refused before the long run, unless `--fit-only`. A fit-only report says so in its first line and is
-not a quality pass. `A770B_QUALIFY_KIT_PROMPT_TOKENS` supplies the kit prompt budget when the checkout
-cannot count it.
+qualification scripts do not use `eval`. Before the long run, the window check compares the usable window
+(served context less the output limit) with the kit prompt: `A770B_QUALIFY_KIT_PROMPT_TOKENS` when set,
+else the checkout's own tokenized count. A kit prompt above the usable window is refused, and so is a run
+with no figure at all, unless `--fit-only`, `--no-suite` or `--dry-run`. No margin is added. A row's
+recorded `requests.max_prompt_tokens` never refuses: it is reported, and it admits the run when there is
+no kit figure. The check `usable-window-holds-kit` is `unknown` when that recorded peak is above the
+usable window. A fit-only report says so in its first line and is not a quality pass.
 
 ## What is hardcoded now
 
