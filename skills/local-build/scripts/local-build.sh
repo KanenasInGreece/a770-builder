@@ -250,7 +250,8 @@ _stage_counters(){ # <label> — engine_evidence.py diff over <label>.metrics-be
   fi
 }
 _serve_start(){ # start; the serve script owns the ready wait. 1 = start failed
-  # extra is a deliberate word list from the env, expanded unquoted on purpose so each word is an argument
+  # extra is a deliberate word list from the env: each place that expands it unquoted turns pathname expansion off
+  # first, so a word holding * ? or [ is passed as written and never replaced by file names.
   # shellcheck disable=SC2086
   local quant; quant=$(a770b_profile_var "$p" QUANT)
   local tool_parser; tool_parser=$(a770b_profile_var "$p" TOOL_PARSER)
@@ -258,6 +259,7 @@ _serve_start(){ # start; the serve script owns the ready wait. 1 = start failed
   # This start only. A vLLM row may name an image the pinned compose file does not hold.
   local vllm_image; vllm_image=$(a770b_profile_var "$p" VLLM_IMAGE)
   (
+    set -f
     if [ -n "$vllm_image" ]; then export A770B_VLLM_IMAGE="$vllm_image"; fi
     QUANT=$quant TOOL_PARSER=$tool_parser REASONING_PARSER=$reasoning_parser \
       KV_K=$kv KV_V=${kv_v:-$kv} REASONING=$reasoning \
@@ -335,9 +337,10 @@ _serve_keep_unmarked(){
   quant=$(a770b_profile_var "$p" QUANT)
   tool_parser=$(a770b_profile_var "$p" TOOL_PARSER)
   reasoning_parser=$(a770b_profile_var "$p" REASONING_PARSER)
-  # extra is a deliberate word list, expanded unquoted on purpose so each word is an argument
+  # extra is a deliberate word list: split into words, without pathname expansion
   # shellcheck disable=SC2086
   sig_out=$(
+    set -f
     QUANT=$quant TOOL_PARSER=$tool_parser REASONING_PARSER=$reasoning_parser \
       KV_K=$kv KV_V=${kv_v:-$kv} REASONING=$reasoning \
       THINKING_MODE=$thinking_mode THINKING_EFFORT=$thinking_effort THINKING_BUDGET=$thinking_budget \
@@ -476,9 +479,11 @@ serve(){ local p="$1" gguf ctx kv kv_v reasoning extra t
   export A770B_SERVED_ENGINE
   # Refuse a forbidden measurement flag before any docker or card command.
   if [ -n "$extra" ]; then
-    # extra is a deliberate word list, expanded unquoted on purpose so each word is an argument
-    # shellcheck disable=SC2086
-    python3 - "$A770B_PROJECT/harness" "$A770B_SERVED_ENGINE" $extra <<'PY' || return $?
+    # extra is a deliberate word list: split into words, without pathname expansion
+    (
+      set -f
+      # shellcheck disable=SC2086
+      python3 - "$A770B_PROJECT/harness" "$A770B_SERVED_ENGINE" $extra <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 import profiling_contract
@@ -492,6 +497,7 @@ if message:
     print("⛔ " + message, file=sys.stderr)
     raise SystemExit(2)
 PY
+    ) || return $?
   fi
   if [ "$A770B_SERVED_ENGINE" = strata ]; then _strata_serve; return $?; fi
   local strata_rc=0

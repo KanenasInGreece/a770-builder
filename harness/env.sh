@@ -29,7 +29,15 @@ unset _uv_bin _uv_ver _uvx_bin _uvx_ver
 A770B_PROJECT="${A770B_PROJECT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck disable=SC1090 # builder.env is named at run time; the linter cannot follow it and need not
 _a770b_load(){ [ -f "$1" ] && { set -a; . "$1"; set +a; }; return 0; }
-_a770b_snapshot=$(export -p | grep -E '^declare -x A770B_' || true)   # values set by the caller win over files
+# Values set by the caller win over files. Each exported A770B_ variable is saved whole by name, so a value that holds a
+# newline is quoted as one word and no line inside it is ever evaluated on its own.
+_caller_exported=()
+for _caller_name in "${!A770B_@}"; do
+  [ "${!_caller_name@a}" != x ] || _caller_exported+=("$_caller_name")
+done
+_a770b_snapshot=""
+[ "${#_caller_exported[@]}" -eq 0 ] || _a770b_snapshot=$(declare -p "${_caller_exported[@]}")
+unset _caller_exported _caller_name
 _a770b_load "$A770B_PROJECT/config/builder.env"
 _a770b_load "${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/builder.env"
 eval "$_a770b_snapshot"                                  # a mode from the calling environment names the per-mode files
@@ -65,7 +73,7 @@ esac
 if [ -n "$A770B_CARD" ] && [ "$_builder_card_ok" = 1 ]; then
   _a770b_cards_file="${A770B_CARDS_FILE:-$A770B_PROJECT/config/cards.json}"
   _a770b_card_lines=$(python3 - "$_a770b_cards_file" "$A770B_CARD" "${1:-}" "$A770B_CARD_ROLE" <<'PY'
-import json, sys
+import json, shlex, sys
 
 path, card, mode_cmd = sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""
 role_override = sys.argv[4] if len(sys.argv) > 4 else ""
@@ -93,15 +101,18 @@ if role != "builder":
         print(f"⛔ A770B_CARD '{card}' has role '{role}' (must be a card with role 'builder': {known})", file=sys.stderr)
     sys.exit(2)
 
-vk = row.get("vk_device_select") or ""
-gpu = row.get("gpu_match") or ""
-vram = row.get("vram_gib") or ""
-oneapi = row.get("oneapi_selector") or ""
-
-print(f'_a770b_row_vk={json.dumps(str(vk))}')
-print(f'_a770b_row_gpu={json.dumps(str(gpu))}')
-print(f'_a770b_row_vram={json.dumps(str(vram))}')
-print(f'_a770b_row_oneapi={json.dumps(str(oneapi))}')
+# These lines are evaluated by the shell: shlex.quote makes each value one literal word.
+for name, key in (
+    ("_a770b_row_vk", "vk_device_select"),
+    ("_a770b_row_gpu", "gpu_match"),
+    ("_a770b_row_vram", "vram_gib"),
+    ("_a770b_row_oneapi", "oneapi_selector"),
+):
+    value = str(row.get(key) or "")
+    if any(c == "\0" or "\ud800" <= c <= "\udfff" for c in value):
+        print(f"⛔ cards file {path}: {card}.{key} holds a NUL character or an unpaired surrogate", file=sys.stderr)
+        sys.exit(2)
+    print(f"{name}={shlex.quote(value)}")
 PY
   ) || { _builder_card_ok=0; [ "${1:-}" = "doctor" ] || { return 2 2>/dev/null || exit 2; }; }
   if [ -n "$_a770b_card_lines" ]; then
@@ -123,7 +134,8 @@ export A770B_CARD A770B_CARD_VRAM_TOTAL
 # flash attention off is the Gemma 4 condition on this card (with it on, prefill collapses with position and the GPU
 # watchdog fires); without it the V cache must be f16, which the sliding window keeps small
 # ── the installed card's registry: config/registry/<card>.<mode>.json, one file per card and mode
-#    (harness/profiles.py env prints ${VAR:=…} defaults, so builder.env and the environment still win per variable);
+#    (harness/profiles.py env prints quoted defaults for unset or empty variables, so builder.env and the environment
+#    still win per variable);
 #    A770B_PROFILES lists the names, and there is no default profile — a card is chosen explicitly. Among what it
 #    prints per profile: A770B_<P>_THINKING_MODE/_EFFORT/_BUDGET/_BUDGET_MESSAGE/_PRESERVE
 #    from the registry row's optional `thinking` object (harness/profiles.py's docstring) — empty when the row sets
@@ -295,6 +307,8 @@ a770b_render_profile(){
     key=$(a770b_api_key) || { echo "⛔ cannot create the API key file $A770B_API_KEY_FILE" >&2; return 1; }
   fi
   rm -f "$out" "$out.echo.json"
+  # The window is used in shell arithmetic below, which would run a command written inside an array subscript.
+  [[ "$ctx" =~ ^[0-9]+$ ]] || { echo "⛔ the context window must be a whole number (got '$ctx')" >&2; return 1; }
   # the profile's own sampling (env.sh's TEMPERATURE/TOP_P defaults, or an override): an empty value adds no argument
   local -a sampling_args=()
   local temp top_p output

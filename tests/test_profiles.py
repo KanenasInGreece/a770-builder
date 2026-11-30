@@ -195,8 +195,8 @@ def test_check_passes_valid_sampling(tmp_path):
 def test_env_temperature_top_p_from_thinking_on_shipped_display_registry():
     result = run("env", "--file", str(PROFILES_JSON))
     assert result.returncode == 0, result.stderr
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE:=0.6}"' in result.stdout.splitlines()
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_TOP_P:=0.95}"' in result.stdout.splitlines()
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE='0.6'" in result.stdout.splitlines()
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_TOP_P:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_TOP_P='0.95'" in result.stdout.splitlines()
 
 
 def test_env_temperature_from_sampling(tmp_path):
@@ -207,7 +207,7 @@ def test_env_temperature_from_sampling(tmp_path):
 
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE:=0.6}"' in result.stdout.splitlines()
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE='0.6'" in result.stdout.splitlines()
 
 
 def test_check_passes_on_both_shipped_registries():
@@ -252,24 +252,24 @@ def test_env_matches_expected_lines():
     assert result.returncode == 0, result.stderr
 
     lines = result.stdout.splitlines()
-    assert lines[0] == ': "${A770B_PROFILES:=qwen35-9b-q4km-vulkan gemma4-8b-e4b-q4km-vulkan qwen38-27b-iq3xxs-vulkan}"'
+    assert lines[0] == "[ -n \"${A770B_PROFILES:-}\" ] || A770B_PROFILES='qwen35-9b-q4km-vulkan gemma4-8b-e4b-q4km-vulkan qwen38-27b-iq3xxs-vulkan'"
     assert not any("A770B_DEFAULT_PROFILE" in ln for ln in lines)
 
     expected_long_block = [
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_MODEL:=Qwen3.5-9B-Q4_K_M.gguf}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_CTX:=262144}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_KV:=q8_0}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_KV_V:=q8_0}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE:=0.6}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_TOP_P:=0.95}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_OUTPUT_TOKENS:=}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_REASONING:=on}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_MODE:=on}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_EFFORT:=low}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET:=8192}"',
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_MODEL:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_MODEL='Qwen3.5-9B-Q4_K_M.gguf'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_CTX:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_CTX='262144'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_KV:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_KV='q8_0'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_KV_V:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_KV_V='q8_0'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_TEMPERATURE='0.6'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_TOP_P:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_TOP_P='0.95'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_OUTPUT_TOKENS:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_OUTPUT_TOKENS=''",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_REASONING:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_REASONING='on'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_MODE:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_MODE='on'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_EFFORT:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_EFFORT='low'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET='8192'",
         "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET_MESSAGE:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET_MESSAGE=''",
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_PRESERVE:=true}"',
-        ': "${A770B_QWEN35_9B_Q4KM_VULKAN_TIMEOUT:=1500}"',
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_PRESERVE:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_PRESERVE='true'",
+        "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_TIMEOUT:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_TIMEOUT='1500'",
         "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_EXTRA:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_EXTRA='--temp 0.6 --top-p 0.95 --top-k 20 --min-p 0.0'",
     ]
     idx = lines.index(expected_long_block[0])
@@ -281,11 +281,11 @@ def test_env_matches_expected_lines():
     )
     assert expected_serious_extra in lines
     expected_serious_thinking = [
-        ': "${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_MODE:=on}"',
-        ': "${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_EFFORT:=low}"',
-        ': "${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_BUDGET:=2048}"',
+        "[ -n \"${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_MODE:-}\" ] || A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_MODE='on'",
+        "[ -n \"${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_EFFORT:-}\" ] || A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_EFFORT='low'",
+        "[ -n \"${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_BUDGET:-}\" ] || A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_BUDGET='2048'",
         "[ -n \"${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_BUDGET_MESSAGE:-}\" ] || A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_BUDGET_MESSAGE=''",
-        ': "${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_PRESERVE:=true}"',
+        "[ -n \"${A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_PRESERVE:-}\" ] || A770B_QWEN38_27B_IQ3XXS_VULKAN_THINKING_PRESERVE='true'",
     ]
     for line in expected_serious_thinking:
         assert line in lines
@@ -314,14 +314,14 @@ def test_env_roundtrips_extra_and_survives_preset(tmp_path):
 def test_env_kv_v_defaults_to_kv_and_can_be_set(tmp_path):
     result = run("env", "--file", str(PROFILES_JSON))
     assert result.returncode == 0, result.stderr
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_KV_V:=q8_0}"' in result.stdout.splitlines()
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_KV_V:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_KV_V='q8_0'" in result.stdout.splitlines()
 
     data = load_base()
     data["profiles"]["qwen35-9b-q4km-vulkan"]["kv_v"] = "f16"
     path = write_json(tmp_path / "p.json", data)
     result2 = run("env", "--file", str(path))
     assert result2.returncode == 0, result2.stderr
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_KV_V:=f16}"' in result2.stdout.splitlines()
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_KV_V:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_KV_V='f16'" in result2.stdout.splitlines()
 
 
 def test_env_output_is_valid_shell():
@@ -1120,7 +1120,7 @@ def test_output_tokens_in_env(tmp_path):
 
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_OUTPUT_TOKENS:=32768}"' in result.stdout.splitlines()
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_OUTPUT_TOKENS:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_OUTPUT_TOKENS='32768'" in result.stdout.splitlines()
 
 
 def test_builder_class_reflects_the_suite_on_the_inference_registry():
@@ -1170,7 +1170,7 @@ def test_builder_class_true_for_suite_pass_rate(tmp_path):
 def test_env_inference_registry_first_line():
     result = run("env", "--file", str(PROFILES_INFERENCE_JSON))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines()[0] == ': "${A770B_PROFILES:=qwen35-9b-q4km-vulkan qwen38-27b-iq3s-vulkan qwen38-27b-iq3s-sycl}"'
+    assert result.stdout.splitlines()[0] == "[ -n \"${A770B_PROFILES:-}\" ] || A770B_PROFILES='qwen35-9b-q4km-vulkan qwen38-27b-iq3s-vulkan qwen38-27b-iq3s-sycl'"
 
 
 # --- KU8: suite.stages, suite.reviewer, suite.instrument, profile-level instrument, comparable_with ---
@@ -1377,16 +1377,16 @@ def test_check_passes_on_both_shipped_registries_with_card_backend_mode():
 def test_env_exports_card_backend_mode():
     result = run("env", "--file", str(PROFILES_JSON))
     assert result.returncode == 0, result.stderr
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_CARD:=a770" in result.stdout
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_BACKEND:=vulkan" in result.stdout
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_MODE:=display" in result.stdout
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_ENGINE:=llama.cpp" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_CARD='a770'" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_BACKEND='vulkan'" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_MODE='display'" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_ENGINE='llama.cpp'" in result.stdout
 
     b70 = ROOT / "config" / "registry" / "b70.inference.json"
     result = run("env", "--file", str(b70))
     assert result.returncode == 0, result.stderr
-    assert "A770B_QWEN38_27B_UDQ6K_SYCL_ENGINE:=llama.cpp" in result.stdout
-    assert "A770B_QWEN38_27B_EXL3_4BPW_VLLM_ENGINE:=vllm" in result.stdout
+    assert "A770B_QWEN38_27B_UDQ6K_SYCL_ENGINE='llama.cpp'" in result.stdout
+    assert "A770B_QWEN38_27B_EXL3_4BPW_VLLM_ENGINE='vllm'" in result.stdout
 
 
 def test_check_fails_differing_instrument_within_registry(tmp_path):
@@ -2190,11 +2190,11 @@ def test_env_thinking_empty_when_unset():
     result = run("env", "--file", str(PROFILES_JSON))
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
-    assert ': "${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_MODE:=}"' in lines
-    assert ': "${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_EFFORT:=}"' in lines
-    assert ': "${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_BUDGET:=}"' in lines
+    assert "[ -n \"${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_MODE:-}\" ] || A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_MODE=''" in lines
+    assert "[ -n \"${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_EFFORT:-}\" ] || A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_EFFORT=''" in lines
+    assert "[ -n \"${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_BUDGET:-}\" ] || A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_BUDGET=''" in lines
     assert "[ -n \"${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_BUDGET_MESSAGE:-}\" ] || A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_BUDGET_MESSAGE=''" in lines
-    assert ': "${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_PRESERVE:=}"' in lines
+    assert "[ -n \"${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_PRESERVE:-}\" ] || A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_THINKING_PRESERVE=''" in lines
 
 
 def test_env_thinking_set_from_registry(tmp_path):
@@ -2207,14 +2207,14 @@ def test_env_thinking_set_from_registry(tmp_path):
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_MODE:=on}"' in lines
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_EFFORT:=low}"' in lines
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET:=0}"' in lines
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_MODE:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_MODE='on'" in lines
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_EFFORT:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_EFFORT='low'" in lines
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET='0'" in lines
     assert (
         "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET_MESSAGE:-}\" ] || "
         "A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET_MESSAGE='stop thinking, it'\\''s time'"
     ) in lines
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_PRESERVE:=true}"' in lines
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_PRESERVE:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_PRESERVE='true'" in lines
 
 
 def test_env_thinking_output_is_valid_shell(tmp_path):
@@ -2239,7 +2239,7 @@ def test_env_thinking_negative_one_budget(tmp_path):
 
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
-    assert ': "${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET:=-1}"' in result.stdout.splitlines()
+    assert "[ -n \"${A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET:-}\" ] || A770B_QWEN35_9B_Q4KM_VULKAN_THINKING_BUDGET='-1'" in result.stdout.splitlines()
 
 
 def test_card_prints_thinking_as_stored():
@@ -2521,14 +2521,14 @@ def test_env_exports_tool_parser(tmp_path):
     path = write_json(tmp_path / "p.json", data)
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_TOOL_PARSER:=qwen3_coder" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_TOOL_PARSER='qwen3_coder'" in result.stdout
 
 
 def test_env_exports_empty_tool_parser_when_absent():
     result = run("env", "--file", str(PROFILES_JSON))
     assert result.returncode == 0, result.stderr
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_TOOL_PARSER:=}" in result.stdout
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_REASONING_PARSER:=}" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_TOOL_PARSER=''" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_REASONING_PARSER=''" in result.stdout
 
 
 def test_env_exports_reasoning_parser_and_quant_for_sglang(tmp_path):
@@ -2543,9 +2543,9 @@ def test_env_exports_reasoning_parser_and_quant_for_sglang(tmp_path):
     path = write_json(tmp_path / "p.json", data)
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_TOOL_PARSER:=qwen3_coder" in result.stdout
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_REASONING_PARSER:=qwen3" in result.stdout
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_QUANT:=exl3" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_TOOL_PARSER='qwen3_coder'" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_REASONING_PARSER='qwen3'" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_QUANT='exl3'" in result.stdout
 
 
 def test_check_fails_reasoning_parser_on_a_non_vllm_non_sglang_row(tmp_path):
@@ -2725,8 +2725,8 @@ def test_env_exports_quant_and_image_for_a_vllm_row(tmp_path):
     path = write_json(tmp_path / "p.json", data)
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_QUANT:=exl3" in result.stdout
-    assert "A770B_QWEN35_9B_Q4KM_VULKAN_VLLM_IMAGE:=exl3xpu:b70-15ded2f" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_QUANT='exl3'" in result.stdout
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_VLLM_IMAGE='exl3xpu:b70-15ded2f'" in result.stdout
 
 
 def test_env_omits_quant_unless_backend_is_vllm():

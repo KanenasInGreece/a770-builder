@@ -228,6 +228,22 @@ def sh_single_quote(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+def _env_default(name: str, value) -> None:
+    """Print one default: it applies when `name` is unset or empty, and the value reaches the shell literally."""
+    print('[ -n "${%s:-}" ] || %s=%s' % (name, name, sh_single_quote(str(value))))
+
+
+def _shell_unsafe_text(value) -> bool:
+    """True when any string inside `value` holds a NUL or an unpaired surrogate. No shell variable can hold either."""
+    if isinstance(value, str):
+        return any(c == "\0" or "\ud800" <= c <= "\udfff" for c in value)
+    if isinstance(value, dict):
+        return any(_shell_unsafe_text(v) for pair in value.items() for v in pair)
+    if isinstance(value, list):
+        return any(_shell_unsafe_text(v) for v in value)
+    return False
+
+
 def _check_parser_field(errors, name, prof, key, allowed, wrong_backend):
     """Refuse a parser that is empty, malformed, or the word auto.
 
@@ -311,7 +327,7 @@ def validate(data) -> list[str]:
         errors.append(f"default: no such profile {default!r}")
 
     for name, prof in profiles.items():
-        if not isinstance(name, str) or not NAME_RE.match(name):
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name):
             errors.append(f"{name}: invalid name")
         if not isinstance(prof, dict):
             errors.append(f"{name}: must be an object")
@@ -335,6 +351,10 @@ def validate(data) -> list[str]:
             for _k in ("task", "evidence"):
                 if _k not in prof:
                     errors.append(f"{name}: missing key {_k} (required on a kit instrument)")
+
+        for k, v in prof.items():
+            if _shell_unsafe_text(v):
+                errors.append(f"{name}: {k} holds a NUL character or an unpaired surrogate")
 
         for k in STRING_KEYS:
             if k in prof and not isinstance(prof[k], str):
@@ -1140,37 +1160,36 @@ def cmd_env(args) -> int:
     if args.file is None:
         print("profiles: env needs --file", file=sys.stderr)
         return 2
-    rc = cmd_check(args)
-    if rc != 0:
-        return rc
-
-    data, err = _load(Path(args.file))
-    if err is not None:
-        print(f"profiles: {err}", file=sys.stderr)
+    # One read: what is validated here is what is written below.
+    data, errors = _file_errors(Path(args.file))
+    if errors:
+        for e in errors:
+            print(f"profiles: {e}", file=sys.stderr)
         return 2
 
     profiles = data["profiles"]
     names = list(profiles.keys())
 
-    print(': "${A770B_PROFILES:=%s}"' % " ".join(names))
+    _env_default("A770B_PROFILES", " ".join(names))
 
     for name, prof in profiles.items():
         upper = name.upper().replace("-", "_")
-        print(': "${A770B_%s_MODEL:=%s}"' % (upper, prof["model"]))
-        print(': "${A770B_%s_CTX:=%d}"' % (upper, prof["ctx"]))
-        print(': "${A770B_%s_KV:=%s}"' % (upper, prof["kv"]))
-        print(': "${A770B_%s_KV_V:=%s}"' % (upper, prof.get("kv_v", prof["kv"])))
+        prefix = "A770B_%s_" % upper
+        _env_default(prefix + "MODEL", prof["model"])
+        _env_default(prefix + "CTX", prof["ctx"])
+        _env_default(prefix + "KV", prof["kv"])
+        _env_default(prefix + "KV_V", prof.get("kv_v", prof["kv"]))
         sampling = prof.get("sampling") or {}
         temp = sampling.get("temperature")
         top_p = sampling.get("top_p")
         temp_str = _fmt_sampling_num(temp) if _is_number(temp) else ""
         top_p_str = _fmt_sampling_num(top_p) if _is_number(top_p) else ""
-        print(': "${A770B_%s_TEMPERATURE:=%s}"' % (upper, temp_str))
-        print(': "${A770B_%s_TOP_P:=%s}"' % (upper, top_p_str))
+        _env_default(prefix + "TEMPERATURE", temp_str)
+        _env_default(prefix + "TOP_P", top_p_str)
         output_tokens = prof.get("output_tokens")
         output_tokens_str = str(output_tokens) if _is_pos_int(output_tokens) else ""
-        print(': "${A770B_%s_OUTPUT_TOKENS:=%s}"' % (upper, output_tokens_str))
-        print(': "${A770B_%s_REASONING:=%s}"' % (upper, prof["reasoning"]))
+        _env_default(prefix + "OUTPUT_TOKENS", output_tokens_str)
+        _env_default(prefix + "REASONING", prof["reasoning"])
         thinking = prof.get("thinking") or {}
         thinking_mode = thinking.get("mode")
         thinking_effort = thinking.get("effort")
@@ -1181,38 +1200,32 @@ def cmd_env(args) -> int:
         thinking_effort_str = thinking_effort if isinstance(thinking_effort, str) else ""
         thinking_budget_str = str(thinking_budget) if _is_int(thinking_budget) else ""
         thinking_preserve_str = "" if not isinstance(thinking_preserve, bool) else ("true" if thinking_preserve else "false")
-        print(': "${A770B_%s_THINKING_MODE:=%s}"' % (upper, thinking_mode_str))
-        print(': "${A770B_%s_THINKING_EFFORT:=%s}"' % (upper, thinking_effort_str))
-        print(': "${A770B_%s_THINKING_BUDGET:=%s}"' % (upper, thinking_budget_str))
-        print(
-            '[ -n "${A770B_%s_THINKING_BUDGET_MESSAGE:-}" ] || A770B_%s_THINKING_BUDGET_MESSAGE=%s'
-            % (upper, upper, sh_single_quote(thinking_budget_message if isinstance(thinking_budget_message, str) else ""))
-        )
-        print(': "${A770B_%s_THINKING_PRESERVE:=%s}"' % (upper, thinking_preserve_str))
-        print(': "${A770B_%s_TIMEOUT:=%d}"' % (upper, prof["timeout_s"]))
-        print(
-            '[ -n "${A770B_%s_EXTRA:-}" ] || A770B_%s_EXTRA=%s'
-            % (upper, upper, sh_single_quote(prof["extra"]))
-        )
-        print(': "${A770B_%s_CARD:=%s}"' % (upper, prof["card"]))
-        print(': "${A770B_%s_BACKEND:=%s}"' % (upper, prof["backend"]))
+        _env_default(prefix + "THINKING_MODE", thinking_mode_str)
+        _env_default(prefix + "THINKING_EFFORT", thinking_effort_str)
+        _env_default(prefix + "THINKING_BUDGET", thinking_budget_str)
+        _env_default(prefix + "THINKING_BUDGET_MESSAGE", thinking_budget_message if isinstance(thinking_budget_message, str) else "")
+        _env_default(prefix + "THINKING_PRESERVE", thinking_preserve_str)
+        _env_default(prefix + "TIMEOUT", prof["timeout_s"])
+        _env_default(prefix + "EXTRA", prof["extra"])
+        _env_default(prefix + "CARD", prof["card"])
+        _env_default(prefix + "BACKEND", prof["backend"])
         engine = prof.get("engine")
         engine_str = engine if isinstance(engine, str) else ""
-        print(': "${A770B_%s_ENGINE:=%s}"' % (upper, engine_str))
+        _env_default(prefix + "ENGINE", engine_str)
         tool_parser = prof.get("tool_parser")
         tool_parser_str = tool_parser if isinstance(tool_parser, str) else ""
-        print(': "${A770B_%s_TOOL_PARSER:=%s}"' % (upper, tool_parser_str))
+        _env_default(prefix + "TOOL_PARSER", tool_parser_str)
         reasoning_parser = prof.get("reasoning_parser")
         reasoning_parser_str = reasoning_parser if isinstance(reasoning_parser, str) else ""
-        print(': "${A770B_%s_REASONING_PARSER:=%s}"' % (upper, reasoning_parser_str))
+        _env_default(prefix + "REASONING_PARSER", reasoning_parser_str)
         vllm_image = prof.get("vllm_image")
         vllm_image_str = vllm_image if isinstance(vllm_image, str) else ""
-        print(': "${A770B_%s_VLLM_IMAGE:=%s}"' % (upper, vllm_image_str))
+        _env_default(prefix + "VLLM_IMAGE", vllm_image_str)
         if prof.get("backend") in ("vllm", "sglang"):
-            print(': "${A770B_%s_QUANT:=%s}"' % (upper, prof["quant"]))
-        print(': "${A770B_%s_MODE:=%s}"' % (upper, prof["mode"]))
+            _env_default(prefix + "QUANT", prof["quant"])
+        _env_default(prefix + "MODE", prof["mode"])
         if prof.get("operator_override") is True:
-            print(': "${A770B_%s_OPERATOR_OVERRIDE:=true}"' % upper)
+            _env_default(prefix + "OPERATOR_OVERRIDE", "true")
 
     return 0
 

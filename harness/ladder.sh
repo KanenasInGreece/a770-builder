@@ -421,6 +421,7 @@ if [ -z "$FAIL_RUNG" ]; then
       STRATA_EVIDENCE=$(bash "$_serve" start "$GGUF" "$CTX") || _start_rc=$?
     else
       (
+        set -f   # EXTRA is split into words below; a word holding * ? or [ is not replaced by file names
         if [ -n "$_vllm_image" ]; then export A770B_VLLM_IMAGE="$_vllm_image"; fi
         # shellcheck disable=SC2086  # EXTRA is a deliberate word list, expanded unquoted, as in local-build.sh's serve()
         A770B_LIVE_CARD="$A770B_LIVE_CARD" A770B_LIVE_BACKEND="$A770B_LIVE_BACKEND" \
