@@ -47,18 +47,18 @@ patch. The reset that follows removes what the run produced, ignored files inclu
 directory the harness itself writes. An untracked directory that is itself a git repository is left, except under the
 three OpenCode names; the seat then reads as dirty and the next run refuses it. When a reviewer wants proof rather than a claim, `verify` re-applies that patch to a clean seat
 and runs the tests inside a fresh sandbox with no model, no bridge and no key; its verdict never comes from a line the
-tests printed (see [`docs/OPERATING.md`](docs/OPERATING.md) for the verdict rules), and file names taken from the patch
+tests printed (see [the verdict rules](docs/src/running.md#verdict-rules)), and file names taken from the patch
 are passed as arguments, never through a shell. What `verify` proves is that the model's own tests pass inside the boundary; whether those tests are the right
 ones is still the reviewer's reading of the capture. A model server the harness starts requires an API key, kept in a
 file only the operator can read, so a process outside the harness cannot use the card unnoticed (managed Strata and an
-attached server are described in [`docs/OPERATING.md`](docs/OPERATING.md)). The harness does not put the key on a command
+attached server are described in [managed Strata](docs/src/running.md#managed-native-strata-engine-strata) and [attaching](docs/src/running.md#attaching-to-an-existing-server)). The harness does not put the key on a command
 line, which other users of the host can read: servers read the mounted key file, the harness's clients and the profile
 renderer take it from a file, a header file or their environment. SGLang takes the key only as a flag and may log it, so
 `harness/sglang_launch.py` adds the flag inside the interpreter and redacts the key from the container's stdout and
 stderr; the running server is then checked from outside, and stopped if a caller without the key is not refused, if it
 hands the key out, or if the key is on a command line. Files SGLang writes into its mounted directories are not covered,
 and the check is made at start and when a running server is reused, not continuously. It samples particular routes
-(listed in `docs/OPERATING.md`), not every route: SGLang may answer its health and metrics routes without a key, which
+(listed under [the key on SGLang](docs/src/security.md#the-key-on-sglang)), not every route: SGLang may answer its health and metrics routes without a key, which
 has not been verified on a real image, none being present when this was written. The guard refuses every live
 checkout you list, every linked worktree, symlink, subdirectory and agent home, a seat whose `.git` is a link to
 another repository, and refuses to run at all while that list is empty. `sandbox_run.sh` applies that same path
@@ -121,7 +121,7 @@ sandbox scopes (`a770b-sbx-probe-<pid>-<random>.scope` and `a770b-sbx-<pid>-<ran
 slice), reads the scope's state with `systemctl --user` and, when needed, the unit's user journal entries with
 `journalctl --user`, and stops or `reset-failed`s only its own scope when needed. It makes no network call of its own except to that server on loopback;
 the model files
-and the skill are fetched by you, with the commands in the install section. When a run names hidden tests, it reads
+and the skill are fetched by you, with the commands in [the install steps](docs/src/running.md#install). When a run names hidden tests, it reads
 them from `A770B_HIDDEN_ROOT` and nowhere else. It needs no database, no
 account and no memory system.
 

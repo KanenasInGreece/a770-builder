@@ -335,7 +335,7 @@ if [ -f "$A770B_DATA/results/selftest-spec.spec.json" ] && [ -f "$A770B_DATA/res
 # the linter over every bash file, when a shellcheck can be found: on PATH, or through uvx (shellcheck-py bundles the binary, --offline so the cache decides); inside the sandbox neither exists, and the check reports itself skipped rather than failing offline
 if command -v shellcheck >/dev/null 2>&1; then SC="shellcheck"; elif command -v uvx >/dev/null 2>&1 && uvx --offline --from shellcheck-py shellcheck --version >/dev/null 2>&1; then SC="uvx --offline --from shellcheck-py shellcheck"; else SC=""; fi
 if [ -n "$SC" ]; then
-  if $SC -S warning "$here"/harness/*.sh "$here"/skills/local-build/scripts/*.sh "$here"/tests/*.sh "$here"/render_readme.sh "$here"/release.sh; then echo "ok   shellcheck: no finding at warning level or above"; else echo "FAIL shellcheck: findings at warning level or above, listed above"; fail=1; fi
+  if $SC -S warning "$here"/harness/*.sh "$here"/skills/local-build/scripts/*.sh "$here"/tests/*.sh "$here"/release.sh; then echo "ok   shellcheck: no finding at warning level or above"; else echo "FAIL shellcheck: findings at warning level or above, listed above"; fail=1; fi
 else echo "skip shellcheck: none on PATH and none in the uv cache (install shellcheck, or once online: uvx --from shellcheck-py shellcheck --version)"; fi
 # KU3 — harness/run_suite.sh: a fake local-build.sh (A770B_LOCAL_BUILD) stands in for the real one, so the runner is
 # proved without the card. A throwaway kit/ fixture: three stages (one that verifies PASS, one that verifies FAIL,
@@ -2469,7 +2469,7 @@ else
 fi
 
 # qualify moves with the header, the case, the single usage line, the skill index, the
-# operating article, and the snippet call. A second usage line is a miss.
+# profiling page, and the snippet call. A second usage line is a miss.
 q_ok=1
 sed -n '1,16p' "$lb_sh" | grep -q 'qualify' || q_ok=0
 grep -q '^  qualify)' "$lb_sh" || q_ok=0
@@ -2477,11 +2477,11 @@ usage_n=$(grep -c 'usage: local-build.sh' "$lb_sh" || true)
 grep 'usage: local-build.sh' "$lb_sh" | grep -q 'qualify start' || q_ok=0
 [ "$usage_n" = 1 ] || q_ok=0
 grep -q 'qualify start' "$here/skills/local-build/SKILL.md" || q_ok=0
-grep -q 'Unattended qualification runs' "$here/docs/OPERATING.md" || q_ok=0
-grep -q 'local-build.sh qualify start' "$here/docs/OPERATING.md" || q_ok=0
+grep -q '^## Profiling with `qualify`' "$here/docs/src/profiling.md" || q_ok=0
+grep -q 'local-build.sh qualify start' "$here/docs/src/profiling.md" || q_ok=0
 grep -q 'qualify start' "$here/skills/local-build/CONSTITUTION_SNIPPET.md" || q_ok=0
 if [ "$q_ok" = 1 ]; then
-  echo "ok   qualify: the subcommand is in the header, the case, the one usage line, the skill, the operating notes, and the snippet"
+  echo "ok   qualify: the subcommand is in the header, the case, the one usage line, the skill, the profiling page, and the snippet"
 else
   echo "FAIL qualify: the subcommand is not wired in every place a new command moves"; fail=1
 fi

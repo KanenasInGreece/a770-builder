@@ -51,7 +51,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <p><code>Qwen3.8-27B-GSQ-RCO-IQ2_XS.gguf</code> (<code>ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF</code>), 158,000 tokens, <code>q4_0</code> KV, reasoning on at effort low; llama.cpp b10805 Vulkan, A770 display, <code>seat: Shared_Memory@3c8e2bb</code>.</p>
 <ul>
 <li>11.5 GiB after load; decode 8.1 short and 6.7 after a 17k prompt; prefill 70 at 17k (247 s). Task passed, 5 tests, 617 s. The ledger called it the best-written file of the matrix, at 10 to 25 minutes per small task.</li>
-<li>Sweep of 2026-09-08 (prefill / decode): 73 / 7.4 at 8k, 58 / 5.9 at 32k, 40 / 4.7 at 64k; VRAM 11.9 GiB; zero resets. Under five tokens a second by 64k, so under the rule of that date its useful window was about 32k of the 158,000 served.</li>
+<li>Sweep of 2026-09-08 (prefill / decode): 73 / 7.4 at 8k, 58 / 5.9 at 32k, 40 / 4.7 at 64k; VRAM 11.9 GiB; zero resets. Under five tokens a second by 64k, so under the legacy rule of that date its useful window was about 32k of the 158,000 served.</li>
 <li>LiveCodeBench 76.57 on the quantiser&#x27;s own card, under the 95% line the ledger applied.</li>
 <li>History: shipped as the <code>serious</code> profile in v0.1.0; the sweep was published in <code>d4e9c4e</code> (2026-09-08, v0.1.2); retired in favour of IQ3_XXS in <code>86c2506</code> (2026-09-08, v0.1.3), at the same speed for 0.75 GiB more VRAM and 30k less context.</li>
 </ul>
@@ -65,7 +65,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <h3 id="a770-gemma-4-12b-q6_k-inference">A770: Gemma 4 12B Q6_K, inference</h3>
 <p>81,920 tokens, K <code>q8_0</code>, V <code>f16</code>, <code>-fa off</code>; llama.cpp b10805 Vulkan, A770 inference, <code>seat: Shared_Memory@3c8e2bb</code>; published <code>5c87932</code> (2026-09-08).</p>
 <ul>
-<li>15.19 GiB after load (15.28 peak); 14.3 / 133 at 8k; 8.7 / 138 at 73,728, with 503 s to first token. Useful to its whole 81,920 by the four-tokens-a-second rule of that date.</li>
+<li>15.19 GiB after load (15.28 peak); 14.3 / 133 at 8k; 8.7 / 138 at 73,728, with 503 s to first token. Useful to its whole 81,920 by the legacy four-tokens-a-second rule of that date.</li>
 <li>Task passed, 5 tests, 528 s; 17.3 decode and 171 prefill at a 17k prompt.</li>
 <li>Not adopted because two files measured on this card beat it: the 9B (larger window, three times the decode, 5.7 GiB less VRAM, a fifth of the task time) and the 35B-A3B file (larger window, more speed, less VRAM, faster task).</li>
 </ul>
@@ -154,7 +154,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li>196,608-token window, K/V <code>q4_0</code>, reasoning effort low with a 2,048-token budget.</li>
 <li>14.62 GiB after load; 14.82 GiB peak during a 32k prompt.</li>
 <li>Decode / prefill: 7.9 / 71 at 8k, 6.2 / 58 at 32k, 4.9 / 42 at 64k; 100k not run. The 64,000-token far end took 753 s to first token.</li>
-<li>Depth probe not run. Counted stages 3/3 (mean wall 1658 s). <code>useful_ctx</code> was 98,304 by the four-tokens-a-second rule of that date.</li>
+<li>Depth probe not run. Counted stages 3/3 (mean wall 1658 s). <code>useful_ctx</code> was 98,304 by the legacy four-tokens-a-second rule of that date.</li>
 <li>The budget was ruled on 2026-09-13: with none, the model spent 15,415 generated tokens in one reply without reaching a tool call, and with it the gpu-hang-check build passed 13/13. That pass was on this Vulkan serve: the retained run record shows the 13/13 <code>verify</code> pass on a run whose client configuration names the 196,608-token window, which only the Vulkan row served. The ledger of that date also credited a 13/13 pass of the same task to the <a href="#a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15">SYCL serve</a>; no retained record of that run was found.</li>
 </ul>
 <h3 id="a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15">A770: <code>qwen38-27b-iq3s-sycl</code>, 2026-09-13 and 2026-09-15</h3>

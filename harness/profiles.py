@@ -6,8 +6,8 @@ single source of truth for that card's rows (one row per card identity). This to
 (`check`, or every file under `config/registry/` when no `--file` is given); prints the shell defaults the
 harness `eval`s (`env`); prints the file as JSON, optionally with what is actually served
 (`card`); prints ready / also / the cold full slice a caller can pick a row from (`menu`);
-prints the one line a card with no measured rows shows (`empty-line`); and renders the catalogue into
-README/config/models.md (`render --catalogue`) or the installed card's block (`render --installed`).
+prints the one line a card with no measured rows shows (`empty-line`); and prints the installed card's
+block (`render --installed`). The documentation pages, the catalogue among them, are built by `docs_pages.py`.
 
 A row's `speed` object may carry two more, both optional and neither computed by this
 tool. `speed.bench` is copied from a measurement by hand; `speed.delivered` is written
@@ -200,11 +200,6 @@ KERNEL_PATH_VALUES = {"gpu", "cpu-like", "untested"}
 KERNEL_XMX_VALUES = {"used", "unavailable", "untested"}
 KERNEL_KEYS = {"path", "xmx", "evidence"}
 
-CATALOGUE_HEADER = (
-    "| card | mode | profile | model | window (useful) | VRAM at served context | "
-    "decode / prefill at 8k | decode / prefill at far end | measured_on | instrument |"
-)
-CATALOGUE_SEPARATOR = "|---|---|---|---|---|---|---|---|---|---|"
 MODE_LABEL = {
     "display": "Display-safe (`A770B_CARD_MODE=display`, the default)",
     "inference": "Pure-inference (`A770B_CARD_MODE=inference`, a card that draws no desktop)",
@@ -1543,24 +1538,6 @@ def _far_end_cell(speed: dict) -> str:
     return f"{pair} tok/s at {_depth_k(tokens)}"
 
 
-def _catalogue_table(rows: list[dict]) -> list[str]:
-    """The catalogue table: one row per profile, with the window, the served-context VRAM, both speeds, measured_on, and the instrument.
-
-    The 8k cell names that depth, and is one em dash when both rates are missing. The far-end cell names the
-    depth that row measured, or an em dash when that measurement is absent."""
-    lines = [CATALOGUE_HEADER, CATALOGUE_SEPARATOR]
-    for r in rows:
-        prof = r["prof"]
-        ctx_fmt = f"{prof['ctx']:,}"
-        useful_k = prof["useful_ctx"] // 1000
-        lines.append(
-            f"| {r['card']} | {r['mode']} | {r['name']} | {prof['model']} | {ctx_fmt} (~{useful_k}k) | "
-            f"{_vram_cell(prof)} | {_8k_cell(prof['speed'])} | "
-            f"{_far_end_cell(prof['speed'])} | {prof.get('measured_on', '')} | {prof.get('instrument', '')} |"
-        )
-    return lines
-
-
 def _snippet_sentence(data: dict) -> str:
     """The one-line snippet sentence for a registry."""
     profiles = data["profiles"]
@@ -1582,72 +1559,11 @@ def _snippet_sentence(data: dict) -> str:
     return "; ".join(segments) + "."
 
 
-def _find_markers(lines: list[str], marker: str) -> tuple[int, int] | None:
-    """Return (begin_idx, end_idx) of the marker pair in `lines`, or None if either is absent."""
-    begin_marker = f"<!-- {marker}:begin -->"
-    end_marker = f"<!-- {marker}:end -->"
-
-    begin_idx = end_idx = None
-    for i, line in enumerate(lines):
-        if begin_idx is None and line.strip() == begin_marker:
-            begin_idx = i
-        elif begin_idx is not None and end_idx is None and line.strip() == end_marker:
-            end_idx = i
-
-    if begin_idx is None or end_idx is None:
-        return None
-    return begin_idx, end_idx
-
-
-def _apply_between_markers(text: str, begin_idx: int, end_idx: int, generated_lines: list[str]) -> str:
-    """Return `text` with the lines strictly between begin_idx and end_idx replaced."""
-    ends_with_newline = text.endswith("\n")
-    lines = text.splitlines()
-    new_lines = lines[: begin_idx + 1] + list(generated_lines) + lines[end_idx:]
-    new_text = "\n".join(new_lines)
-    if ends_with_newline:
-        new_text += "\n"
-    return new_text
-
-
 def cmd_render(args) -> int:
-    if args.catalogue:
-        return _render_catalogue()
     if args.installed:
         return _render_installed(args.card, args.mode)
-    print("profiles: render needs --catalogue or --installed", file=sys.stderr)
+    print("profiles: render needs --installed", file=sys.stderr)
     return 2
-
-
-def _render_catalogue() -> int:
-    """Rewrite the catalogue table between the `catalogue` markers in README.md and config/models.md."""
-    rows, errors = _catalogue_rows()
-    if errors:
-        for e in errors:
-            print(f"profiles: {e}", file=sys.stderr)
-        return 2
-    lines = _catalogue_table(rows)
-    targets = [PROJECT_ROOT / "README.md", PROJECT_ROOT / "config" / "models.md"]
-    texts = {}
-    for path in targets:
-        try:
-            texts[path] = path.read_text(encoding="utf-8")
-        except OSError as e:
-            print(f"profiles: cannot read {path}: {e}", file=sys.stderr)
-            return 2
-
-    for path in targets:
-        if _find_markers(texts[path].splitlines(), "catalogue") is None:
-            print(f"profiles: no catalogue markers in {path}", file=sys.stderr)
-            return 2
-
-    for path in targets:
-        begin_idx, end_idx = _find_markers(texts[path].splitlines(), "catalogue")
-        texts[path] = _apply_between_markers(texts[path], begin_idx, end_idx, lines)
-
-    for path, text in texts.items():
-        path.write_text(text, encoding="utf-8")
-    return 0
 
 
 def _render_installed(card: str, mode: str) -> int:
@@ -1709,9 +1625,8 @@ def main() -> int:
 
     render_parser = subparsers.add_parser(
         "render",
-        help="Render the catalogue (README, config/models.md) or the installed card's block (stdout)",
+        help="Print the installed card's block (stdout)",
     )
-    render_parser.add_argument("--catalogue", action="store_true", help="Update README and config/models.md with every card's rows")
     render_parser.add_argument("--installed", action="store_true", help="Print the installed card's block to stdout")
     render_parser.add_argument("--card", default="", help="The card id (with --installed)")
     render_parser.add_argument("--mode", default="", help="The card mode (with --installed)")

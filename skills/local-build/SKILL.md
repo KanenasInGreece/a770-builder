@@ -14,7 +14,7 @@ description: Use when delegating a bounded coding task to a LOCAL Intel Arc mode
 | Action | Command |
 |---|---|
 | Run | `bash <skill-dir>/scripts/local-build.sh run [<seat>] <brief.md> --profile <card> [--spec <spec.json>] [--timeout <s>]` |
-| Serve Strata | `… serve strata-candidate` uses the prepared v0.2.23 runtime, config and context from the [managed Strata operating notes](../../docs/OPERATING.md#managed-strata). The same profile works with `bench` and `run --profile`. |
+| Serve Strata | `… serve strata-candidate` uses the prepared v0.2.23 runtime, config and context from the [managed Strata operating notes](../../docs/src/running.md#managed-native-strata-engine-strata). The same profile works with `bench` and `run --profile`. |
 | Attach | `… run … --base-url http://127.0.0.1:<port>/v1 --served-model-name <id> [--engine strata]` — use an externally managed server. With `--engine strata`, the endpoint must use numeric loopback and report the requested text model loaded with enough context for the selected profile. |
 | Verify | `bash <skill-dir>/scripts/local-build.sh verify <label_or_patch> [<seat>] [--test "<cmd>"] [--timeout <s>]` |
 | Cards | `bash <skill-dir>/scripts/local-build.sh profiles` · `profiles --name <card>` · `menu` |
@@ -97,4 +97,4 @@ JSON config. The config's `model_name` identifies the served model.
 
 ## Load when needed
 
-`docs/OPERATING.md` — run, knobs, logs. `AGENTS.md` — ladder. `kit/PROFILE.md` — registry fields. `config/models.md` — ledger.
+`docs/src/running.md` — run, knobs, logs. `AGENTS.md` — ladder. `kit/PROFILE.md` — registry fields. `docs/src/catalogue.md`, `docs/src/measurements.md` — rejected models, history.

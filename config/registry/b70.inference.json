@@ -2,7 +2,7 @@
   "schema": 1,
   "card": "b70",
   "mode": "inference",
-  "notes": "The llama.cpp rows are measurements on the Arc Pro B70 (32 GB, Xe2) with nothing else on the card. Each row records its backend and build. The SYCL rows use the full-intel container, -ub 512 and K/V q8_0. The vLLM row names its own image, quant flag and cache dtype in vllm_image, quant and kv; its measured_on names the engine. The ledger config/models.md holds every B70 checkpoint measured, adopted or not. builder.env and the environment override any A770B_<NAME>_* value.",
+  "notes": "The llama.cpp rows are measurements on the Arc Pro B70 (32 GB, Xe2) with nothing else on the card. Each row records its backend and build. The SYCL rows use the full-intel container, -ub 512 and K/V q8_0. The vLLM row names its own image, quant flag and cache dtype in vllm_image, quant and kv; its measured_on names the engine. docs/src/catalogue.md lists what was ruled out, and docs/src/measurements.md holds the history and the other trials. builder.env and the environment override any A770B_<NAME>_* value.",
   "profiles": {
     "inkling2-mini-iq4nl-vulkan": {
       "source": "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/db61c5b492a6a034d986328d28274af0a439aa6c",

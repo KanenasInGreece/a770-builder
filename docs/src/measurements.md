@@ -22,7 +22,7 @@ Both failed the historical coding task on the A770. No source records the failur
 `Qwen3.8-27B-GSQ-RCO-IQ2_XS.gguf` (`ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF`), 158,000 tokens, `q4_0` KV, reasoning on at effort low; llama.cpp b10805 Vulkan, A770 display, `seat: Shared_Memory@3c8e2bb`.
 
 - 11.5 GiB after load; decode 8.1 short and 6.7 after a 17k prompt; prefill 70 at 17k (247 s). Task passed, 5 tests, 617 s. The ledger called it the best-written file of the matrix, at 10 to 25 minutes per small task.
-- Sweep of 2026-09-08 (prefill / decode): 73 / 7.4 at 8k, 58 / 5.9 at 32k, 40 / 4.7 at 64k; VRAM 11.9 GiB; zero resets. Under five tokens a second by 64k, so under the rule of that date its useful window was about 32k of the 158,000 served.
+- Sweep of 2026-09-08 (prefill / decode): 73 / 7.4 at 8k, 58 / 5.9 at 32k, 40 / 4.7 at 64k; VRAM 11.9 GiB; zero resets. Under five tokens a second by 64k, so under the legacy rule of that date its useful window was about 32k of the 158,000 served.
 - LiveCodeBench 76.57 on the quantiser's own card, under the 95% line the ledger applied.
 - History: shipped as the `serious` profile in v0.1.0; the sweep was published in `d4e9c4e` (2026-09-08, v0.1.2); retired in favour of IQ3_XXS in `86c2506` (2026-09-08, v0.1.3), at the same speed for 0.75 GiB more VRAM and 30k less context.
 
@@ -38,7 +38,7 @@ Both failed the historical coding task on the A770. No source records the failur
 
 81,920 tokens, K `q8_0`, V `f16`, `-fa off`; llama.cpp b10805 Vulkan, A770 inference, `seat: Shared_Memory@3c8e2bb`; published `5c87932` (2026-09-08).
 
-- 15.19 GiB after load (15.28 peak); 14.3 / 133 at 8k; 8.7 / 138 at 73,728, with 503 s to first token. Useful to its whole 81,920 by the four-tokens-a-second rule of that date.
+- 15.19 GiB after load (15.28 peak); 14.3 / 133 at 8k; 8.7 / 138 at 73,728, with 503 s to first token. Useful to its whole 81,920 by the legacy four-tokens-a-second rule of that date.
 - Task passed, 5 tests, 528 s; 17.3 decode and 171 prefill at a 17k prompt.
 - Not adopted because two files measured on this card beat it: the 9B (larger window, three times the decode, 5.7 GiB less VRAM, a fifth of the task time) and the 35B-A3B file (larger window, more speed, less VRAM, faster task).
 
@@ -140,7 +140,7 @@ Recorded as `Arc A770 16 GB, llama.cpp b10805 Vulkan`; suite on 2026-09-15, `SUI
 - 196,608-token window, K/V `q4_0`, reasoning effort low with a 2,048-token budget.
 - 14.62 GiB after load; 14.82 GiB peak during a 32k prompt.
 - Decode / prefill: 7.9 / 71 at 8k, 6.2 / 58 at 32k, 4.9 / 42 at 64k; 100k not run. The 64,000-token far end took 753 s to first token.
-- Depth probe not run. Counted stages 3/3 (mean wall 1658 s). `useful_ctx` was 98,304 by the four-tokens-a-second rule of that date.
+- Depth probe not run. Counted stages 3/3 (mean wall 1658 s). `useful_ctx` was 98,304 by the legacy four-tokens-a-second rule of that date.
 - The budget was ruled on 2026-09-13: with none, the model spent 15,415 generated tokens in one reply without reaching a tool call, and with it the gpu-hang-check build passed 13/13. That pass was on this Vulkan serve: the retained run record shows the 13/13 `verify` pass on a run whose client configuration names the 196,608-token window, which only the Vulkan row served. The ledger of that date also credited a 13/13 pass of the same task to the [SYCL serve](#a770-qwen38-27b-iq3s-sycl-2026-09-13-and-2026-09-15); no retained record of that run was found.
 
 ### A770: `qwen38-27b-iq3s-sycl`, 2026-09-13 and 2026-09-15

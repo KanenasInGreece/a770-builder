@@ -507,20 +507,13 @@ def test_an_unnamed_engine_does_not_count_a_number_in_the_transcript(tmp_path):
     assert "requests=" not in body
 
 
-def test_render_readme_leads_with_the_attribution(tmp_path):
-    env = _isolated(tmp_path)
-    result = subprocess.run(["bash", str(ROOT / "render_readme.sh")], cwd=ROOT, capture_output=True, text=True, env=env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    html = (ROOT / "README.html").read_text(encoding="utf-8")
-    title_at = html.index("<h1>")
-    after_title = html[html.index("</h1>", title_at) + len("</h1>"):]
-    first, description = after_title.split("a770-builder qualifies a local coding model", 1)
-    assert "llama-benchy" in first
-    assert "https://github.com/sybil-solutions/qwen38-flash-next-b70-offload" in first
-    assert "Strata" in first
-    assert "https://github.com/Niko1221/Strata" in first
-    assert "d30d" + "f691" not in html
-    assert description
+def test_readme_credits_the_benchmark_and_serving_sources():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    credits = readme.split("\n## Credits\n", 1)[1].split("\n## ", 1)[0]
+    assert "[llama-benchy](https://github.com/eugr/llama-benchy)" in credits
+    assert "https://github.com/sybil-solutions/qwen38-flash-next-b70-offload" in credits
+    assert "[Strata](https://github.com/Niko1221/Strata)" in credits
+    assert "d30d" + "f691" not in readme
 
 
 def test_require_pp_rejects_partial_or_missing_depths_and_records_missing_depths(tmp_path):

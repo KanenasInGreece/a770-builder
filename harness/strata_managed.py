@@ -258,7 +258,7 @@ def prepare_config(path):
                  "host_memory_settings": host_memory_settings(env, args)}
 
 
-# The config's host-memory knobs (docs/OPERATING.md, Managed Strata): the pinned host mirror and its guard, and the
+# The config's host-memory knobs (docs/src/running.md, Managed native Strata): the pinned host mirror and its guard, and the
 # engine flags that place experts and per-layer embeddings in host memory. A VRAM reserve is not one of them.
 HOST_MEMORY_ENV = ("STRATA_MIRROR_MIB", "STRATA_VERIFY_NO_HOST")
 HOST_MEMORY_FLAGS = ("--expert-cache", "--stream-experts", "--ple-io")
