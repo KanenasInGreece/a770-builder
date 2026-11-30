@@ -1,84 +1,91 @@
 ---
 name: local-build
-description: Use when delegating a bounded coding task to a LOCAL Intel Arc model — a ruled change to named files, tests from a specification, a read your window cannot hold, or when online seats are down. Do not use for design, a live checkout, or a second OS account on this host.
+description: >-
+  Use this skill for local models on this machine's Intel Arc GPU: delegating a bounded, well-specified coding task to a
+  local builder (a ruled change to named files, tests from a specification, a read too large for your window, or standing
+  in when online agents are down or rate-limited) and verifying its patch; profiling or qualifying a model unattended on
+  llama.cpp, vLLM, SGLang or Strata; finding out what the card can run, which profiled models are not downloaded and
+  which downloaded weights have no profile; and serving, benchmarking, checking or stopping that model server. Use it
+  even if the user only says "run it locally" or "will this model work on my Arc". Not for design decisions, a live
+  checkout, a second OS account on this host, hosted model APIs, or models on other machines or non-Intel GPUs.
 ---
 
 # local-build
 
-`<skill-dir>` is the folder that contains this SKILL.md. A profile run uses OpenCode 1 (qualified at 1.19.6). `A770B_OPENCODE_BIN` selects that binary's directory. When it is empty and `PATH` is not OpenCode 1, the run installs 1.19.6 and does not grade the profile for the mismatch. **One operator** on this host (the uid that owns Docker and the card).
+Run the script as `bash <skill-dir>/scripts/local-build.sh <command>`; `<skill-dir>` is the folder holding this file.
+`<project>` is the project checkout that `version` prints; the pages cited below as `<project>/docs/src/...` are there.
+
+On an unknown host run `doctor` first. Run `status` before `run` or `serve`: it shows the live server, the VRAM cap
+(`A770B_VRAM_CAP_GIB`), the locks and whether the seat is clean. The seat is the clone the local model edits (default
+`A770B_SEAT`).
+
+## Choose the job
+
+| You want to | Go to |
+|---|---|
+| Hand a coding task or a large read to a local model | [Delegate a task](#delegate-a-task) |
+| Measure a model so it can earn a profile | [Qualify a model](#qualify-a-model) |
+| Know what can run here, or what is missing | `report` (add `--json` to parse it) |
+| Handle the server itself | [Commands](#commands) |
+
+`report` lists which engines are usable on this host and why not, the profiles that can run now, the profiled models
+whose weights are not downloaded, and the downloaded weights no profile names. It starts, writes and downloads nothing.
+What only a start can show is left to `doctor` and `serve`.
 
 ## Commands
 
-`doctor` first if this host is unknown. `status` before `run` or `serve`. `--profile` is required unless the spec sets `"profile"`.
-
-| Action | Command |
+| Command | What it does |
 |---|---|
-| Run | `bash <skill-dir>/scripts/local-build.sh run [<seat>] <brief.md> --profile <card> [--spec <spec.json>] [--timeout <s>]` |
-| Serve Strata | `… serve strata-candidate` uses the prepared v0.2.23 runtime, config and context from the [managed Strata operating notes](../../docs/src/running.md#managed-native-strata-engine-strata). The same profile works with `bench` and `run --profile`. |
-| Attach | `… run … --base-url http://127.0.0.1:<port>/v1 --served-model-name <id> [--engine strata]` — use an externally managed server. With `--engine strata`, the endpoint must use numeric loopback and report the requested text model loaded with enough context for the selected profile. |
-| Verify | `bash <skill-dir>/scripts/local-build.sh verify <label_or_patch> [<seat>] [--test "<cmd>"] [--timeout <s>]` |
-| Cards | `bash <skill-dir>/scripts/local-build.sh profiles` · `profiles --name <card>` · `menu` |
-| State | `bash <skill-dir>/scripts/local-build.sh status` |
-| Doctor | `bash <skill-dir>/scripts/local-build.sh doctor` |
-| Server | `bash <skill-dir>/scripts/local-build.sh serve <card>` · `stop` |
-| Bench | `bash <skill-dir>/scripts/local-build.sh bench <profile> [--pp <sizes>]` |
-| Stop run | `bash <skill-dir>/scripts/local-build.sh stop-run` |
-| Qualify | `bash <skill-dir>/scripts/local-build.sh qualify start --engine <llama or llama.cpp, vllm, sglang, or strata> --model <name> …` · `qualify status [job]` · `qualify wait <job>` · `qualify result <job>` · `qualify export <job>` · `qualify stop <job>` · `qualify list`. |
-| Reset | `bash <skill-dir>/scripts/local-build.sh reset [<seat>]` |
-| Version | `bash <skill-dir>/scripts/local-build.sh --version` · `check-update` |
+| `doctor` | one line per host, card, registry and seat check; exit 1 when anything is missing |
+| `status` | server, health, VRAM against the cap, locks, active run, seat |
+| `report [--json]` | engines, runnable profiles, missing weights, unprofiled weights |
+| `menu` | profiles to pick from: ready on the live server, or needing a reload; the cold list when none is up |
+| `profiles [--name <profile>]` | full registry rows, with `use_for` and warnings |
+| `run [<seat>] <brief.md> --profile <profile> [--spec <spec.json>] [--timeout <s>]` | start or switch the server, run the task in the sandbox, capture, reset the seat |
+| `run [<seat>] <brief.md> --profile <profile> --base-url http://127.0.0.1:<port>/v1 --served-model-name <id> [--engine strata]` | the same against a server you manage; nothing is started or stopped |
+| `verify <label_or_patch> [<seat>] [--test "<cmd>"] [--timeout <s>]` | apply the patch to a clean seat and run its tests, with no model |
+| `serve <profile>` · `stop` | start or switch the server · stop it |
+| `bench <profile> [--pp <sizes>] [--dry-run]` | serve, then measure speed with llama-benchy; `--dry-run` only prints the command |
+| `stop-run` | end the run in progress |
+| `reset [<seat>]` | discard every uncommitted and ignored file in the seat |
+| `qualify start\|status\|wait\|result\|export\|stop\|list` | profile a model in a detached job |
+| `version` (or `--version`) · `check-update` | versions of this copy and the project · ask for a newer release |
 
-The useful window a card lists follows `prefill-absorb-v1`: the served context, unless `A770B_ABSORB_MAX_S` is set to a positive number of seconds. Decode speed is recorded and does not set the window.
+There is no default profile: `serve` and `bench` take one, and `run` needs `--profile` or `"profile"` in the spec.
+Details of every command, attaching and configuration: `<project>/docs/src/running.md`.
 
-## Patterns
+## Delegate a task
 
-Copy the command. The line under it is what that command does.
+1. Write the brief: name the exact files (never directories), the exact test command, and a stop condition
+   (`<project>/briefs/TEMPLATE.md`).
+2. Pick a profile from `local-build.sh menu`; it lists only what is measured on this machine's card and mode (`A770B_CARD_MODE`:
+   `display` or `inference`). Compare the brief's edit scope and the size of the files it names with each row's
+   `use_for`, useful window and speed. Take a smaller, faster profile for ordinary edits, tests and reads that fit its
+   window, and a larger one when the deliverable is larger than the brief or spans several files. `profiles --name`
+   gives the full `use_for`, including what a profile fails.
+3. Dispatch. With no `<seat>` the default seat is used; to smoke-test that seat, pass the brief alone.
 
-**A — Dispatch.**
+   ```bash
+   bash <skill-dir>/scripts/local-build.sh run <brief.md> --profile <profile>
+   ```
 
-```
-bash <skill-dir>/scripts/local-build.sh run <brief.md> --profile <profile>
-```
+   The capture is `$A770B_DATA/results/<label>.task.md` and `<label>.patch` (`A770B_DATA` defaults to `~/local-ai`).
+4. Confirm, then read the capture, the patch and the tests it ran:
 
-→ `~/local-ai/results/<label>.task.md` and `<label>.patch`. Judge by `verify`, never the exit code. Default seat is `A770B_SEAT`. Smoke that seat with the brief only.
+   ```bash
+   bash <skill-dir>/scripts/local-build.sh verify <label>
+   ```
 
-**B — Confirm.**
+Judge the result by the capture and `verify`, never by an exit code or the model's own test line.
 
-```
-bash <skill-dir>/scripts/local-build.sh verify <label>
-```
+**Time.** A run is never failed for taking long: `run`, `verify` and `qualify` set no clock of their own. `--timeout` or a
+spec `"timeout"` is an optional limit that you choose; leave it out unless the user asks for one. To end something that
+hangs, use `stop-run`, `stop` or `qualify stop <job>` (`<project>/docs/src/running.md`, "Time limits").
 
-→ re-applies the patch on a clean seat with no model.
-
-`status` before `run` or `serve` — live cap is `A770B_VRAM_CAP_GIB`, not a number here.
-
-profiles | menu | status
-
-## Pick a card
-
-No learned router. Read the brief (edit scope, file size, time you can spend), then choose from `local-build.sh menu`, which lists only the models measured on this machine's card: each row's `use_for`, useful window and speed say what it is for. A smaller, faster model for ordinary edits, tests and reads under its window; a larger one when the deliverable is larger than the brief or spans several files. `profiles --name` is the full `use_for` (a card that fails a dimension says so there). A GGUF Q4/Q6/IQ3 label is the **weight** encoding — a slow run is often the wrong file or backend, not the wrong family.
-
-Display-safe (`A770B_CARD_MODE=display`). Pure-inference (`A770B_CARD_MODE=inference`). Run `local-build.sh menu` for this machine's measured models — the tables live there, not in this file.
-
-## Engine
-
-A profile names its engine. This skill serves llama.cpp on the vulkan and
-sycl backends, vllm on the vllm backend, sglang on the sglang backend, and
-Strata when both the registry engine and backend are explicitly `strata`.
-A named engine this skill does not serve is refused, and so is a backend
-that contradicts the named engine. When the profile omits the engine, vulkan
-and sycl stay llama.cpp, vllm stays vllm, and sglang stays sglang. An omitted
-engine does not become sglang unless the backend is sglang. This skill starts
-SGLang from the profile's tool_parser and reasoning_parser and the
-sglang compose envelope, and still does not package the image. It
-does not package llama-benchy. The speed tool for sglang is llama-benchy,
-called and not copied. The model path is the row's model: a GGUF for llama.cpp, or the file
-or directory a vllm or sglang row names. A managed Strata row names its prepared
-JSON config. The config's `model_name` identifies the served model.
-
-## Spec (optional)
+### Run specification (optional)
 
 ```json
-{ "profile": "<card>", "timeout": 1500,
+{ "profile": "<profile>",
   "card": "Local_Documentation/BUILDER_CARD.md",
   "scope": { "edit": ["src/foo.py", "tests/test_foo.py"] },
   "bash_allow": ["make check"],
@@ -86,15 +93,77 @@ JSON config. The config's `model_name` identifies the served model.
   "verify": { "test": "uv run --with pytest python -m pytest -q tests/test_foo.py", "hidden": ["test_foo_hidden.py"] } }
 ```
 
-`card` is standing instructions (file in the seat, or `{"text":"…"}`, ≤8000 chars). A CLI flag wins over a spec key.
+`card` is the model's standing instructions (a file in the seat, or `{"text": "..."}`, at most 8000 characters). A
+command-line flag wins over a spec key, and a spec cannot lower the sandbox's floor. Read
+`<project>/docs/src/running.md` ("Run specification") before using other keys or when a spec is refused.
 
-## Always / Ask / Never
+## Qualify a model
 
-- **Always:** standalone clone; judge by `verify`; end a run with `stop-run`; brief names files, the exact test, and a stop (`briefs/TEMPLATE.md`). One operator on this host.
-- **Ask:** raise a cap.
-- **Speculative decoding:** use the setting measured for the exact model artifact, engine build, backend and card. Qualify new combinations under the mode’s cap.
-- **Never:** live checkout or linked worktree; raise the mode cap or `-ub 512` by hand; kill `bwrap` by name; install this skill for another OS account or put a service user in `docker`.
+`qualify` serves the model, measures it and runs the coding kit, in a job that continues after you exit. It takes the
+card for hours, so agree the timing with the user. It never adds a profile; its verdict is always `needs-review`.
 
-## Load when needed
+1. Name the model: a registry profile on any engine; or a GGUF directly under `A770B_MODELS` with `--ctx`, a tokenizer
+   (`--tokenizer` or `A770B_TOKENIZER_DIR`) and `--backend vulkan|sycl` (llama.cpp only); or, for a new model on vLLM,
+   SGLang or Strata, a candidate row in a file outside the project passed with `--profiles-file`.
+2. Check the plan with `--dry-run`, then start without it. `start` prints the job id and its directory.
 
-`docs/src/running.md` — run, knobs, logs. `AGENTS.md` — ladder. `kit/PROFILE.md` — registry fields. `docs/src/catalogue.md`, `docs/src/measurements.md` — rejected models, history.
+   ```bash
+   bash <skill-dir>/scripts/local-build.sh qualify start --engine <llama|llama.cpp|vllm|sglang|strata> --model <name> --dry-run
+   ```
+
+3. Follow it with `qualify status [job]`, `qualify list` or `qualify wait <job>`. `wait --timeout <s>` limits only the
+   waiting (exit 124); the job goes on.
+4. Read `qualify result <job>` (`--json` for the record): exit 0 finished, 3 still running, 4 failed, stopped or lost.
+5. `qualify export <job> [--out <file>]` writes a registry row and a list of the fields a person must fill. `--out` must
+   be outside the project.
+
+Read `<project>/docs/src/profiling.md` before starting a job (options, what is checked, the usable window, what to
+review) and before adding an exported row to the registry.
+
+## Rules
+
+- **Always:** use a standalone clone as the seat; judge by the capture and `verify`; end a run with `stop-run`; put the
+  files, the exact test and a stop condition in the brief. One operator per host: the account that owns Docker and the card.
+- **Ask first:** raising a cap.
+- **Never:** a live checkout or a linked worktree as the seat; raise the card mode's VRAM cap or ubatch (`-ub 512`) by
+  hand; kill by process name (`bwrap` is also every Flatpak app); install this skill for another OS account or put a
+  service user in `docker`. The script refuses a linked worktree and any path listed in `A770B_REFUSE`.
+- **Speculative decoding:** use only the setting measured for the exact model artifact, engine build, backend and card.
+  Qualify a new combination under the mode's cap.
+
+## Gotchas
+
+- A run resets the seat afterwards, so nothing of yours survives there. A seat with any uncommitted or ignored file is
+  refused before a run; `reset` clears it.
+- If the capture fails, the seat is left as it is. Inspect it before `reset`.
+- The local model's shell tool stops a single command after 120 seconds by default. Put only the touched test files in
+  the brief's test command, one command per line; run the full suite yourself after reviewing the patch.
+- The sandbox runs `uv` offline. A test that needs an uncached package fails until the cache is warmed on the host
+  (`<project>/harness/warm_cache.sh`).
+- A profile run uses OpenCode 1 (qualified at 1.19.6). `A770B_OPENCODE_BIN` selects that binary's directory. When it is
+  empty and `PATH` has no OpenCode 1, the run installs 1.19.6 and does not grade the profile for the mismatch. If you
+  call `opencode run` yourself from a shell with no terminal, add `< /dev/null`.
+- Do not run a bare `verify` over a `qualify` kit label: it uses the default seat and replaces that stage's verdict files.
+- Do not start the server with `docker compose` yourself: it skips the profile's arguments and the start checks.
+- A GGUF quant label names the weight encoding only. A slow run is often the wrong file or backend, not the wrong model
+  family.
+- Decode speed does not set a profile's useful window (`<project>/docs/src/profiling.md`, "The usable window").
+- A profile names its engine: llama.cpp on the `vulkan` or `sycl` backend, `vllm`, `sglang`, or Strata (engine and
+  backend both `strata`). An unserved engine, or a backend that contradicts the engine, is refused. With the engine
+  omitted, `vulkan` and `sycl` mean llama.cpp, and `vllm` and `sglang` mean themselves.
+- The project packages neither the SGLang image nor llama-benchy. SGLang starts from the profile's `tool_parser` and
+  `reasoning_parser`.
+- A profile's model is a GGUF file for llama.cpp, the file or directory a vLLM or SGLang row names, or for managed Strata
+  a prepared JSON config whose `model_name` identifies the served model.
+- `serve strata-candidate` uses the prepared Strata runtime, config and context from the environment, and works with
+  `bench` and `run --profile` too. Read `<project>/docs/src/running.md` ("Managed native Strata") before using Strata.
+- An attached Strata server (`--engine strata`) must use numeric loopback and report the requested text model loaded
+  with enough context for the profile.
+
+## Read when needed
+
+- `<project>/AGENTS.md`: when running the measuring ladder by hand.
+- `<project>/kit/PROFILE.md`: when filling or interpreting registry fields.
+- `<project>/docs/src/catalogue.md` and `<project>/docs/src/measurements.md`: before trying a model or setting, to see
+  whether it was already rejected, and for measurement history.
+- `<project>/docs/src/prerequisites.md`: when `doctor` reports something missing.
