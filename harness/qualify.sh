@@ -761,23 +761,21 @@ prepare_serve_env() {
     sglang) select_serve_envelope sglang ;;
   esac
   if [ "$engine" = llama.cpp ] || [ "$engine" = vllm ] || [ "$engine" = sglang ]; then
-    local row_vars="" _q_img="" _q_rec=""
-    if row_vars=$(python3 -c '
-import json, shlex, sys
-d = json.load(open(sys.argv[1], encoding="utf-8"))
+    {
+      IFS= read -r -d '' image_row || image_row=""
+      IFS= read -r -d '' recipe_row || recipe_row=""
+    } < <(python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
 rf = d.get("row_fields") or {}
 et = rf.get("engine_tested") if isinstance(rf.get("engine_tested"), dict) else {}
 img = rf.get("vllm_image")
 rec = et.get("recipe")
-img_s = img if isinstance(img, str) else ""
-rec_s = rec if isinstance(rec, str) else ""
-print(f"_q_img={shlex.quote(img_s)}")
-print(f"_q_rec={shlex.quote(rec_s)}")
-' "$job/plan.json" 2>/dev/null); then
-      eval "$row_vars"
-      image_row=${_q_img:-}
-      recipe_row=${_q_rec:-}
-    fi
+sys.stdout.write((img if isinstance(img, str) else "") + "\0" + (rec if isinstance(rec, str) else "") + "\0")
+' "$job/plan.json" 2>/dev/null)
     export A770B_IMAGE_RECIPE="${recipe_row:-}"
     export A770B_ROW_VLLM_IMAGE="${image_row:-}"
     resolve_serve_image "${A770B_SERVED_BACKEND:-${backend:-vulkan}}" "$engine" "$recipe_row" "$image_row" || return 2
