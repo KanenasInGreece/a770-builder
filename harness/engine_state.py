@@ -433,27 +433,36 @@ def read_lock(
     """Read and validate `$A770B_DATA/engines.lock.json` without creating files."""
     data_path = Path(data_dir)
     lock_path = data_path / "engines.lock.json"
-    if data_path.is_symlink():
-        raise EngineLockError(
-            f"engines.lock.json at {lock_path} is corrupt or invalid "
-            f"(refusing symlink data dir {data_path}); "
-            f"{_recovery_hint(data_path, recipe_hint)}"
-        )
-    if lock_path.is_symlink():
-        raise EngineLockError(
-            f"engines.lock.json at {lock_path} is corrupt or invalid "
-            f"(refusing symlink lock file); "
-            f"{_recovery_hint(data_path, recipe_hint)}"
-        )
-    if not lock_path.exists():
-        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        raw = lock_path.read_bytes()
+        fd = os.open(str(lock_path), flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        detail = (
+            "refusing symlink lock file"
+            if exc.errno == errno.ELOOP
+            else str(exc)
+        )
+        raise EngineLockError(
+            f"engines.lock.json at {lock_path} is corrupt or invalid ({detail}); "
+            f"{_recovery_hint(data_path, recipe_hint)}"
+        ) from exc
+    try:
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        raw = b"".join(chunks)
     except OSError as exc:
         raise EngineLockError(
             f"engines.lock.json at {lock_path} is corrupt or invalid ({exc}); "
             f"{_recovery_hint(data_path, recipe_hint)}"
         ) from exc
+    finally:
+        os.close(fd)
     return _parse_and_validate_lock(raw, lock_path, data_path, recipes, recipe_hint)
 
 
@@ -655,6 +664,16 @@ def resolve_image(
         or ""
     )
     environ = env if env is not None else os.environ
+    recipes: dict[str, dict[str, Any]] | None = None
+    if recipe:
+        catalog_path = engines_file_path(engines_file=engines_file, env=environ)
+        if catalog_path.exists():
+            recipes = known_recipes(catalog_path, env=environ)
+            if recipe in recipes and recipes[recipe].get("image_var") != var:
+                raise EngineStateError(
+                    f"recipe {recipe!r} uses {recipes[recipe].get('image_var')}, "
+                    f"not {var} for backend {backend}"
+                )
 
     # Outer caller already resolved and exported the image; propagate without re-warning.
     propagated_source = environ.get("A770B_IMAGE_SOURCE", "")
@@ -684,10 +703,6 @@ def resolve_image(
         }
 
     if data_dir and recipe:
-        catalog_path = engines_file_path(engines_file=engines_file, env=environ)
-        recipes = (
-            known_recipes(catalog_path, env=environ) if catalog_path.exists() else None
-        )
         lock_doc = read_lock(data_dir, recipes=recipes, recipe_hint=recipe)
         if lock_doc is not None:
             rec_entry = (lock_doc.get("recipes") or {}).get(recipe) or {}

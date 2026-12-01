@@ -83,6 +83,7 @@ PROJECT_ROOT = REPO_ROOT
 REGISTRY_DIR = PROJECT_ROOT / "config" / "registry"
 CARDS_FILE = PROJECT_ROOT / "config" / "cards.json"
 ENGINES_FILE = PROJECT_ROOT / "config" / "engines.json"
+_ROOT_OVERRIDDEN = False
 # The shape of a card id: what env.sh accepts before it builds a registry path from one.
 CARD_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 DEFAULT_SUITE = REPO_ROOT / "kit" / "suite.json"
@@ -479,13 +480,22 @@ def _validate_artifact(errors: list[str], name: str, prof: dict) -> None:
 
 
 def _known_engine_recipes() -> tuple[dict[str, dict] | None, str | None]:
-    """Load `config/engines.json` recipes when present under `PROJECT_ROOT`."""
-    if not ENGINES_FILE.exists():
-        return None, None
+    """Load `config/engines.json` recipes from `A770B_ENGINES_FILE` or `PROJECT_ROOT`."""
+    env_catalog = "" if _ROOT_OVERRIDDEN else os.environ.get("A770B_ENGINES_FILE", "")
+    if env_catalog and ENGINES_FILE == PROJECT_ROOT / "config" / "engines.json":
+        catalog_path = (
+            engine_state.engines_file_path(project_root=PROJECT_ROOT)
+            if engine_state is not None
+            else Path(env_catalog)
+        )
+    else:
+        catalog_path = ENGINES_FILE
+        if not catalog_path.exists():
+            return None, None
     if engine_state is None:
-        return None, f"cannot validate against {ENGINES_FILE}: harness/engine_state.py is missing"
+        return None, f"cannot validate against {catalog_path}: harness/engine_state.py is missing"
     try:
-        doc = engine_state.load_engines(ENGINES_FILE)
+        doc = engine_state.load_engines(catalog_path)
     except engine_state.EngineCatalogError as exc:
         return None, str(exc)
     return doc["recipes"], None
@@ -605,7 +615,7 @@ def validate(data, *, engines_recipes: dict[str, dict] | None = None) -> list[st
             errors.append(cat_err)
 
     if not isinstance(data, dict):
-        return ["not a JSON object"]
+        return errors + ["not a JSON object"]
 
     for k in data.keys():
         if k not in {"schema", "default", "notes", "profiles", "mode", "card"}:
@@ -1961,7 +1971,8 @@ def main() -> int:
 
     args = parser.parse_args()
     if getattr(args, "root", None):
-        global PROJECT_ROOT, REGISTRY_DIR, CARDS_FILE, ENGINES_FILE
+        global PROJECT_ROOT, REGISTRY_DIR, CARDS_FILE, ENGINES_FILE, _ROOT_OVERRIDDEN
+        _ROOT_OVERRIDDEN = True
         PROJECT_ROOT = Path(args.root).resolve()
         REGISTRY_DIR = PROJECT_ROOT / "config" / "registry"
         CARDS_FILE = PROJECT_ROOT / "config" / "cards.json"
