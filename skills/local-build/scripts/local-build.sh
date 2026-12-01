@@ -177,9 +177,9 @@ _clear_serve_evidence_pointer(){
 _write_serve_evidence(){ # <profile> <backend> <model-path> — best-effort (E4): pipe the compose service's own
   # container log into engine_evidence.py log, so every successful serve leaves evidence beside the run's other
   # results, and record its path for a caller (the stage-counter diff, the ladder) to pick up. The first serve
-  # of a model hashes all weight bytes into $A770B_DATA/model-hashes.json synchronously while later serves hit
-  # the cache. docker, python or an unreadable log failing here must never fail the serve that already succeeded
-  # — warn once and carry on.
+  # of any uncached model hashes its weights synchronously into $A770B_DATA/model-hashes.json while later
+  # serves hit the cache (and the initial notice prints when that cache file does not exist yet). docker, python
+  # or an unreadable log failing here must never fail the serve that already succeeded — warn once and carry on.
   local profile="$1" model="$3" engine cid container out logtext image_id=""
   local -a extra_args=()
   _clear_serve_evidence_pointer
@@ -198,7 +198,7 @@ _write_serve_evidence(){ # <profile> <backend> <model-path> — best-effort (E4)
     extra_args+=(--image-id "$image_id")
   fi
   if [ ! -f "$A770B_DATA/model-hashes.json" ] && [ -e "$model" ]; then
-    echo "… hashing weights (first serve of $(basename "$model"))"
+    echo "… hashing weights (initial cache) for $(basename "$model")"
   fi
   # docker's own exit status is checked BEFORE python3 ever runs (rather than piping straight into it): python3
   # reads only its stdin and cannot see a failed upstream, so a straight pipe would still write a near-empty

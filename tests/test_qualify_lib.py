@@ -1795,7 +1795,7 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
     rich_row["engine_tested"] = {
         "recipe": "llamacpp-vulkan",
         "build": "b10920",
-        "commit": "abcdef1",
+        "commit": "eafe15a5e",
         "base_digest": "sha256:" + ("b" * 64),
     }
     rich_row["image_options"] = {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}
@@ -1944,12 +1944,46 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
     assert "engine_tested" not in todo_match["fields"]
     assert todo_match.get("warnings") == ["image_options omitted: not applied by serving in this build"]
 
-    # 4. vLLM version matching and result.image_options explicit override.
-    assert ql._evidence_matches_build({"version": "0.21.1.dev18+g8df6feb7d"}, "0.21.1.dev18+g8df6feb7d")
-    assert not ql._evidence_matches_build({"version": "0.21.2"}, "0.21.1.dev18+g8df6feb7d")
-    assert ql._evidence_matches_build({"build": "12855 (9a278b02b)"}, "12855")
-    assert ql._evidence_matches_build({"build": "12855 (9a278b02b)"}, "b12855")
-    assert not ql._evidence_matches_build({"build": "12855 (9a278b02b)"}, "b1285")
+    # 4. vLLM version matching, commit checks, and result.image_options explicit override.
+    assert ql._evidence_matches_engine({"version": "0.21.1.dev18+g8df6feb7d"}, {"build": "0.21.1.dev18+g8df6feb7d"})
+    assert not ql._evidence_matches_engine({"version": "0.21.2"}, {"build": "0.21.1.dev18+g8df6feb7d"})
+    assert ql._evidence_matches_engine({"build": "12855 (9a278b02b)"}, {"build": "12855"})
+    assert ql._evidence_matches_engine({"build": "12855 (9a278b02b)"}, {"build": "b12855"})
+    assert not ql._evidence_matches_engine({"build": "12855 (9a278b02b)"}, {"build": "b1285"})
+    assert ql._evidence_matches_engine({"build": "12855 (9a278b02b)"}, {"build": "b12855", "commit": "9a278b02b"})
+    assert ql._evidence_matches_engine({"build": "12855 (9a278b02b)"}, {"build": "b12855", "commit": "9A278B0"})
+    assert not ql._evidence_matches_engine({"build": "12855 (9a278b02b)"}, {"build": "b12855", "commit": "abcdef1"})
+    assert ql._evidence_matches_engine({"build": "12855", "commit": "9a278b02b"}, {"build": "b12855", "commit": "9a278b0"})
+    assert not ql._evidence_matches_engine({"build": "12855", "commit": "9a278b02b"}, {"build": "b12855", "commit": "abcdef1"})
+    assert not ql._evidence_matches_engine({"build": "beta1"}, {"build": "eta1"})
+
+    # 5. Build number matches ("b10920" vs "10920 (eafe15a5e)") but commit contradicts -> engine_tested omitted.
+    commit_row = _min_row("llama.cpp")
+    commit_row["engine_tested"] = {"recipe": "llamacpp-vulkan", "build": "b10920", "commit": "abcdef1"}
+    commit_profiles = tmp_path / "commit-profiles.json"
+    commit_profiles.write_text(json.dumps(_wrap(commit_row, "sample-commit-mismatch")))
+    commit_plan = ql.build_plan([
+        "--engine", "llama.cpp",
+        "--model", "sample-commit-mismatch",
+        "--profiles-file", str(commit_profiles),
+        "--tokenizer", "/tmp/tokenizer-dir",
+    ])
+    commit_root = tmp_path / "commit-mismatch"
+    commit_root.mkdir()
+    commit_job = _job(commit_root, commit_plan)
+    (commit_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    (commit_job / "evidence" / "engine-evidence.json").write_text(json.dumps({
+        "engine": "llama.cpp",
+        "build": "10920 (eafe15a5e)",
+    }))
+    ql.summarise(str(commit_job))
+    out_commit = outside / "commit-mismatch.json"
+    ql.export_job(str(commit_job), str(out_commit), False)
+    exported_commit = json.loads(out_commit.read_text())
+    assert "engine_tested" not in exported_commit
+    todo_commit = json.loads((outside / "commit-mismatch.json.todo.json").read_text())
+    assert "engine_tested" in todo_commit["fields"]
+    assert any(w.startswith("engine_tested omitted:") for w in todo_commit.get("warnings", []))
 
     match_result = json.loads((match_job / "result.json").read_text())
     match_result["image_options"] = {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}

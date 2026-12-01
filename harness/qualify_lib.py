@@ -2553,29 +2553,55 @@ def _load_engine_evidence(job: str) -> dict | None:
         return None
 
 
-def _evidence_matches_build(ev: dict, expected_build: str) -> bool:
-    """True when engine-evidence.json confirms expected_build on version or build."""
-    if not isinstance(ev, dict) or not isinstance(expected_build, str):
+def _norm_build(text: str) -> str:
+    """Collapse internal whitespace and strip a leading b/B only before digits."""
+    return re.sub(r"^[bB](?=\d)", "", re.sub(r"\s+", " ", text.strip()))
+
+
+def _evidence_matches_engine(ev: dict, engine_tested: dict) -> bool:
+    """True when engine-evidence.json confirms engine_tested build and optional commit."""
+    if not isinstance(ev, dict) or not isinstance(engine_tested, dict):
+        return False
+    expected_build = engine_tested.get("build")
+    if not isinstance(expected_build, str):
         return False
     expected = expected_build.strip()
     if not expected:
         return False
-    version = ev.get("version")
-    if isinstance(version, str) and version.strip() == expected:
-        return True
+
     observed = ev.get("build")
-    if not isinstance(observed, str) or not observed.strip():
+    obs = observed.strip() if isinstance(observed, str) else ""
+    m_obs = re.match(r"^[bB]?(\d+)(?:\s*\(([0-9a-fA-F]+)\))?$", obs) if obs else None
+
+    version = ev.get("version")
+    build_matched = False
+    if isinstance(version, str) and version.strip() == expected:
+        build_matched = True
+    elif obs:
+        if obs == expected or _norm_build(obs) == _norm_build(expected):
+            build_matched = True
+        else:
+            m_exp = re.fullmatch(r"[bB]?(\d+)", expected)
+            if m_exp and m_obs and m_exp.group(1) == m_obs.group(1):
+                build_matched = True
+
+    if not build_matched:
         return False
-    obs = observed.strip()
-    if obs == expected:
-        return True
-    exp_norm = re.sub(r"\s+", " ", expected).lstrip("bB") if re.match(r"^[bB]?\d+", expected) else expected
-    obs_norm = re.sub(r"\s+", " ", obs).lstrip("bB") if re.match(r"^[bB]?\d+", obs) else obs
-    if exp_norm == obs_norm:
-        return True
-    m_exp = re.fullmatch(r"[bB]?(\d+)", expected)
-    m_obs = re.match(r"^[bB]?(\d+)(?:\s*\([^)]+\))?$", obs)
-    return bool(m_exp and m_obs and m_exp.group(1) == m_obs.group(1))
+
+    expected_commit = engine_tested.get("commit")
+    if isinstance(expected_commit, str) and expected_commit.strip():
+        exp_hex = expected_commit.strip().lower()
+        obs_commits = []
+        if m_obs and m_obs.group(2):
+            obs_commits.append(m_obs.group(2).lower())
+        ev_commit = ev.get("commit")
+        if isinstance(ev_commit, str) and ev_commit.strip():
+            obs_commits.append(ev_commit.strip().lower())
+        for obs_hex in obs_commits:
+            if not (obs_hex.startswith(exp_hex) or exp_hex.startswith(obs_hex)):
+                return False
+
+    return True
 
 
 def _evidence_matches_artifact(ev: dict, artifact: dict) -> bool:
@@ -2725,27 +2751,33 @@ def _base_row(
         if engine_evidence is not None and _evidence_matches_artifact(engine_evidence, fields["artifact"]):
             row["artifact"] = fields["artifact"]
         elif warnings is not None:
+            # Omitted optional artifact is reported in todo["warnings"] rather than todo["fields"] because it has no stand-in value.
             warnings.append("artifact omitted: weight_hashes missing or mismatched")
 
     if isinstance(result.get("engine_tested"), dict):
         row["engine_tested"] = result["engine_tested"]
     elif isinstance(fields.get("engine_tested"), dict):
-        expected_build = fields["engine_tested"].get("build")
+        expected_engine = fields["engine_tested"]
+        expected_build = expected_engine.get("build")
+        expected_commit = expected_engine.get("commit")
         if (
             engine_evidence is not None
-            and isinstance(expected_build, str)
-            and _evidence_matches_build(engine_evidence, expected_build)
+            and _evidence_matches_engine(engine_evidence, expected_engine)
         ):
-            row["engine_tested"] = fields["engine_tested"]
+            # base_digest is carried over unconfirmed against image_id because base_digest is the base manifest digest while image_id is the local container image id.
+            row["engine_tested"] = expected_engine
         else:
             if todo_fields is not None and "engine_tested" not in todo_fields:
                 todo_fields.append("engine_tested")
             if warnings is not None:
-                warnings.append(
-                    f"engine_tested omitted: serve evidence did not confirm build {expected_build!r}"
-                    if expected_build
-                    else "engine_tested omitted: serve evidence did not confirm build"
-                )
+                if expected_build and isinstance(expected_commit, str) and expected_commit.strip():
+                    warnings.append(
+                        f"engine_tested omitted: serve evidence did not confirm build {expected_build!r} commit {expected_commit!r}"
+                    )
+                elif expected_build:
+                    warnings.append(f"engine_tested omitted: serve evidence did not confirm build {expected_build!r}")
+                else:
+                    warnings.append("engine_tested omitted: serve evidence did not confirm build")
 
     if isinstance(result.get("image_options"), dict):
         row["image_options"] = result["image_options"]
