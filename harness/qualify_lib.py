@@ -953,6 +953,9 @@ def _row_fields(row: dict | None) -> dict:
         "engine",
         "family",
         "output_tokens",
+        "artifact",
+        "engine_tested",
+        "image_options",
     )
     return {key: row.get(key) for key in keep if key in row}
 
@@ -2539,12 +2542,140 @@ def _public_bench_flags(flags) -> str:
     return " ".join(kept) or "default"
 
 
-def _base_row(plan: dict, result: dict) -> dict:
+def _load_engine_evidence(job: str) -> dict | None:
+    """Load job/evidence/engine-evidence.json if it is a regular JSON object."""
+    path = os.path.join(job, "evidence", "engine-evidence.json")
+    if not os.path.isfile(path) or os.path.islink(path):
+        return None
+    try:
+        return _load_json(path)
+    except (QualifyError, OSError, ValueError):
+        return None
+
+
+def _norm_build(text: str) -> str:
+    """Collapse internal whitespace and strip a leading b/B only before digits."""
+    return re.sub(r"^[bB](?=\d)", "", re.sub(r"\s+", " ", text.strip()))
+
+
+def _evidence_matches_engine(ev: dict, engine_tested: dict) -> bool:
+    """True when engine-evidence.json confirms engine_tested build and optional commit."""
+    if not isinstance(ev, dict) or not isinstance(engine_tested, dict):
+        return False
+    expected_build = engine_tested.get("build")
+    if not isinstance(expected_build, str):
+        return False
+    expected = expected_build.strip()
+    if not expected:
+        return False
+
+    observed = ev.get("build")
+    obs = observed.strip() if isinstance(observed, str) else ""
+    m_obs = re.match(r"^[bB]?(\d+)(?:\s*\(([0-9a-fA-F]+)\))?$", obs) if obs else None
+
+    version = ev.get("version")
+    build_matched = False
+    if isinstance(version, str) and version.strip() == expected:
+        build_matched = True
+    elif obs:
+        if obs == expected or _norm_build(obs) == _norm_build(expected):
+            build_matched = True
+        else:
+            m_exp = re.fullmatch(r"[bB]?(\d+)", expected)
+            if m_exp and m_obs and m_exp.group(1) == m_obs.group(1):
+                build_matched = True
+
+    if not build_matched:
+        return False
+
+    expected_commit = engine_tested.get("commit")
+    if isinstance(expected_commit, str) and expected_commit.strip():
+        exp_hex = expected_commit.strip().lower()
+        obs_commits = []
+        if m_obs and m_obs.group(2):
+            obs_commits.append(m_obs.group(2).lower())
+        ev_commit = ev.get("commit")
+        if isinstance(ev_commit, str) and ev_commit.strip():
+            obs_commits.append(ev_commit.strip().lower())
+        for obs_hex in obs_commits:
+            if not (obs_hex.startswith(exp_hex) or exp_hex.startswith(obs_hex)):
+                return False
+
+    return True
+
+
+def _evidence_matches_artifact(ev: dict, artifact: dict) -> bool:
+    """True when engine-evidence.json weight_hashes confirms every file in artifact.files."""
+    if not isinstance(ev, dict) or not isinstance(artifact, dict):
+        return False
+    weight_hashes = ev.get("weight_hashes")
+    if not isinstance(weight_hashes, list) or not weight_hashes:
+        return False
+    files = artifact.get("files")
+    if not isinstance(files, list) or not files:
+        return False
+    observed_entries: list[tuple[set[str], int, str]] = []
+    for entry in weight_hashes:
+        if not isinstance(entry, dict):
+            continue
+        wh_path = entry.get("path")
+        wh_bytes = entry.get("bytes")
+        wh_sha = entry.get("sha256")
+        if (
+            isinstance(wh_path, str)
+            and wh_path
+            and isinstance(wh_bytes, int)
+            and not isinstance(wh_bytes, bool)
+            and isinstance(wh_sha, str)
+            and wh_sha
+        ):
+            observed_entries.append(({wh_path, os.path.basename(wh_path)}, wh_bytes, wh_sha))
+    if not observed_entries:
+        return False
+    for f in files:
+        if not isinstance(f, dict):
+            return False
+        f_path = f.get("path")
+        f_local = f.get("local_path")
+        f_bytes = f.get("bytes")
+        f_sha = f.get("sha256")
+        if (
+            not isinstance(f_path, str)
+            or not f_path
+            or not isinstance(f_bytes, int)
+            or isinstance(f_bytes, bool)
+            or not isinstance(f_sha, str)
+            or not f_sha
+        ):
+            return False
+        names = {f_path, os.path.basename(f_path)}
+        if isinstance(f_local, str) and f_local:
+            names.add(f_local)
+            names.add(os.path.basename(f_local))
+        if not any(
+            obs_bytes == f_bytes and obs_sha == f_sha and bool(names & obs_names)
+            for obs_names, obs_bytes, obs_sha in observed_entries
+        ):
+            return False
+    return True
+
+
+def _base_row(
+    plan: dict,
+    result: dict,
+    engine_evidence: dict | None = None,
+    warnings: list[str] | None = None,
+    todo_fields: list[str] | None = None,
+) -> dict:
     """Copy measured fields. A missing measurement is omitted, never a stand-in number."""
     ctx = int(plan["ctx"])
     rates = {"8k": None, "32k": None, "64k": None, "100k": None}
     fields = plan.get("row_fields") or {}
-    artifact = result.get("artifact") or plan.get("artifact") or os.path.basename(str(plan.get("model") or ""))
+    artifact_name = (
+        (result.get("artifact") if isinstance(result.get("artifact"), str) else None)
+        or (plan.get("artifact") if isinstance(plan.get("artifact"), str) else None)
+        or os.path.basename(str(plan.get("model") or ""))
+    )
     engine = plan["engine"]
     extra = " ".join(plan.get("extra") or [])
     # llama.cpp's serve sends -ctk/-ctv q8_0 when the plan did not set KV. That is the
@@ -2568,7 +2699,7 @@ def _base_row(plan: dict, result: dict) -> dict:
     suite = result.get("suite") if isinstance(result.get("suite"), dict) else {}
     instrument = _row_instrument(result)
     row = {
-        "model": os.path.basename(str(artifact)),
+        "model": os.path.basename(str(artifact_name)),
         "ctx": ctx,
         "reasoning": plan.get("reasoning") or "off",
         "extra": extra,
@@ -2614,6 +2745,45 @@ def _base_row(plan: dict, result: dict) -> dict:
     for key in ("quant", "tool_parser", "reasoning_parser", "vllm_image", "family"):
         if fields.get(key):
             row[key] = fields[key]
+    if isinstance(result.get("row_artifact"), dict):
+        row["artifact"] = result["row_artifact"]
+    elif isinstance(fields.get("artifact"), dict):
+        if engine_evidence is not None and _evidence_matches_artifact(engine_evidence, fields["artifact"]):
+            row["artifact"] = fields["artifact"]
+        elif warnings is not None:
+            # Omitted optional artifact is reported in todo["warnings"] rather than todo["fields"] because it has no stand-in value.
+            warnings.append("artifact omitted: weight_hashes missing or mismatched")
+
+    if isinstance(result.get("engine_tested"), dict):
+        row["engine_tested"] = result["engine_tested"]
+    elif isinstance(fields.get("engine_tested"), dict):
+        expected_engine = fields["engine_tested"]
+        expected_build = expected_engine.get("build")
+        expected_commit = expected_engine.get("commit")
+        if (
+            engine_evidence is not None
+            and _evidence_matches_engine(engine_evidence, expected_engine)
+        ):
+            # base_digest is carried over unconfirmed against image_id because base_digest is the base manifest digest while image_id is the local container image id.
+            row["engine_tested"] = expected_engine
+        else:
+            if todo_fields is not None and "engine_tested" not in todo_fields:
+                todo_fields.append("engine_tested")
+            if warnings is not None:
+                if expected_build and isinstance(expected_commit, str) and expected_commit.strip():
+                    warnings.append(
+                        f"engine_tested omitted: serve evidence did not confirm build {expected_build!r} commit {expected_commit!r}"
+                    )
+                elif expected_build:
+                    warnings.append(f"engine_tested omitted: serve evidence did not confirm build {expected_build!r}")
+                else:
+                    warnings.append("engine_tested omitted: serve evidence did not confirm build")
+
+    if isinstance(result.get("image_options"), dict):
+        row["image_options"] = result["image_options"]
+    elif fields.get("image_options") is not None:
+        if warnings is not None:
+            warnings.append("image_options omitted: not applied by serving in this build")
     profile_speed = result.get("profile_speed") if isinstance(result.get("profile_speed"), dict) else {}
     for side in ("decode_tps", "prefill_tps"):
         cells = profile_speed.get(side)
@@ -2725,7 +2895,16 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
     if out is None:
         out = os.path.join(job, "profile-row.json")
     _refuse_out(out)
-    row = _base_row(plan, result)
+    engine_evidence = _load_engine_evidence(job)
+    identity_warnings: list[str] = []
+    identity_todo_fields: list[str] = []
+    row = _base_row(
+        plan,
+        result,
+        engine_evidence=engine_evidence,
+        warnings=identity_warnings,
+        todo_fields=identity_todo_fields,
+    )
     if allow_incomplete:
         top_level = {
             "vram_gib_after_load": "vram_gib_after_load",
@@ -2758,6 +2937,9 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
     if not (plan.get("far_end", 0) >= 90000 and result.get("depth_score") not in (None, "unknown")):
         if "depth_probe_100k" not in names:
             names.append("depth_probe_100k")
+    for field_name in identity_todo_fields:
+        if field_name not in names:
+            names.append(field_name)
     todo = {"fields": names}
     if allow_incomplete:
         todo["allow_incomplete"] = True
@@ -2806,7 +2988,7 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
         "profiles": profiles,
     }
     _write_private(reg_path, json.dumps(document, indent=2) + "\n")
-    warnings = []
+    warnings = list(identity_warnings)
     code, errors = _run_check(scratch)
     if code != 0 and _collision(errors):
         warnings.append("scratch copy collided with another instrument or identity; the new row was checked alone")

@@ -3771,3 +3771,237 @@ def test_tracked_catalogue_documents_show_the_strata_row_at_one_decimal():
     text = _committed_catalogue()
     assert "30.333112634233345" not in text and "868.6169739621819" not in text
     assert "<td>30.3 / 868.6 tok/s at 8k</td>" in text
+
+
+def _artifact(**overrides):
+    obj = {
+        "repo": "org/sample-model",
+        "revision": "0" * 40,
+        "licence": "apache-2.0",
+        "files": [
+            {
+                "path": "weights/model.gguf",
+                "bytes": 1024,
+                "sha256": "a" * 64,
+                "local_path": "sample-model.gguf",
+            }
+        ],
+        "tokenizer": {
+            "repo": "org/sample-tokenizer",
+            "revision": "1" * 40,
+            "files": [
+                {
+                    "path": "tokenizer.json",
+                    "bytes": 512,
+                    "sha256": "b" * 64,
+                }
+            ],
+        },
+        "prepare": {
+            "recipe": "convert-gguf",
+            "inputs": ["model.safetensors"],
+            "outputs": ["weights/model.gguf"],
+        },
+    }
+    obj.update(overrides)
+    return obj
+
+
+def _engine_tested(**overrides):
+    obj = {
+        "recipe": "llamacpp-vulkan",
+        "build": "b10920",
+        "commit": "abcdef1",
+        "base_digest": "sha256:" + ("c" * 64),
+    }
+    obj.update(overrides)
+    return obj
+
+
+def test_row_identity_fields_validate_and_shipped_registries_stay_valid(tmp_path):
+    shipped = run("check")
+    assert shipped.returncode == 0, shipped.stderr
+
+    data = load_base()
+    row = data["profiles"]["qwen35-9b-q4km-vulkan"]
+    row["artifact"] = _artifact()
+    row["engine_tested"] = _engine_tested()
+    row["image_options"] = {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}
+    path = write_json(tmp_path / "env.json", data)
+    result = run("check", "--file", str(path))
+    assert result.returncode == 0, result.stderr
+
+    row["engine_tested"] = {"recipe": "llamacpp-sycl", "build": "b10920"}
+    row["image_options"] = {"unset": ["GGML_VK_DISABLE_COOPMAT"]}
+    path_unset = write_json(tmp_path / "unset.json", data)
+    result_unset = run("check", "--file", str(path_unset))
+    assert result_unset.returncode == 0, result_unset.stderr
+
+
+def test_artifact_rejects_bad_revisions_hashes_traversal_and_unknown_keys(tmp_path):
+    data = load_base()
+    row = data["profiles"]["qwen35-9b-q4km-vulkan"]
+
+    bad_cases = [
+        ("not-dict", "artifact must be an object"),
+        (_artifact(extra_key=1), "artifact: unknown key extra_key"),
+        ({k: v for k, v in _artifact().items() if k != "repo"}, "artifact: missing key repo"),
+        (_artifact(repo="/org/model"), "artifact.repo"),
+        (_artifact(repo="org/../model"), "artifact.repo"),
+        (_artifact(repo="org/my model"), "artifact.repo"),
+        (_artifact(repo="single-segment"), "artifact.repo"),
+        (_artifact(repo="org/sub/model"), "artifact.repo"),
+        (_artifact(repo="org/model\t"), "artifact.repo"),
+        (_artifact(repo="org/\x07model"), "artifact.repo"),
+        (_artifact(revision="abc"), "artifact.revision"),
+        (_artifact(revision="A" * 40), "artifact.revision"),
+        (_artifact(revision=("a" * 40) + "\n"), "artifact.revision"),
+        (_artifact(licence="   "), "artifact.licence"),
+        (_artifact(files=[]), "artifact.files must be a non-empty list"),
+        (
+            _artifact(files=[{"path": "../escape.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].path",
+        ),
+        (
+            _artifact(files=[{"path": "/abs.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].path",
+        ),
+        (
+            _artifact(files=[{"path": "sub/   /model.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].path",
+        ),
+        (
+            _artifact(files=[{"path": "sub/model\n.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].path",
+        ),
+        (
+            _artifact(files=[
+                {"path": "weights/model.gguf", "bytes": 10, "sha256": "a" * 64},
+                {"path": "weights/model.gguf", "bytes": 20, "sha256": "b" * 64},
+            ]),
+            "artifact.files[1].path duplicates an earlier entry",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "local_path": "../x.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].local_path",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "local_path": "dir/ /x.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].local_path",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "local_path": "dir/\tx.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].local_path",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "bytes": True, "sha256": "a" * 64}]),
+            "artifact.files[0].bytes",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "bytes": 0, "sha256": "a" * 64}]),
+            "artifact.files[0].bytes",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "bytes": 10, "sha256": "Z" * 64}]),
+            "artifact.files[0].sha256",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "bytes": 10, "sha256": "a" * 64, "bogus": 1}]),
+            "artifact.files[0]: unknown key bogus",
+        ),
+        (
+            _artifact(tokenizer={"repo": "onlyone", "revision": "1" * 40, "files": [{"path": "t.json", "bytes": 1, "sha256": "b" * 64}]}),
+            "artifact.tokenizer.repo",
+        ),
+        (
+            _artifact(tokenizer={"repo": "org/tok", "revision": "1" * 39, "files": [{"path": "t.json", "bytes": 1, "sha256": "b" * 64}]}),
+            "artifact.tokenizer.revision",
+        ),
+        (
+            _artifact(tokenizer={"repo": "org/tok", "revision": "1" * 40, "files": [{"path": "t.json", "local_path": "t.json", "bytes": 1, "sha256": "b" * 64}]}),
+            "artifact.tokenizer.files[0]: unknown key local_path",
+        ),
+        (
+            _artifact(tokenizer={"repo": "org/tok", "revision": "1" * 40, "files": [{"path": "t.json", "bytes": 1, "sha256": "b" * 64}, {"path": "t.json", "bytes": 2, "sha256": "c" * 64}]}),
+            "artifact.tokenizer.files[1].path duplicates an earlier entry",
+        ),
+        (
+            _artifact(tokenizer={"repo": "org/tok", "revision": "1" * 40, "files": [{"path": "t.json", "bytes": 1, "sha256": "b" * 64}], "extra": 1}),
+            "artifact.tokenizer: unknown key extra",
+        ),
+        (
+            _artifact(prepare={"recipe": "prep", "inputs": ["in.bin"], "outputs": ["../bad.gguf"]}),
+            "artifact.prepare.outputs",
+        ),
+        (
+            _artifact(prepare={"recipe": "prep", "inputs": ["in.bin"], "outputs": ["/abs.gguf"]}),
+            "artifact.prepare.outputs",
+        ),
+        (
+            _artifact(prepare={"recipe": "prep", "inputs": ["in.bin"], "outputs": ["out/\x1fname.gguf"]}),
+            "artifact.prepare.outputs",
+        ),
+        (
+            _artifact(prepare={"recipe": "prep", "inputs": [], "outputs": ["out.gguf"]}),
+            "artifact.prepare.inputs",
+        ),
+        (
+            _artifact(prepare={"recipe": "prep", "inputs": ["in.bin"], "outputs": ["out.gguf"], "extra": 1}),
+            "artifact.prepare: unknown key extra",
+        ),
+    ]
+    for bad_val, needle in bad_cases:
+        row["artifact"] = bad_val
+        path = write_json(tmp_path / "bad-artifact.json", data)
+        result = run("check", "--file", str(path))
+        assert result.returncode == 2, bad_val
+        assert needle in result.stderr, (bad_val, result.stderr)
+
+
+def test_engine_tested_and_image_options_reject_invalid_shapes(tmp_path):
+    data = load_base()
+    row = data["profiles"]["qwen35-9b-q4km-vulkan"]
+
+    bad_engine_tested = [
+        ("bad", "engine_tested must be an object"),
+        ({"recipe": "llamacpp-vulkan", "build": "b1", "extra": 1}, "engine_tested: unknown key extra"),
+        ({"build": "b1"}, "engine_tested: missing key recipe"),
+        ({"recipe": "llamacpp-vulkan"}, "engine_tested: missing key build"),
+        ({"recipe": "Bad_Recipe", "build": "b1"}, "engine_tested.recipe"),
+        ({"recipe": "llamacpp-vulkan", "build": "  "}, "engine_tested.build"),
+        ({"recipe": "llamacpp-vulkan", "build": "b1", "commit": "abc123"}, "engine_tested.commit"),
+        ({"recipe": "llamacpp-vulkan", "build": "b1", "commit": "ABCDEF1"}, "engine_tested.commit"),
+        ({"recipe": "llamacpp-vulkan", "build": "b1", "base_digest": "c" * 64}, "engine_tested.base_digest must match ^sha256:[0-9a-f]{64}$"),
+        ({"recipe": "llamacpp-vulkan", "build": "b1", "base_digest": "sha256:" + ("C" * 64)}, "engine_tested.base_digest must match ^sha256:[0-9a-f]{64}$"),
+    ]
+    for bad_val, needle in bad_engine_tested:
+        row["engine_tested"] = bad_val
+        path = write_json(tmp_path / "bad-et.json", data)
+        result = run("check", "--file", str(path))
+        assert result.returncode == 2, bad_val
+        assert needle in result.stderr, (bad_val, result.stderr)
+    row.pop("engine_tested", None)
+
+    bad_image_options = [
+        ("bad", "image_options must be an object"),
+        ({}, "non-empty env or unset"),
+        ({"env": {}}, "non-empty env or unset"),
+        ({"unset": []}, "non-empty env or unset"),
+        ({"env": {}, "unset": []}, "non-empty env or unset"),
+        ({"env": {"GGML_VK_DISABLE_COOPMAT": "1"}, "extra": 1}, "image_options: unknown key extra"),
+        ({"env": {"UNLISTED_VAR": "1"}}, "not allowlisted"),
+        ({"env": {"GGML_VK_DISABLE_COOPMAT": 1}}, "must be a string without NUL or surrogate characters"),
+        ({"env": {"GGML_VK_DISABLE_COOPMAT": "1\x00"}}, "must be a string without NUL or surrogate characters"),
+        ({"unset": ["UNLISTED_VAR"]}, "not allowlisted"),
+        ({"unset": ["GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT"]}, "duplicate key"),
+        (
+            {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}, "unset": ["GGML_VK_DISABLE_COOPMAT"]},
+            "cannot appear in both env and unset",
+        ),
+    ]
+    for bad_val, needle in bad_image_options:
+        row["image_options"] = bad_val
+        path = write_json(tmp_path / "bad-io.json", data)
+        result = run("check", "--file", str(path))
+        assert result.returncode == 2, bad_val
+        assert needle in result.stderr, (bad_val, result.stderr)

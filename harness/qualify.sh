@@ -835,7 +835,7 @@ write_engine_evidence() {
     /*) ;;
     *) model=$A770B_MODELS/$model ;;
   esac
-  python3 "$here/engine_evidence.py" log --engine "$engine" --log "$job/phases/engine.log" --model "$model" --out "$dest" >/dev/null 2>&1 || true
+  python3 "$here/engine_evidence.py" log --engine "$engine" --log "$job/phases/engine.log" --model "$model" --hash-cache "$A770B_DATA/model-hashes.json" --out "$dest" >/dev/null 2>&1 || true
 }
 
 note_serve_vram() {

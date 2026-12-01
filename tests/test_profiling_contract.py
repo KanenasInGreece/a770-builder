@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -361,12 +362,39 @@ def test_i10_old_rule_wording_is_only_on_legacy_rows():
     assert bad == [], bad
 
 
+_PRIVATE_NAMES = ("xeno" + "fon", "claw" + "ee", "cl" + "oe")
+_HOME_PREFIX = "/ho" + "me/"
+_RECORD_PREFIXES = ("fact" + ":", "decision" + ":", "retro" + ":")
+
+
+def _line_private_markers(line: str) -> list[str]:
+    """Return private names, home paths, or record-id prefixes found on a line."""
+    found: list[str] = []
+    lower = line.lower()
+    # The root licence is excluded. A copyright line in a derived file
+    # still has to name its holder; any other line may not.
+    if "copyright" not in lower:
+        for needle in _PRIVATE_NAMES:
+            if needle in lower:
+                found.append(needle)
+    # "$sb/home" is a sandbox directory. An assertion that the
+    # absolute path is absent has to spell that path.
+    checked = lower.replace("$sb/home", "")
+    stripped = checked.strip()
+    if _HOME_PREFIX in checked and not (
+        stripped.startswith("assert ") and "not in" in stripped
+    ):
+        found.append(_HOME_PREFIX)
+    for needle in _RECORD_PREFIXES:
+        if re.search(r"(?<![a-z0-9_])" + re.escape(needle), checked):
+            found.append(needle)
+    return found
+
+
 def test_i11_tracked_files_have_no_record_ids_or_private_names():
     listed = subprocess.run(
         ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True,
     )
-    names = ("xeno" + "fon", "claw" + "ee", "cl" + "oe")
-    other = ("/home" + "/", "fact" + ":", "decision" + ":", "retro" + ":")
     skip = {"LICENSE", "tests/test_profiling_contract.py"}
     bad = []
     for rel in listed.stdout.split("\0"):
@@ -380,25 +408,19 @@ def test_i11_tracked_files_have_no_record_ids_or_private_names():
             continue
         text = raw.decode("utf-8", "replace")
         for number, line in enumerate(text.splitlines(), 1):
-            lower = line.lower()
-            # The root licence is excluded. A copyright line in a derived file
-            # still has to name its holder; any other line may not.
-            copyright = "copyright" in lower
-            for needle in names:
-                if needle in lower and not copyright:
-                    bad.append(f"{rel}:{number}: {needle}")
-            checked = lower
-            for needle in other:
-                if needle == "/ho" + "me/":
-                    # "$sb/home" is a sandbox directory. An assertion that the
-                    # absolute path is absent has to spell that path.
-                    checked = lower.replace("$sb/home", "")
-                    stripped = checked.strip()
-                    if stripped.startswith("assert ") and "not in" in stripped:
-                        continue
-                if needle in checked:
-                    bad.append(f"{rel}:{number}: {needle}")
+            for needle in _line_private_markers(line):
+                bad.append(f"{rel}:{number}: {needle}")
     assert bad == [], bad
+
+
+def test_i11_marker_helper_allows_artifact_colon_and_catches_record_ids():
+    assert _line_private_markers("artifact:") == []
+    assert _line_private_markers("artifact: {}") == []
+    assert _line_private_markers('{"artifact": 1}') == []
+    assert _line_private_markers("fact" + ":123") == ["fact" + ":"]
+    assert _line_private_markers("(decision" + ":1)") == ["decision" + ":"]
+    assert _line_private_markers("retro" + ":9") == ["retro" + ":"]
+    assert _line_private_markers("/ho" + "me/user") == ["/ho" + "me/"]
 
 
 def test_i6_without_a_limit_the_window_is_the_context():
