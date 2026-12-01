@@ -861,22 +861,53 @@ def _is_valid_cached_hash(entry: object, size: int, mtime_ns: int) -> bool:
 
 
 def model_weight_hashes(
-    model_path: Path, cache_path: Optional[Path] = None
+    model_path: Path,
+    cache_path: Optional[Path] = None,
+    notes: Optional[list[str]] = None,
 ) -> list[dict]:
     """Compute SHA-256 hashes and byte sizes for a model file or directory tree.
 
     Directories skip dot-prefixed entries and sort by POSIX relative path. When
     cache_path is given, reuse digests on (realpath, bytes, mtime_ns) hits and
-    persist misses atomically.
+    persist misses atomically. Cache write failures and unreadable subdirectories
+    are recorded in notes when provided.
     """
     model_p = Path(model_path)
     entries: list[tuple[str, Path]] = []
     if model_p.is_file():
         entries.append((model_p.name, model_p))
     elif model_p.is_dir():
-        for root, dirs, files in os.walk(model_p):
-            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        visited_dirs: set[tuple[int, int]] = set()
+        try:
+            root_st = os.stat(model_p)
+            visited_dirs.add((root_st.st_dev, root_st.st_ino))
+        except OSError:
+            pass
+
+        def _on_walk_error(exc: OSError) -> None:
+            if notes is not None:
+                target = exc.filename or str(model_p)
+                notes.append(f"cannot scan model directory {target}: {exc}")
+
+        for root, dirs, files in os.walk(model_p, followlinks=True, onerror=_on_walk_error):
             root_p = Path(root)
+            kept_dirs: list[str] = []
+            for d in sorted(dirs):
+                if d.startswith("."):
+                    continue
+                sub_p = root_p / d
+                try:
+                    st = os.stat(sub_p)
+                except OSError as exc:
+                    if notes is not None:
+                        notes.append(f"cannot scan model directory {sub_p}: {exc}")
+                    continue
+                dir_key = (st.st_dev, st.st_ino)
+                if dir_key in visited_dirs:
+                    continue
+                visited_dirs.add(dir_key)
+                kept_dirs.append(d)
+            dirs[:] = kept_dirs
             for fname in sorted(files):
                 if fname.startswith("."):
                     continue
@@ -914,7 +945,11 @@ def model_weight_hashes(
         results.append({"path": rel_path, "bytes": size, "sha256": digest})
 
     if cache_p is not None and cache_dirty:
-        _atomic_write_text(cache_p, json.dumps(cache, indent=2) + "\n")
+        try:
+            _atomic_write_text(cache_p, json.dumps(cache, indent=2) + "\n")
+        except OSError as exc:
+            if notes is not None:
+                notes.append(f"cannot write weight hash cache {cache_p}: {exc}")
     return results
 
 
@@ -927,7 +962,7 @@ def _attach_common_log_evidence(data: dict, args, notes: list[str]) -> None:
         if model_p.is_file() or model_p.is_dir():
             cache_p = Path(args.hash_cache) if args.hash_cache else None
             try:
-                data["weight_hashes"] = model_weight_hashes(model_p, cache_p)
+                data["weight_hashes"] = model_weight_hashes(model_p, cache_p, notes=notes)
             except OSError as exc:
                 notes.append(f"cannot hash model weights {args.model}: {exc}")
 

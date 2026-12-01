@@ -2542,7 +2542,105 @@ def _public_bench_flags(flags) -> str:
     return " ".join(kept) or "default"
 
 
-def _base_row(plan: dict, result: dict) -> dict:
+def _load_engine_evidence(job: str) -> dict | None:
+    """Load job/evidence/engine-evidence.json if it is a regular JSON object."""
+    path = os.path.join(job, "evidence", "engine-evidence.json")
+    if not os.path.isfile(path) or os.path.islink(path):
+        return None
+    try:
+        return _load_json(path)
+    except (QualifyError, OSError, ValueError):
+        return None
+
+
+def _evidence_matches_build(ev: dict, expected_build: str) -> bool:
+    """True when engine-evidence.json confirms expected_build on version or build."""
+    if not isinstance(ev, dict) or not isinstance(expected_build, str):
+        return False
+    expected = expected_build.strip()
+    if not expected:
+        return False
+    version = ev.get("version")
+    if isinstance(version, str) and version.strip() == expected:
+        return True
+    observed = ev.get("build")
+    if not isinstance(observed, str) or not observed.strip():
+        return False
+    obs = observed.strip()
+    if obs == expected:
+        return True
+    exp_norm = re.sub(r"\s+", " ", expected).lstrip("bB") if re.match(r"^[bB]?\d+", expected) else expected
+    obs_norm = re.sub(r"\s+", " ", obs).lstrip("bB") if re.match(r"^[bB]?\d+", obs) else obs
+    if exp_norm == obs_norm:
+        return True
+    m_exp = re.fullmatch(r"[bB]?(\d+)", expected)
+    m_obs = re.match(r"^[bB]?(\d+)(?:\s*\([^)]+\))?$", obs)
+    return bool(m_exp and m_obs and m_exp.group(1) == m_obs.group(1))
+
+
+def _evidence_matches_artifact(ev: dict, artifact: dict) -> bool:
+    """True when engine-evidence.json weight_hashes confirms every file in artifact.files."""
+    if not isinstance(ev, dict) or not isinstance(artifact, dict):
+        return False
+    weight_hashes = ev.get("weight_hashes")
+    if not isinstance(weight_hashes, list) or not weight_hashes:
+        return False
+    files = artifact.get("files")
+    if not isinstance(files, list) or not files:
+        return False
+    observed_entries: list[tuple[set[str], int, str]] = []
+    for entry in weight_hashes:
+        if not isinstance(entry, dict):
+            continue
+        wh_path = entry.get("path")
+        wh_bytes = entry.get("bytes")
+        wh_sha = entry.get("sha256")
+        if (
+            isinstance(wh_path, str)
+            and wh_path
+            and isinstance(wh_bytes, int)
+            and not isinstance(wh_bytes, bool)
+            and isinstance(wh_sha, str)
+            and wh_sha
+        ):
+            observed_entries.append(({wh_path, os.path.basename(wh_path)}, wh_bytes, wh_sha))
+    if not observed_entries:
+        return False
+    for f in files:
+        if not isinstance(f, dict):
+            return False
+        f_path = f.get("path")
+        f_local = f.get("local_path")
+        f_bytes = f.get("bytes")
+        f_sha = f.get("sha256")
+        if (
+            not isinstance(f_path, str)
+            or not f_path
+            or not isinstance(f_bytes, int)
+            or isinstance(f_bytes, bool)
+            or not isinstance(f_sha, str)
+            or not f_sha
+        ):
+            return False
+        names = {f_path, os.path.basename(f_path)}
+        if isinstance(f_local, str) and f_local:
+            names.add(f_local)
+            names.add(os.path.basename(f_local))
+        if not any(
+            obs_bytes == f_bytes and obs_sha == f_sha and bool(names & obs_names)
+            for obs_names, obs_bytes, obs_sha in observed_entries
+        ):
+            return False
+    return True
+
+
+def _base_row(
+    plan: dict,
+    result: dict,
+    engine_evidence: dict | None = None,
+    warnings: list[str] | None = None,
+    todo_fields: list[str] | None = None,
+) -> dict:
     """Copy measured fields. A missing measurement is omitted, never a stand-in number."""
     ctx = int(plan["ctx"])
     rates = {"8k": None, "32k": None, "64k": None, "100k": None}
@@ -2621,17 +2719,39 @@ def _base_row(plan: dict, result: dict) -> dict:
     for key in ("quant", "tool_parser", "reasoning_parser", "vllm_image", "family"):
         if fields.get(key):
             row[key] = fields[key]
-    row_artifact = (
-        result.get("row_artifact")
-        if isinstance(result.get("row_artifact"), dict)
-        else fields.get("artifact")
-    )
-    if isinstance(row_artifact, dict):
-        row["artifact"] = row_artifact
-    for key in ("engine_tested", "image_options"):
-        val = result.get(key) if isinstance(result.get(key), dict) else fields.get(key)
-        if isinstance(val, dict):
-            row[key] = val
+    if isinstance(result.get("row_artifact"), dict):
+        row["artifact"] = result["row_artifact"]
+    elif isinstance(fields.get("artifact"), dict):
+        if engine_evidence is not None and _evidence_matches_artifact(engine_evidence, fields["artifact"]):
+            row["artifact"] = fields["artifact"]
+        elif warnings is not None:
+            warnings.append("artifact omitted: weight_hashes missing or mismatched")
+
+    if isinstance(result.get("engine_tested"), dict):
+        row["engine_tested"] = result["engine_tested"]
+    elif isinstance(fields.get("engine_tested"), dict):
+        expected_build = fields["engine_tested"].get("build")
+        if (
+            engine_evidence is not None
+            and isinstance(expected_build, str)
+            and _evidence_matches_build(engine_evidence, expected_build)
+        ):
+            row["engine_tested"] = fields["engine_tested"]
+        else:
+            if todo_fields is not None and "engine_tested" not in todo_fields:
+                todo_fields.append("engine_tested")
+            if warnings is not None:
+                warnings.append(
+                    f"engine_tested omitted: serve evidence did not confirm build {expected_build!r}"
+                    if expected_build
+                    else "engine_tested omitted: serve evidence did not confirm build"
+                )
+
+    if isinstance(result.get("image_options"), dict):
+        row["image_options"] = result["image_options"]
+    elif fields.get("image_options") is not None:
+        if warnings is not None:
+            warnings.append("image_options omitted: not applied by serving in this build")
     profile_speed = result.get("profile_speed") if isinstance(result.get("profile_speed"), dict) else {}
     for side in ("decode_tps", "prefill_tps"):
         cells = profile_speed.get(side)
@@ -2743,7 +2863,16 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
     if out is None:
         out = os.path.join(job, "profile-row.json")
     _refuse_out(out)
-    row = _base_row(plan, result)
+    engine_evidence = _load_engine_evidence(job)
+    identity_warnings: list[str] = []
+    identity_todo_fields: list[str] = []
+    row = _base_row(
+        plan,
+        result,
+        engine_evidence=engine_evidence,
+        warnings=identity_warnings,
+        todo_fields=identity_todo_fields,
+    )
     if allow_incomplete:
         top_level = {
             "vram_gib_after_load": "vram_gib_after_load",
@@ -2776,6 +2905,9 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
     if not (plan.get("far_end", 0) >= 90000 and result.get("depth_score") not in (None, "unknown")):
         if "depth_probe_100k" not in names:
             names.append("depth_probe_100k")
+    for field_name in identity_todo_fields:
+        if field_name not in names:
+            names.append(field_name)
     todo = {"fields": names}
     if allow_incomplete:
         todo["allow_incomplete"] = True
@@ -2824,7 +2956,7 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
         "profiles": profiles,
     }
     _write_private(reg_path, json.dumps(document, indent=2) + "\n")
-    warnings = []
+    warnings = list(identity_warnings)
     code, errors = _run_check(scratch)
     if code != 0 and _collision(errors):
         warnings.append("scratch copy collided with another instrument or identity; the new row was checked alone")

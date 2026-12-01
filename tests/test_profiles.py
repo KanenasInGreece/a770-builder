@@ -3849,6 +3849,10 @@ def test_artifact_rejects_bad_revisions_hashes_traversal_and_unknown_keys(tmp_pa
         (_artifact(repo="/org/model"), "artifact.repo"),
         (_artifact(repo="org/../model"), "artifact.repo"),
         (_artifact(repo="org/my model"), "artifact.repo"),
+        (_artifact(repo="single-segment"), "artifact.repo"),
+        (_artifact(repo="org/sub/model"), "artifact.repo"),
+        (_artifact(repo="org/model\t"), "artifact.repo"),
+        (_artifact(repo="org/\x07model"), "artifact.repo"),
         (_artifact(revision="abc"), "artifact.revision"),
         (_artifact(revision="A" * 40), "artifact.revision"),
         (_artifact(revision=("a" * 40) + "\n"), "artifact.revision"),
@@ -3863,7 +3867,30 @@ def test_artifact_rejects_bad_revisions_hashes_traversal_and_unknown_keys(tmp_pa
             "artifact.files[0].path",
         ),
         (
+            _artifact(files=[{"path": "sub/   /model.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].path",
+        ),
+        (
+            _artifact(files=[{"path": "sub/model\n.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].path",
+        ),
+        (
+            _artifact(files=[
+                {"path": "weights/model.gguf", "bytes": 10, "sha256": "a" * 64},
+                {"path": "weights/model.gguf", "bytes": 20, "sha256": "b" * 64},
+            ]),
+            "artifact.files[1].path duplicates an earlier entry",
+        ),
+        (
             _artifact(files=[{"path": "ok.gguf", "local_path": "../x.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].local_path",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "local_path": "dir/ /x.gguf", "bytes": 10, "sha256": "a" * 64}]),
+            "artifact.files[0].local_path",
+        ),
+        (
+            _artifact(files=[{"path": "ok.gguf", "local_path": "dir/\tx.gguf", "bytes": 10, "sha256": "a" * 64}]),
             "artifact.files[0].local_path",
         ),
         (
@@ -3883,12 +3910,20 @@ def test_artifact_rejects_bad_revisions_hashes_traversal_and_unknown_keys(tmp_pa
             "artifact.files[0]: unknown key bogus",
         ),
         (
+            _artifact(tokenizer={"repo": "onlyone", "revision": "1" * 40, "files": [{"path": "t.json", "bytes": 1, "sha256": "b" * 64}]}),
+            "artifact.tokenizer.repo",
+        ),
+        (
             _artifact(tokenizer={"repo": "org/tok", "revision": "1" * 39, "files": [{"path": "t.json", "bytes": 1, "sha256": "b" * 64}]}),
             "artifact.tokenizer.revision",
         ),
         (
             _artifact(tokenizer={"repo": "org/tok", "revision": "1" * 40, "files": [{"path": "t.json", "local_path": "t.json", "bytes": 1, "sha256": "b" * 64}]}),
             "artifact.tokenizer.files[0]: unknown key local_path",
+        ),
+        (
+            _artifact(tokenizer={"repo": "org/tok", "revision": "1" * 40, "files": [{"path": "t.json", "bytes": 1, "sha256": "b" * 64}, {"path": "t.json", "bytes": 2, "sha256": "c" * 64}]}),
+            "artifact.tokenizer.files[1].path duplicates an earlier entry",
         ),
         (
             _artifact(tokenizer={"repo": "org/tok", "revision": "1" * 40, "files": [{"path": "t.json", "bytes": 1, "sha256": "b" * 64}], "extra": 1}),
@@ -3900,6 +3935,10 @@ def test_artifact_rejects_bad_revisions_hashes_traversal_and_unknown_keys(tmp_pa
         ),
         (
             _artifact(prepare={"recipe": "prep", "inputs": ["in.bin"], "outputs": ["/abs.gguf"]}),
+            "artifact.prepare.outputs",
+        ),
+        (
+            _artifact(prepare={"recipe": "prep", "inputs": ["in.bin"], "outputs": ["out/\x1fname.gguf"]}),
             "artifact.prepare.outputs",
         ),
         (
@@ -3932,8 +3971,8 @@ def test_engine_tested_and_image_options_reject_invalid_shapes(tmp_path):
         ({"recipe": "llamacpp-vulkan", "build": "  "}, "engine_tested.build"),
         ({"recipe": "llamacpp-vulkan", "build": "b1", "commit": "abc123"}, "engine_tested.commit"),
         ({"recipe": "llamacpp-vulkan", "build": "b1", "commit": "ABCDEF1"}, "engine_tested.commit"),
-        ({"recipe": "llamacpp-vulkan", "build": "b1", "base_digest": "c" * 64}, "engine_tested.base_digest"),
-        ({"recipe": "llamacpp-vulkan", "build": "b1", "base_digest": "sha256:" + ("C" * 64)}, "engine_tested.base_digest"),
+        ({"recipe": "llamacpp-vulkan", "build": "b1", "base_digest": "c" * 64}, "engine_tested.base_digest must match ^sha256:[0-9a-f]{64}$"),
+        ({"recipe": "llamacpp-vulkan", "build": "b1", "base_digest": "sha256:" + ("C" * 64)}, "engine_tested.base_digest must match ^sha256:[0-9a-f]{64}$"),
     ]
     for bad_val, needle in bad_engine_tested:
         row["engine_tested"] = bad_val
@@ -3951,7 +3990,8 @@ def test_engine_tested_and_image_options_reject_invalid_shapes(tmp_path):
         ({"env": {}, "unset": []}, "non-empty env or unset"),
         ({"env": {"GGML_VK_DISABLE_COOPMAT": "1"}, "extra": 1}, "image_options: unknown key extra"),
         ({"env": {"UNLISTED_VAR": "1"}}, "not allowlisted"),
-        ({"env": {"GGML_VK_DISABLE_COOPMAT": 1}}, "must be a safe string"),
+        ({"env": {"GGML_VK_DISABLE_COOPMAT": 1}}, "must be a string without NUL or surrogate characters"),
+        ({"env": {"GGML_VK_DISABLE_COOPMAT": "1\x00"}}, "must be a string without NUL or surrogate characters"),
         ({"unset": ["UNLISTED_VAR"]}, "not allowlisted"),
         ({"unset": ["GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT"]}, "duplicate key"),
         (

@@ -1777,7 +1777,7 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
     for key in ("artifact", "engine_tested", "image_options"):
         assert key not in exported_plain
 
-    # Present on row: _row_fields carries them and export_job validates and emits them.
+    # Present on row with matching engine-evidence.json: exports artifact and engine_tested, omits image_options with warning.
     rich_row = _min_row("llama.cpp")
     rich_row["artifact"] = {
         "repo": "org/sample-gguf",
@@ -1785,7 +1785,7 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
         "licence": "apache-2.0",
         "files": [
             {
-                "path": "sample.gguf",
+                "path": "weights/sample.gguf",
                 "bytes": 4096,
                 "sha256": "a" * 64,
                 "local_path": "sample.gguf",
@@ -1818,6 +1818,13 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
     (rich_job / "evidence").mkdir()
     ql.init_job(str(rich_job), rich_plan, "setsid")
     (rich_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    (rich_job / "evidence" / "engine-evidence.json").write_text(json.dumps({
+        "engine": "llama.cpp",
+        "build": "10920 (eafe15a5e)",
+        "weight_hashes": [
+            {"path": "sample.gguf", "bytes": 4096, "sha256": "a" * 64},
+        ],
+    }))
     result = ql.summarise(str(rich_job))
     rich_out = tmp_path / "outside" / "rich-row.json"
     ql.export_job(str(rich_job), str(rich_out), False)
@@ -1825,7 +1832,10 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
     assert exported_rich["model"] == "sample.gguf"
     assert exported_rich["artifact"] == rich_row["artifact"]
     assert exported_rich["engine_tested"] == rich_row["engine_tested"]
-    assert exported_rich["image_options"] == rich_row["image_options"]
+    assert "image_options" not in exported_rich
+    rich_todo = json.loads((tmp_path / "outside" / "rich-row.json.todo.json").read_text())
+    assert "image_options omitted: not applied by serving in this build" in rich_todo.get("warnings", [])
+    assert "engine_tested" not in rich_todo["fields"]
 
     # Invalid row_artifact on result fails export_job via profiles.py check.
     result["row_artifact"] = {
@@ -1837,3 +1847,116 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
     (rich_job / "result.json").write_text(json.dumps(result))
     with pytest.raises(ql.QualifyError, match="profiles check failed"):
         ql.export_job(str(rich_job), str(tmp_path / "outside" / "bad-row.json"), False)
+
+
+def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_env, tmp_path, monkeypatch):
+    """engine_tested and artifact require matching serve evidence; image_options from fields is omitted."""
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+
+    row = _min_row("llama.cpp")
+    row["artifact"] = {
+        "repo": "org/sample-gguf",
+        "revision": "0" * 40,
+        "licence": "apache-2.0",
+        "files": [
+            {"path": "sub/first.gguf", "bytes": 100, "sha256": "a" * 64},
+            {"path": "second.gguf", "bytes": 200, "sha256": "b" * 64, "local_path": "local-second.gguf"},
+        ],
+    }
+    row["engine_tested"] = {"recipe": "llamacpp-vulkan", "build": "b12855"}
+    row["image_options"] = {"unset": ["GGML_VK_DISABLE_COOPMAT"]}
+    profiles_file = tmp_path / "profiles.json"
+    profiles_file.write_text(json.dumps(_wrap(row, "sample-gated")))
+    plan = ql.build_plan([
+        "--engine", "llama.cpp",
+        "--model", "sample-gated",
+        "--profiles-file", str(profiles_file),
+        "--tokenizer", "/tmp/tokenizer-dir",
+    ])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    # 1. Missing engine-evidence.json omits engine_tested, artifact, and image_options with todo warnings.
+    missing_root = tmp_path / "missing"
+    missing_root.mkdir()
+    missing_job = _job(missing_root, plan)
+    (missing_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    ql.summarise(str(missing_job))
+    out_missing = outside / "missing.json"
+    ql.export_job(str(missing_job), str(out_missing), False)
+    exported_missing = json.loads(out_missing.read_text())
+    for key in ("engine_tested", "artifact", "image_options"):
+        assert key not in exported_missing
+    todo_missing = json.loads((outside / "missing.json.todo.json").read_text())
+    assert "engine_tested" in todo_missing["fields"]
+    warnings_missing = todo_missing.get("warnings", [])
+    assert any(w.startswith("engine_tested omitted: serve evidence did not confirm build") for w in warnings_missing)
+    assert "artifact omitted: weight_hashes missing or mismatched" in warnings_missing
+    assert "image_options omitted: not applied by serving in this build" in warnings_missing
+
+    # 2. Mismatched build and mismatched weight_hashes both omit and warn.
+    mismatch_root = tmp_path / "mismatch"
+    mismatch_root.mkdir()
+    mismatch_job = _job(mismatch_root, plan)
+    (mismatch_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    (mismatch_job / "evidence" / "engine-evidence.json").write_text(json.dumps({
+        "engine": "llama.cpp",
+        "build": "99999 (deadbeef)",
+        "weight_hashes": [
+            {"path": "first.gguf", "bytes": 100, "sha256": "a" * 64},
+            {"path": "local-second.gguf", "bytes": 200, "sha256": "c" * 64},
+        ],
+    }))
+    ql.summarise(str(mismatch_job))
+    out_mismatch = outside / "mismatch.json"
+    ql.export_job(str(mismatch_job), str(out_mismatch), False)
+    exported_mismatch = json.loads(out_mismatch.read_text())
+    assert "engine_tested" not in exported_mismatch
+    assert "artifact" not in exported_mismatch
+    assert "image_options" not in exported_mismatch
+    todo_mismatch = json.loads((outside / "mismatch.json.todo.json").read_text())
+    assert "engine_tested" in todo_mismatch["fields"]
+    assert any(w.startswith("engine_tested omitted:") for w in todo_mismatch["warnings"])
+    assert "artifact omitted: weight_hashes missing or mismatched" in todo_mismatch["warnings"]
+
+    # 3. Matching numeric build ("12855 (9a278b02b)") and matching basename/local_path weight_hashes export both.
+    match_root = tmp_path / "match"
+    match_root.mkdir()
+    match_job = _job(match_root, plan)
+    (match_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    (match_job / "evidence" / "engine-evidence.json").write_text(json.dumps({
+        "engine": "llama.cpp",
+        "build": "12855 (9a278b02b)",
+        "weight_hashes": [
+            {"path": "first.gguf", "bytes": 100, "sha256": "a" * 64},
+            {"path": "local-second.gguf", "bytes": 200, "sha256": "b" * 64},
+        ],
+    }))
+    ql.summarise(str(match_job))
+    out_match = outside / "match.json"
+    ql.export_job(str(match_job), str(out_match), False)
+    exported_match = json.loads(out_match.read_text())
+    assert exported_match["engine_tested"] == row["engine_tested"]
+    assert exported_match["artifact"] == row["artifact"]
+    assert "image_options" not in exported_match
+    todo_match = json.loads((outside / "match.json.todo.json").read_text())
+    assert "engine_tested" not in todo_match["fields"]
+    assert todo_match.get("warnings") == ["image_options omitted: not applied by serving in this build"]
+
+    # 4. vLLM version matching and result.image_options explicit override.
+    assert ql._evidence_matches_build({"version": "0.21.1.dev18+g8df6feb7d"}, "0.21.1.dev18+g8df6feb7d")
+    assert not ql._evidence_matches_build({"version": "0.21.2"}, "0.21.1.dev18+g8df6feb7d")
+    assert ql._evidence_matches_build({"build": "12855 (9a278b02b)"}, "12855")
+    assert ql._evidence_matches_build({"build": "12855 (9a278b02b)"}, "b12855")
+    assert not ql._evidence_matches_build({"build": "12855 (9a278b02b)"}, "b1285")
+
+    match_result = json.loads((match_job / "result.json").read_text())
+    match_result["image_options"] = {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}
+    (match_job / "result.json").write_text(json.dumps(match_result))
+    out_result_io = outside / "result-io.json"
+    ql.export_job(str(match_job), str(out_result_io), False)
+    assert json.loads(out_result_io.read_text())["image_options"] == {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}
+    assert "image_options omitted: not applied by serving in this build" not in (
+        json.loads((outside / "result-io.json.todo.json").read_text()).get("warnings", [])
+    )

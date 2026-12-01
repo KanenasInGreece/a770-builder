@@ -609,3 +609,76 @@ def test_cli_log_image_id_weight_hashes_and_atomic_out_all_engines(tmp_path):
 
     # Atomic writes must leave no dot-prefixed temp files behind.
     assert not [p for p in out_dir.iterdir() if p.name.startswith(".")]
+
+
+def test_model_weight_hashes_cache_write_failure_records_note_and_returns_hashes(tmp_path):
+    """A cache write failure records a note and still returns the computed weight hashes."""
+    model = tmp_path / "model.gguf"
+    payload = b"cache-fail-weights"
+    model.write_bytes(payload)
+    not_a_dir = tmp_path / "not-a-dir"
+    not_a_dir.write_bytes(b"blocker")
+    bad_cache = not_a_dir / "model-hashes.json"
+
+    notes: list[str] = []
+    hashes = model_weight_hashes(model, cache_path=bad_cache, notes=notes)
+    assert hashes == [
+        {"path": "model.gguf", "bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+    ]
+    assert len(notes) == 1
+    assert "cannot write weight hash cache" in notes[0]
+
+    # CLI log attaches weight_hashes and preserves the cache write warning in notes.
+    out_file = tmp_path / "cli-out.json"
+    rc = main_cli([
+        "log",
+        "--engine", "llama.cpp",
+        "--log", str(LLAMACPP_SYCL_LV4_FIXTURE),
+        "--model", str(model),
+        "--hash-cache", str(bad_cache),
+        "--out", str(out_file),
+    ])
+    assert rc == 0
+    cli_data = json.loads(out_file.read_text(encoding="utf-8"))
+    assert cli_data["weight_hashes"] == hashes
+    assert any("cannot write weight hash cache" in n for n in cli_data.get("notes", []))
+
+
+def test_model_weight_hashes_symlinked_subdir_cycles_and_unreadable_subdir(tmp_path):
+    """Symlinked subdirs traverse once, directory cycles do not loop, and unreadable subdirs add notes."""
+    external = tmp_path / "external"
+    external.mkdir()
+    ext_file = external / "shard.safetensors"
+    ext_file.write_bytes(b"external-shard")
+
+    model_dir = tmp_path / "model"
+    sub = model_dir / "sub"
+    sub.mkdir(parents=True)
+    (model_dir / "root.safetensors").write_bytes(b"root")
+    (sub / "inner.safetensors").write_bytes(b"inner")
+    # Cycle back to root and duplicate symlink to sub + external symlinked subdir.
+    (sub / "cycle").symlink_to(model_dir, target_is_directory=True)
+    (model_dir / "sub_alias").symlink_to(sub, target_is_directory=True)
+    (model_dir / "ext_link").symlink_to(external, target_is_directory=True)
+
+    unreadable = model_dir / "unreadable"
+    unreadable.mkdir()
+    (unreadable / "hidden.safetensors").write_bytes(b"secret")
+    unreadable.chmod(0o000)
+
+    notes: list[str] = []
+    try:
+        hashes = model_weight_hashes(model_dir, notes=notes)
+    finally:
+        unreadable.chmod(0o755)
+
+    paths = [item["path"] for item in hashes]
+    assert "root.safetensors" in paths
+    assert "sub/inner.safetensors" in paths
+    assert "ext_link/shard.safetensors" in paths
+    # Duplicate sub_alias is skipped via visited (st_dev, st_ino).
+    assert not any(p.startswith("sub_alias/") for p in paths)
+    assert not any("cycle" in p for p in paths)
+    if os.geteuid() != 0:
+        assert "unreadable/hidden.safetensors" not in paths
+        assert any("cannot scan model directory" in n for n in notes)

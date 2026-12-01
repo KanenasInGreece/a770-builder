@@ -315,20 +315,26 @@ def may_omit_ram_gb_extra(engine, backend) -> bool:
 def _is_safe_relpath(val: object) -> bool:
     """Return True when val is a non-empty relative POSIX path without traversal.
 
-    Rejects NUL bytes, backslashes, leading slashes, and empty, '.', or '..'
-    segments so declared paths cannot escape the model or staging root.
+    Rejects control characters (including NUL), backslashes, leading slashes, and
+    empty, whitespace-only, '.', or '..' segments so declared paths cannot escape
+    the model or staging root.
     """
     if not isinstance(val, str) or not val or not val.strip():
         return False
-    if "\x00" in val or "\\" in val or val.startswith("/"):
+    if any(ord(ch) < 32 for ch in val) or "\\" in val or val.startswith("/"):
         return False
     parts = val.split("/")
-    return not any(part in ("", ".", "..") for part in parts)
+    return not any(not part.strip() or part in (".", "..") for part in parts)
 
 
 def _is_valid_repo(val: object) -> bool:
-    """Return True when val is a safe relative repo id with no whitespace."""
-    return _is_safe_relpath(val) and not any(ch.isspace() for ch in val)
+    """Return True when val is a two-segment org/repo id with no whitespace or control chars."""
+    if not isinstance(val, str) or not _is_safe_relpath(val):
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in val):
+        return False
+    parts = val.split("/")
+    return len(parts) == 2 and all(bool(part) for part in parts)
 
 
 def _validate_artifact_files(
@@ -339,6 +345,7 @@ def _validate_artifact_files(
         errors.append(f"{where} must be a non-empty list")
         return
     allowed = ARTIFACT_FILE_KEYS if allow_local_path else ARTIFACT_FILE_REQUIRED_KEYS
+    seen_paths: set[str] = set()
     for idx, item in enumerate(files):
         entry = f"{where}[{idx}]"
         if not isinstance(item, dict):
@@ -350,8 +357,14 @@ def _validate_artifact_files(
         for kk in ARTIFACT_FILE_REQUIRED_KEYS:
             if kk not in item:
                 errors.append(f"{entry}: missing key {kk}")
-        if "path" in item and not _is_safe_relpath(item["path"]):
-            errors.append(f"{entry}.path must be a safe relative path")
+        if "path" in item:
+            path_val = item["path"]
+            if not _is_safe_relpath(path_val):
+                errors.append(f"{entry}.path must be a safe relative path")
+            elif path_val in seen_paths:
+                errors.append(f"{entry}.path duplicates an earlier entry")
+            else:
+                seen_paths.add(path_val)
         if (
             allow_local_path
             and "local_path" in item
@@ -438,6 +451,7 @@ def _validate_artifact(errors: list[str], name: str, prof: dict) -> None:
                 if not isinstance(rec, str) or not rec.strip():
                     errors.append(f"{p_where}.recipe must be a non-empty string")
             if "inputs" in prep:
+                # Inputs may be upstream repository names as well as file paths, so check only non-empty strings.
                 ins = prep["inputs"]
                 if (
                     not isinstance(ins, list)
@@ -489,7 +503,7 @@ def _validate_engine_tested(errors: list[str], name: str, prof: dict) -> None:
     if "base_digest" in tested:
         dig = tested["base_digest"]
         if not isinstance(dig, str) or not SHA256_DIGEST_RE.fullmatch(dig):
-            errors.append(f"{where}.base_digest must match ^sha256:[0-9a-f]{64}$")
+            errors.append(f"{where}.base_digest must match ^sha256:[0-9a-f]{{64}}$")
 
 
 def _validate_image_options(errors: list[str], name: str, prof: dict) -> None:
@@ -517,7 +531,7 @@ def _validate_image_options(errors: list[str], name: str, prof: dict) -> None:
                 if not isinstance(ek, str) or ek not in IMAGE_OPTION_ENV_ALLOWLIST:
                     errors.append(f"{where}.env key {ek!r} is not allowlisted")
                 if not isinstance(ev, str) or _shell_unsafe_text(ev):
-                    errors.append(f"{where}.env[{ek!r}] must be a safe string")
+                    errors.append(f"{where}.env[{ek!r}] must be a string without NUL or surrogate characters")
     if "unset" in opts:
         if not isinstance(unset_val, list):
             errors.append(f"{where}.unset must be a list")
