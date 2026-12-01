@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "recipes": {
+    "llama-vulkan": {
+      "engine": "llama.cpp",
+      "backend": "vulkan",
+      "default_channel": "latest",
+      "bring_your_own": true,
+      "image_var": "A770B_LLAMA_IMAGE",
+      "local_tag_prefix": "a770-builder/llama-vulkan",
+      "build_mode": "image_pull_or_source",
+      "upstream": {
+        "repo": "ggml-org/llama.cpp",
+        "image": "ghcr.io/ggml-org/llama.cpp",
+        "tag": "full-vulkan",
+        "dockerfile": ".devops/vulkan.Dockerfile",
+        "version_cmd": ["/app/llama-server", "--version"],
+        "example_digest": "sha256:f0be303ba81eafe6abd5d4a7aef4eaa64a6b394b5c5878280598b3fbcb790ba6"
+      },
+      "tested_builds": {
+        "b11870": {"commit": "74bca3950"},
+        "b12855": {"commit": "9a278b02b"}
+      },
+      "host_requirements": [
+        "Container runtime with compose plugin",
+        "Vulkan-capable DRM card and render nodes"
+      ]
+    },
+    "llama-sycl": {
+      "engine": "llama.cpp",
+      "backend": "sycl",
+      "default_channel": "latest",
+      "bring_your_own": true,
+      "image_var": "A770B_LLAMA_IMAGE",
+      "local_tag_prefix": "a770-builder/llama-sycl",
+      "build_mode": "image_pull_or_source",
+      "upstream": {
+        "repo": "ggml-org/llama.cpp",
+        "image": "ghcr.io/ggml-org/llama.cpp",
+        "tag": "full-intel",
+        "dockerfile": ".devops/intel.Dockerfile",
+        "version_cmd": ["/app/llama-server", "--version"]
+      },
+      "tested_builds": {
+        "b11870": {
+          "base_digest": "sha256:b763b3587a8fd40f7575d8a12b38071cc2ed8a88086925e6936da7727723412f"
+        },
+        "b12815": {"commit": "2a8bf0f"}
+      },
+      "host_requirements": [
+        "Container runtime with compose plugin",
+        "DRM card and render nodes with Intel Level Zero / SYCL support"
+      ]
+    },
+    "vllm": {
+      "engine": "vllm",
+      "backend": "vllm",
+      "default_channel": "tested",
+      "bring_your_own": true,
+      "image_var": "A770B_VLLM_IMAGE",
+      "local_tag_prefix": "a770-builder/vllm",
+      "build_mode": "image_pull_or_source",
+      "upstream": {
+        "image": "intel/llm-scaler-vllm",
+        "tag": "0.26.0-b2",
+        "base_digest": "sha256:52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b"
+      },
+      "host_requirements": [
+        "Container runtime with compose plugin",
+        "Filtered DRM by-path directory exposing only the builder card"
+      ]
+    },
+    "vllm-exl3": {
+      "engine": "vllm",
+      "backend": "vllm",
+      "default_channel": "tested",
+      "bring_your_own": true,
+      "image_var": "A770B_VLLM_IMAGE",
+      "local_tag_prefix": "a770-builder/vllm-exl3",
+      "build_mode": "dockerfile",
+      "upstream": {
+        "repo": "0xSero/exl3xpu",
+        "commit": "15ded2f3add148c4db3c900cba7de878238f53bc",
+        "base_image": "intel/llm-scaler-vllm",
+        "base_tag": "0.26.0-b2",
+        "base_digest": "sha256:52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b",
+        "prebuilt_image": "ghcr.io/0xsero/exl3xpu"
+      },
+      "host_requirements": [
+        "Container runtime with compose plugin",
+        "Filtered DRM by-path directory exposing only the builder card"
+      ]
+    },
+    "sglang": {
+      "engine": "sglang",
+      "backend": "sglang",
+      "default_channel": "tested",
+      "bring_your_own": true,
+      "image_var": "A770B_SGLANG_IMAGE",
+      "local_tag_prefix": "a770-builder/sglang",
+      "build_mode": "dockerfile",
+      "upstream": {
+        "base_image": "lmsysorg/sglang",
+        "base_tag": "v0.5.20-xpu",
+        "base_digest": "sha256:e4e10d66de374e6e8cc88136e8dbfc3182787070df8a48e581fb007cc7a51c36",
+        "plugin_repo": "sybil-solutions/trellis-serve",
+        "plugin_commit": "72fd2d4ca8e8de3fce03ab09e3ed1692957c2f8c",
+        "offload_repo": "sybil-solutions/qwen-serve",
+        "offload_commit": "730d8101d0ff7d53d7d6a3b980c3bae0c3b84181",
+        "prebuilt_image": "ghcr.io/0xsero/sglang-exl3-xpu-flashnext",
+        "prebuilt_digest": "sha256:24c872759256d4b0d3b9d0419ebdf6f3547e0fdbd3891fbb9f90e32ad255c94f"
+      },
+      "host_requirements": [
+        "Container runtime with compose plugin",
+        "Direct-IO local filesystem for packed experts",
+        "Host SGLang offload kernel/plugin bindings"
+      ]
+    },
+    "strata": {
+      "engine": "strata",
+      "backend": "strata",
+      "default_channel": "tested",
+      "bring_your_own": true,
+      "image_var": null,
+      "local_tag_prefix": null,
+      "build_mode": "host_checkout",
+      "pinned": true,
+      "upstream": {
+        "repo": "Niko1221/Strata",
+        "version": "v0.2.23",
+        "commit": "4560d03793482ef367294cfbd86a4df8d5679e72",
+        "engine_version": "0.1.69",
+        "engine_asset_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.22/strata-engine-0.1.69-linux-x86_64-sycl.tar.gz",
+        "engine_asset_sha256": "94f0a892515280310da23bd49b49f37940867f223f520b3d5d4d33a2c07f08c3"
+      },
+      "host_requirements": [
+        "Host Intel Level Zero runtime (libze1, libze-intel-gpu1)",
+        "Dedicated Python venv (A770B_STRATA_PYTHON)"
+      ]
+    }
+  }
+}

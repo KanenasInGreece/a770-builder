@@ -3809,7 +3809,7 @@ def _artifact(**overrides):
 
 def _engine_tested(**overrides):
     obj = {
-        "recipe": "llamacpp-vulkan",
+        "recipe": "llama-vulkan",
         "build": "b10920",
         "commit": "abcdef1",
         "base_digest": "sha256:" + ("c" * 64),
@@ -3831,7 +3831,8 @@ def test_row_identity_fields_validate_and_shipped_registries_stay_valid(tmp_path
     result = run("check", "--file", str(path))
     assert result.returncode == 0, result.stderr
 
-    row["engine_tested"] = {"recipe": "llamacpp-sycl", "build": "b10920"}
+    row["engine_tested"] = {"recipe": "llama-sycl", "build": "b10920"}
+    row["backend"] = "sycl"
     row["image_options"] = {"unset": ["GGML_VK_DISABLE_COOPMAT"]}
     path_unset = write_json(tmp_path / "unset.json", data)
     result_unset = run("check", "--file", str(path_unset))
@@ -3964,15 +3965,15 @@ def test_engine_tested_and_image_options_reject_invalid_shapes(tmp_path):
 
     bad_engine_tested = [
         ("bad", "engine_tested must be an object"),
-        ({"recipe": "llamacpp-vulkan", "build": "b1", "extra": 1}, "engine_tested: unknown key extra"),
+        ({"recipe": "llama-vulkan", "build": "b1", "extra": 1}, "engine_tested: unknown key extra"),
         ({"build": "b1"}, "engine_tested: missing key recipe"),
-        ({"recipe": "llamacpp-vulkan"}, "engine_tested: missing key build"),
+        ({"recipe": "llama-vulkan"}, "engine_tested: missing key build"),
         ({"recipe": "Bad_Recipe", "build": "b1"}, "engine_tested.recipe"),
-        ({"recipe": "llamacpp-vulkan", "build": "  "}, "engine_tested.build"),
-        ({"recipe": "llamacpp-vulkan", "build": "b1", "commit": "abc123"}, "engine_tested.commit"),
-        ({"recipe": "llamacpp-vulkan", "build": "b1", "commit": "ABCDEF1"}, "engine_tested.commit"),
-        ({"recipe": "llamacpp-vulkan", "build": "b1", "base_digest": "c" * 64}, "engine_tested.base_digest must match ^sha256:[0-9a-f]{64}$"),
-        ({"recipe": "llamacpp-vulkan", "build": "b1", "base_digest": "sha256:" + ("C" * 64)}, "engine_tested.base_digest must match ^sha256:[0-9a-f]{64}$"),
+        ({"recipe": "llama-vulkan", "build": "  "}, "engine_tested.build"),
+        ({"recipe": "llama-vulkan", "build": "b1", "commit": "abc123"}, "engine_tested.commit"),
+        ({"recipe": "llama-vulkan", "build": "b1", "commit": "ABCDEF1"}, "engine_tested.commit"),
+        ({"recipe": "llama-vulkan", "build": "b1", "base_digest": "c" * 64}, "engine_tested.base_digest must match ^sha256:[0-9a-f]{64}$"),
+        ({"recipe": "llama-vulkan", "build": "b1", "base_digest": "sha256:" + ("C" * 64)}, "engine_tested.base_digest must match ^sha256:[0-9a-f]{64}$"),
     ]
     for bad_val, needle in bad_engine_tested:
         row["engine_tested"] = bad_val
@@ -4005,3 +4006,52 @@ def test_engine_tested_and_image_options_reject_invalid_shapes(tmp_path):
         result = run("check", "--file", str(path))
         assert result.returncode == 2, bad_val
         assert needle in result.stderr, (bad_val, result.stderr)
+
+
+def test_engine_tested_recipe_validates_against_engines_catalog_and_exports_env(tmp_path):
+    data = load_base()
+    row = data["profiles"]["qwen35-9b-q4km-vulkan"]
+
+    # Unknown recipe in config/engines.json is rejected.
+    row["engine_tested"] = {"recipe": "not-a-recipe", "build": "b1"}
+    bad_unknown = write_json(tmp_path / "unknown-recipe.json", data)
+    res_unknown = run("check", "--file", str(bad_unknown))
+    assert res_unknown.returncode == 2
+    assert "is not in config/engines.json" in res_unknown.stderr
+
+    # Catalog backend mismatch ("llama-sycl" on a "vulkan" row) is rejected.
+    row["engine_tested"] = {"recipe": "llama-sycl", "build": "b1"}
+    bad_backend = write_json(tmp_path / "bad-backend.json", data)
+    res_backend = run("check", "--file", str(bad_backend))
+    assert res_backend.returncode == 2
+    assert "uses backend 'sycl', not row backend 'vulkan'" in res_backend.stderr
+
+    # Catalog engine mismatch ("vllm-exl3" on a "sglang" row) is rejected.
+    sglang_row = dict(row)
+    sglang_row["engine"] = "sglang"
+    sglang_row["backend"] = "sglang"
+    sglang_row["kv"] = "fp8_e4m3"
+    sglang_row["kv_v"] = "fp8_e4m3"
+    sglang_row["extra"] = ""
+    sglang_row["engine_tested"] = {"recipe": "vllm-exl3", "build": "b1"}
+    data_sg = load_base()
+    data_sg["profiles"]["qwen35-9b-q4km-vulkan"] = sglang_row
+    bad_engine = write_json(tmp_path / "bad-engine.json", data_sg)
+    res_engine = run("check", "--file", str(bad_engine))
+    assert res_engine.returncode == 2
+    assert "uses engine 'vllm', not row engine 'sglang'" in res_engine.stderr
+
+    # Valid recipe emits A770B_<P>_RECIPE in `profiles.py env`, and unset emits ''.
+    row["engine_tested"] = {"recipe": "llama-vulkan", "build": "b12855"}
+    valid_path = write_json(tmp_path / "valid-recipe.json", data)
+    env_res = run("env", "--file", str(valid_path))
+    assert env_res.returncode == 0, env_res.stderr
+    lines = env_res.stdout.splitlines()
+    assert (
+        '[ -n "${A770B_QWEN35_9B_Q4KM_VULKAN_RECIPE:-}" ] || '
+        "A770B_QWEN35_9B_Q4KM_VULKAN_RECIPE='llama-vulkan'"
+    ) in lines
+    assert (
+        '[ -n "${A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_RECIPE:-}" ] || '
+        "A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_RECIPE=''"
+    ) in lines

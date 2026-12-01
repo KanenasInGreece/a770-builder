@@ -771,6 +771,23 @@ _health_class(){
   esac
 }
 
+# _resolve_active_image [--quiet] — resolve the backend's image via engine_state.py
+# and export it alongside A770B_IMAGE_SOURCE / A770B_IMAGE_SOURCE_VAR.
+_resolve_active_image(){
+  local quiet=0
+  [ "${1:-}" = "--quiet" ] && quiet=1
+  resolve_serve_image "${A770B_SERVED_BACKEND:-vulkan}" "${A770B_SERVED_ENGINE:-}" \
+    "${A770B_IMAGE_RECIPE:-}" "${A770B_ROW_VLLM_IMAGE:-}" || exit 2
+  if [ "$quiet" != 1 ] && [ -n "${A770B_RESOLVED_IMAGE_NOTICE:-}" ]; then
+    echo "$A770B_RESOLVED_IMAGE_NOTICE" >&2
+  fi
+  if [ -n "${A770B_RESOLVED_IMAGE_VAR:-}" ] && [ -n "${A770B_RESOLVED_IMAGE:-}" ]; then
+    export "${A770B_RESOLVED_IMAGE_VAR}=${A770B_RESOLVED_IMAGE}"
+    export A770B_IMAGE_SOURCE="${A770B_RESOLVED_IMAGE_SOURCE:-}"
+    export A770B_IMAGE_SOURCE_VAR="${A770B_RESOLVED_IMAGE_VAR}"
+  fi
+}
+
 case "${1:-}" in
   stop)
     card_lock
@@ -872,6 +889,7 @@ case "${1:-}" in
     _health_class && exit 0
     exit 1;;
   gate)
+    _resolve_active_image --quiet
     _trust_gate
     case "${A770B_SERVED_BACKEND:-}" in
       vllm) printf '%s\n' "${A770B_VLLM_IMAGE:-}" ;;
@@ -886,6 +904,7 @@ case "${1:-}" in
     [ "${1:-}" = "--" ] && shift
     [ $# -gt 0 ] || { echo "usage: serve_compose.sh bench [--dry-run] -- <llama-bench args…>" >&2; exit 2; }
     [ "$DRY" = 1 ] || card_lock
+    _resolve_active_image
     _trust_gate
     if [ "$DRY" = 1 ]; then
       DRY_ENVF=""; [ -f "$A770B_COMPOSE_ENV_FILE" ] && DRY_ENVF="--env-file $A770B_COMPOSE_ENV_FILE"
@@ -953,6 +972,8 @@ if [ "$MODE" = plan ]; then
   echo "compose: $A770B_DOCKER compose ${PLAN_ENVF}-p $A770B_COMPOSE_PROJECT -f $A770B_COMPOSE_FILE -f $OVERRIDE up -d --force-recreate"
   exit 0
 fi
+
+_resolve_active_image
 
 # the envelope cannot interpolate without its image/DRM/GID values: the gitignored env file supplies them, or the
 # environment does; refuse early and name the fix rather than fail inside `docker compose up`

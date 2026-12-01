@@ -753,17 +753,33 @@ PY
 }
 
 prepare_serve_env() {
-  local backend image_row
+  local backend image_row="" recipe_row=""
   backend=$(pget backend)
-  image_row=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); print((d.get("row_fields") or {}).get("vllm_image") or "")' "$job/plan.json" 2>/dev/null || true)
-  if [ -n "$image_row" ]; then
-    export A770B_VLLM_IMAGE=$image_row
-  fi
   case "$engine" in
     llama.cpp) select_serve_envelope "$backend" ;;
     vllm) select_serve_envelope vllm ;;
     sglang) select_serve_envelope sglang ;;
   esac
+  if [ "$engine" = llama.cpp ] || [ "$engine" = vllm ] || [ "$engine" = sglang ]; then
+    IFS=$'\t' read -r image_row recipe_row < <(python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+rf = d.get("row_fields") or {}
+et = rf.get("engine_tested") if isinstance(rf.get("engine_tested"), dict) else {}
+print(rf.get("vllm_image") or "", et.get("recipe") or "", sep="\t")
+' "$job/plan.json" 2>/dev/null || printf '\t\n')
+    export A770B_IMAGE_RECIPE="${recipe_row:-}"
+    export A770B_ROW_VLLM_IMAGE="${image_row:-}"
+    resolve_serve_image "${backend:-vulkan}" "$engine" "$recipe_row" "$image_row" || return 2
+    if [ -n "${A770B_RESOLVED_IMAGE_NOTICE:-}" ]; then
+      printf '%s\n' "$A770B_RESOLVED_IMAGE_NOTICE" >&2
+    fi
+    if [ -n "${A770B_RESOLVED_IMAGE_VAR:-}" ] && [ -n "${A770B_RESOLVED_IMAGE:-}" ]; then
+      export "${A770B_RESOLVED_IMAGE_VAR}=${A770B_RESOLVED_IMAGE}"
+      export A770B_IMAGE_SOURCE="${A770B_RESOLVED_IMAGE_SOURCE:-}"
+      export A770B_IMAGE_SOURCE_VAR="${A770B_RESOLVED_IMAGE_VAR}"
+    fi
+  fi
   [ -n "$KV" ] && export KV_K=$KV
   [ -n "$KV_V" ] && export KV_V=$KV_V
   REASONING=$(pget reasoning)
@@ -1157,8 +1173,8 @@ run_phases() {
     fail_job preflight
     return
   fi
+  prepare_serve_env || { fail_job preflight; return; }
   image=$(image_for "$engine")
-  prepare_serve_env
   if command -v a770b-qualify-gate >/dev/null 2>&1; then
     run_tool gate a770b-qualify-gate --engine "$engine" --image "$image" --backend "$(pget backend)" || {
       fail_job preflight

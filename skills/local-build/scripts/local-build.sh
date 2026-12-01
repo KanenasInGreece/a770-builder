@@ -267,11 +267,20 @@ _serve_start(){ # start; the serve script owns the ready wait. 1 = start failed
   local quant; quant=$(a770b_profile_var "$p" QUANT)
   local tool_parser; tool_parser=$(a770b_profile_var "$p" TOOL_PARSER)
   local reasoning_parser; reasoning_parser=$(a770b_profile_var "$p" REASONING_PARSER)
+  local row_recipe; row_recipe=$(a770b_profile_var "$p" RECIPE)
   # This start only. A vLLM row may name an image the pinned compose file does not hold.
   local vllm_image; vllm_image=$(a770b_profile_var "$p" VLLM_IMAGE)
   (
     set -f
-    if [ -n "$vllm_image" ]; then export A770B_VLLM_IMAGE="$vllm_image"; fi
+    resolve_serve_image "${A770B_SERVED_BACKEND:-vulkan}" "${A770B_SERVED_ENGINE:-}" "$row_recipe" "$vllm_image" || exit $?
+    if [ -n "${A770B_RESOLVED_IMAGE_NOTICE:-}" ]; then
+      printf '%s\n' "$A770B_RESOLVED_IMAGE_NOTICE" >&2
+    fi
+    if [ -n "${A770B_RESOLVED_IMAGE_VAR:-}" ] && [ -n "${A770B_RESOLVED_IMAGE:-}" ]; then
+      export "${A770B_RESOLVED_IMAGE_VAR}=${A770B_RESOLVED_IMAGE}"
+      export A770B_IMAGE_SOURCE="${A770B_RESOLVED_IMAGE_SOURCE:-}"
+      export A770B_IMAGE_SOURCE_VAR="${A770B_RESOLVED_IMAGE_VAR}"
+    fi
     QUANT=$quant TOOL_PARSER=$tool_parser REASONING_PARSER=$reasoning_parser \
       KV_K=$kv KV_V=${kv_v:-$kv} REASONING=$reasoning \
       THINKING_MODE=$thinking_mode THINKING_EFFORT=$thinking_effort THINKING_BUDGET=$thinking_budget \
@@ -296,16 +305,17 @@ _serve_start_or_die(){
 # has to pass the same trust gate a start runs. A retag of the name does not
 # keep the previous bytes. A refused digest does not stay up because its id matches.
 _running_image_matches(){
-  local cid running wanted pinned vllm_image
+  local cid running wanted pinned row_recipe vllm_image
   cid=$(_compose_container_id) || return 1
   [ -n "$cid" ] || return 1
   running=$("$A770B_DOCKER" inspect -f '{{.Image}}' "$cid" 2>/dev/null) || return 1
   [ -n "$running" ] || return 1
-  if [ "${A770B_SERVED_BACKEND:-}" = vllm ]; then
-    vllm_image=$(a770b_profile_var "$p" VLLM_IMAGE 2>/dev/null || true)
-    [ -n "$vllm_image" ] && export A770B_VLLM_IMAGE="$vllm_image"
-  fi
-  pinned=$(bash "$A770B_PROJECT/harness/serve_compose.sh" gate) || return 1
+  row_recipe=$(a770b_profile_var "$p" RECIPE 2>/dev/null || true)
+  vllm_image=$(a770b_profile_var "$p" VLLM_IMAGE 2>/dev/null || true)
+  pinned=$(
+    export A770B_IMAGE_RECIPE="$row_recipe" A770B_ROW_VLLM_IMAGE="$vllm_image"
+    bash "$A770B_PROJECT/harness/serve_compose.sh" gate
+  ) || return 1
   wanted=$("$A770B_DOCKER" image inspect -f '{{.Id}}' "$pinned" 2>/dev/null) || return 1
   case "$wanted" in
     sha256:*) ;;
@@ -809,7 +819,7 @@ status(){ local c cid strata_rc=0; c=$(current); version 2>&1
 }
 # doctor — what this machine lacks to run the seat, one line per check; never stops at the first MISSING. No run lock, no server.
 doctor(){
-  local missing=0 t p m mp n warn_list w u hint _cap_default _vsel_n _envfile_ok _v _img _oc_bin
+  local missing=0 t p m mp n warn_list w u hint _cap_default _vsel_n _envfile_ok _v _img _oc_bin _doc_be _lock_err _lock_errf
   command -v python3 >/dev/null 2>&1 && echo "ok   python3: on PATH" || { echo "MISSING python3: install Python 3 (the registry, the renderer and the capture use it)"; missing=$((missing+1)); }
   for t in bwrap socat uv curl git flock timeout; do
     command -v "$t" >/dev/null 2>&1 && echo "ok   $t: on PATH" || { echo "MISSING $t: install $t"; missing=$((missing+1)); }
@@ -852,7 +862,16 @@ doctor(){
     # they are set in the environment (builder.env is exported). Either way, a missing value is a MISSING check.
     local _img_var="A770B_LLAMA_IMAGE"
     local -a _needed_vars=(A770B_LLAMA_IMAGE A770B_DRM_CARD A770B_DRM_RENDER A770B_RENDER_GID A770B_VIDEO_GID)
-    case "${A770B_SERVED_BACKEND:-}" in
+    _doc_be="${A770B_SERVED_BACKEND:-}"
+    if [ -z "$_doc_be" ]; then
+      case "$A770B_COMPOSE_FILE" in
+        */vllm.yaml|vllm.yaml) _doc_be="vllm" ;;
+        */b70-sglang.yaml|b70-sglang.yaml) _doc_be="sglang" ;;
+        */a770-sycl.yaml|a770-sycl.yaml) _doc_be="sycl" ;;
+        *) _doc_be="vulkan" ;;
+      esac
+    fi
+    case "$_doc_be" in
       vllm)
         _img_var="A770B_VLLM_IMAGE"
         _needed_vars=(A770B_VLLM_IMAGE A770B_DRM_CARD A770B_DRM_RENDER A770B_BY_PATH_DIR A770B_RENDER_GID A770B_VIDEO_GID)
@@ -861,31 +880,34 @@ doctor(){
         _img_var="A770B_SGLANG_IMAGE"
         _needed_vars=(A770B_SGLANG_IMAGE A770B_DRM_CARD A770B_DRM_RENDER A770B_SGLANG_CARD_NODE A770B_SGLANG_RENDER_NODE A770B_RENDER_GID A770B_VIDEO_GID)
         ;;
-      *)
-        case "$A770B_COMPOSE_FILE" in
-          */vllm.yaml|vllm.yaml)
-            _img_var="A770B_VLLM_IMAGE"
-            _needed_vars=(A770B_VLLM_IMAGE A770B_DRM_CARD A770B_DRM_RENDER A770B_BY_PATH_DIR A770B_RENDER_GID A770B_VIDEO_GID)
-            ;;
-          */b70-sglang.yaml|b70-sglang.yaml)
-            _img_var="A770B_SGLANG_IMAGE"
-            _needed_vars=(A770B_SGLANG_IMAGE A770B_DRM_CARD A770B_DRM_RENDER A770B_SGLANG_CARD_NODE A770B_SGLANG_RENDER_NODE A770B_RENDER_GID A770B_VIDEO_GID)
-            ;;
-        esac
-        ;;
     esac
-    _envfile_ok=1; for _v in "${_needed_vars[@]}"; do [ -n "${!_v:-}" ] || _envfile_ok=0; done
+    _img=""
+    _lock_errf=$(mktemp)
+    if resolve_serve_image "$_doc_be" "${A770B_SERVED_ENGINE:-}" "" "${A770B_ROW_VLLM_IMAGE:-}" 2>"$_lock_errf"; then
+      rm -f -- "$_lock_errf"
+      _img="${A770B_RESOLVED_IMAGE:-}"
+      if [ -n "${A770B_RESOLVED_IMAGE_NOTICE:-}" ]; then
+        printf '%s\n' "$A770B_RESOLVED_IMAGE_NOTICE" >&2
+      fi
+    else
+      _lock_err=$(cat "$_lock_errf" 2>/dev/null || true)
+      rm -f -- "$_lock_errf"
+      echo "MISSING engines.lock.json: ${_lock_err:-could not resolve engine image}"
+      missing=$((missing+1))
+      _img=""
+    fi
+    _envfile_ok=1
+    for _v in "${_needed_vars[@]}"; do
+      if [ -z "${!_v:-}" ] && { [ "$_v" != "$_img_var" ] || [ -z "${_img:-}" ]; }; then
+        _envfile_ok=0
+      fi
+    done
     if [ -f "$A770B_COMPOSE_ENV_FILE" ]; then echo "ok   compose env: $A770B_COMPOSE_ENV_FILE"
     elif [ "$_envfile_ok" = 1 ]; then echo "ok   compose env: the envelope's image/DRM/GID values are set in the environment"
     else echo "MISSING compose env: $A770B_COMPOSE_ENV_FILE not found and the envelope's image/DRM/GID values are not all set — copy ${A770B_COMPOSE_ENV_FILE}.example"; missing=$((missing+1)); fi
     # A floating tag can be moved by upstream at any time; the plan pins the exact bytes by digest after the first
     # pull. Warn, never fail: the first pull legitimately starts from the tag, and a digest silences this. The
-    # environment wins over the gitignored env file, so read the value the envelope will actually interpolate.
-    _img="${!_img_var:-}"
-    if [ -z "$_img" ] && [ -f "$A770B_COMPOSE_ENV_FILE" ]; then
-      _img=$(grep -E "^[[:space:]]*${_img_var}=" "$A770B_COMPOSE_ENV_FILE" | tail -n 1 | cut -d= -f2-)
-    fi
-    _img="${_img%\"}"; _img="${_img#\"}"; _img="${_img%\'}"; _img="${_img#\'}"
+    # resolution helper honors env > lock > row > legacy, so check the effective image here.
     case "$_img" in
        *33ed2a8936e94ac893a50eed3d2958141d352198233d107e58c1c7ee3b96a9b4*|\
        *7b4905e41d2720bfccf390e78e938e8148329b3da9467d3f1b008f0efc44cd97*|\
@@ -893,7 +915,7 @@ doctor(){
        *24c872759256d4b0d3b9d0419ebdf6f3547e0fdbd3891fbb9f90e32ad255c94f*|\
        *b763b3587a8fd40f7575d8a12b38071cc2ed8a88086925e6936da7727723412f*)
          echo "WARN image: ${_img_var}=$_img still trusts the compromised emSign ECC Root CA - G3 root. Rebuild it with compose/refresh-ca.Dockerfile and pin that image. serve refuses this name (warning only — doctor still passes)";;
-       *@sha256:*) : ;;   # pinned: name@sha256:<digest> names exactly one image, so nothing to warn about
+       *@sha256:*|sha256:*) : ;;   # pinned: name@sha256:<digest> or sha256:<id> names exact bytes, so nothing to warn about
        "") : ;;           # unset is already a MISSING above; do not report the same gap twice
        *) echo "WARN image: ${_img_var}=$_img is a floating tag, not a digest — pull it once, then pin the exact bytes (docker inspect --format='{{index .RepoDigests 0}}' $_img) and set ${_img_var}=ghcr.io/ggml-org/llama.cpp@sha256:<digest> in $A770B_COMPOSE_ENV_FILE; see ${A770B_COMPOSE_ENV_FILE}.example (warning only — doctor still passes)";;
     esac
@@ -1003,15 +1025,20 @@ doctor(){
 # settings are written as records, and report.py prints no key or token; its process still inherits the environment.
 report_records(){ local var p m be
   for var in A770B_CARD A770B_CARD_MODE A770B_CARD_VRAM_TOTAL A770B_VRAM_CAP_GIB A770B_MODELS A770B_PROFILES_FILE \
-      A770B_DOCKER A770B_GPU_MATCH A770B_VK_DEVICE_SELECT A770B_HOST A770B_PORT A770B_FRAMEWORK_PORTS A770B_ALLOW_NO_NVTOP; do
+      A770B_DOCKER A770B_GPU_MATCH A770B_VK_DEVICE_SELECT A770B_HOST A770B_PORT A770B_FRAMEWORK_PORTS A770B_ALLOW_NO_NVTOP \
+      A770B_DATA A770B_PROJECT A770B_ENGINES_FILE; do
     printf 'setting\t%s\t%s\n' "$var" "${!var:-}"
   done
   [ -n "$A770B_PROFILES" ] || printf 'note\t%s\n' "$(empty_registry_line)"
   for p in $A770B_PROFILES; do
     m=$(a770b_profile_var "$p" MODEL)
     [ -z "$m" ] || m=$(a770b_model_path "$m")
-    printf 'profile\t%s\t%s\t%s\t%s\t%s\n' "$p" "$(_profile_engine "$p" 2>/dev/null)" \
-      "$(a770b_profile_var "$p" BACKEND)" "$m" "$(a770b_profile_var "$p" VLLM_IMAGE)"
+    printf 'profile\t%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$(_profile_engine "$p" 2>/dev/null)" \
+      "$(a770b_profile_var "$p" BACKEND)" "$m" "$(a770b_profile_var "$p" VLLM_IMAGE)" \
+      "$(a770b_profile_var "$p" RECIPE)"
+  done
+  for var in A770B_LLAMA_IMAGE A770B_VLLM_IMAGE A770B_SGLANG_IMAGE; do
+    printf 'env_value\t%s\t%s\n' "$var" "${!var:-}"
   done
   for be in vulkan sycl vllm sglang; do
     (

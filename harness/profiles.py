@@ -70,6 +70,10 @@ from typing import Optional
 
 from live_backend import read
 
+try:
+    import engine_state
+except ImportError:
+    engine_state = None  # type: ignore[assignment]
 import profiling_contract
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +82,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = REPO_ROOT
 REGISTRY_DIR = PROJECT_ROOT / "config" / "registry"
 CARDS_FILE = PROJECT_ROOT / "config" / "cards.json"
+ENGINES_FILE = PROJECT_ROOT / "config" / "engines.json"
 # The shape of a card id: what env.sh accepts before it builds a registry path from one.
 CARD_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 DEFAULT_SUITE = REPO_ROOT / "kit" / "suite.json"
@@ -473,8 +478,27 @@ def _validate_artifact(errors: list[str], name: str, prof: dict) -> None:
                     )
 
 
-def _validate_engine_tested(errors: list[str], name: str, prof: dict) -> None:
-    """Validate optional row.engine_tested shape; cross-file recipe checks land later."""
+def _known_engine_recipes() -> tuple[dict[str, dict] | None, str | None]:
+    """Load `config/engines.json` recipes when present under `PROJECT_ROOT`."""
+    if not ENGINES_FILE.exists():
+        return None, None
+    if engine_state is None:
+        return None, f"cannot validate against {ENGINES_FILE}: harness/engine_state.py is missing"
+    try:
+        doc = engine_state.load_engines(ENGINES_FILE)
+    except engine_state.EngineCatalogError as exc:
+        return None, str(exc)
+    return doc["recipes"], None
+
+
+def _validate_engine_tested(
+    errors: list[str],
+    name: str,
+    prof: dict,
+    *,
+    recipes: dict[str, dict] | None = None,
+) -> None:
+    """Validate optional row.engine_tested shape and cross-check catalog recipe."""
     if "engine_tested" not in prof:
         return
     tested = prof["engine_tested"]
@@ -492,6 +516,22 @@ def _validate_engine_tested(errors: list[str], name: str, prof: dict) -> None:
         rec = tested["recipe"]
         if not isinstance(rec, str) or not RECIPE_NAME_RE.fullmatch(rec):
             errors.append(f"{where}.recipe must match ^[a-z0-9][a-z0-9-]*$")
+        elif recipes is not None:
+            if rec not in recipes:
+                errors.append(f"{where}.recipe {rec!r} is not in config/engines.json")
+            else:
+                row_engine = prof.get("engine")
+                if isinstance(row_engine, str) and row_engine and row_engine != recipes[rec]["engine"]:
+                    errors.append(
+                        f"{where}.recipe {rec!r} uses engine {recipes[rec]['engine']!r}, "
+                        f"not row engine {row_engine!r}"
+                    )
+                row_backend = prof.get("backend")
+                if isinstance(row_backend, str) and row_backend and row_backend != recipes[rec]["backend"]:
+                    errors.append(
+                        f"{where}.recipe {rec!r} uses backend {recipes[rec]['backend']!r}, "
+                        f"not row backend {row_backend!r}"
+                    )
     if "build" in tested:
         bld = tested["build"]
         if not isinstance(bld, str) or not bld.strip():
@@ -554,9 +594,15 @@ def _validate_image_options(errors: list[str], name: str, prof: dict) -> None:
         errors.append(f"{where} must include a non-empty env or unset")
 
 
-def validate(data) -> list[str]:
+def validate(data, *, engines_recipes: dict[str, dict] | None = None) -> list[str]:
     """Return a list of problem strings (without the `profiles: ` prefix), empty if valid."""
     errors: list[str] = []
+    if engines_recipes is not None:
+        recipes = engines_recipes
+    else:
+        recipes, cat_err = _known_engine_recipes()
+        if cat_err:
+            errors.append(cat_err)
 
     if not isinstance(data, dict):
         return ["not a JSON object"]
@@ -1246,7 +1292,7 @@ def validate(data) -> list[str]:
                     )
 
         _validate_artifact(errors, name, prof)
-        _validate_engine_tested(errors, name, prof)
+        _validate_engine_tested(errors, name, prof, recipes=recipes)
         _validate_image_options(errors, name, prof)
 
     # Registry-wide rules, over the whole `profiles` dict rather than one profile at a time.
@@ -1482,6 +1528,13 @@ def cmd_env(args) -> int:
         vllm_image = prof.get("vllm_image")
         vllm_image_str = vllm_image if isinstance(vllm_image, str) else ""
         _env_default(prefix + "VLLM_IMAGE", vllm_image_str)
+        tested = prof.get("engine_tested")
+        recipe_str = (
+            tested.get("recipe")
+            if isinstance(tested, dict) and isinstance(tested.get("recipe"), str)
+            else ""
+        )
+        _env_default(prefix + "RECIPE", recipe_str)
         if prof.get("backend") in ("vllm", "sglang"):
             _env_default(prefix + "QUANT", prof["quant"])
         _env_default(prefix + "MODE", prof["mode"])
@@ -1908,10 +1961,11 @@ def main() -> int:
 
     args = parser.parse_args()
     if getattr(args, "root", None):
-        global PROJECT_ROOT, REGISTRY_DIR, CARDS_FILE
+        global PROJECT_ROOT, REGISTRY_DIR, CARDS_FILE, ENGINES_FILE
         PROJECT_ROOT = Path(args.root).resolve()
         REGISTRY_DIR = PROJECT_ROOT / "config" / "registry"
         CARDS_FILE = PROJECT_ROOT / "config" / "cards.json"
+        ENGINES_FILE = PROJECT_ROOT / "config" / "engines.json"
 
     if args.command == "check":
         return cmd_check(args)
