@@ -179,14 +179,14 @@ INT_KEYS = ("ctx", "useful_ctx", "timeout_s", "output_tokens", "absorb_max_s")
 OTHER_KEYS = (
     "vram_gib_after_load", "ram_gb_extra", "params_b", "speed", "capability", "sampling", "fit", "suite",
     "instrument", "thinking", "operator_override", "checkpoint", "kernel", "measured_tasks",
-    "requests", "profiling",
+    "requests", "profiling", "artifact", "engine_tested", "image_options",
 )
 PROFILE_KEYS = set(STRING_KEYS) | set(INT_KEYS) | set(OTHER_KEYS)
 OPTIONAL_KEYS = {
     "kv_v", "sampling", "output_tokens", "fit", "suite", "thinking", "placement", "task_t1", "task",
     "evidence", "operator_override", "engine", "checkpoint", "kernel", "tool_parser",
     "reasoning_parser", "vllm_image", "measured_tasks", "requests", "profiling",
-    "useful_ctx_rule", "absorb_max_s",
+    "useful_ctx_rule", "absorb_max_s", "artifact", "engine_tested", "image_options",
 }
 MEASURED_TASK_KEYS = {"quality", "wall_s", "context_tokens", "thinking"}
 ENGINE_VALUES = {"llama.cpp", "vllm", "sglang", "strata"}
@@ -199,6 +199,21 @@ ACTIVATION_QUANT_VALUES = {"none", "fp16", "bf16", "int8", "int4"}
 KERNEL_PATH_VALUES = {"gpu", "cpu-like", "untested"}
 KERNEL_XMX_VALUES = {"used", "unavailable", "untested"}
 KERNEL_KEYS = {"path", "xmx", "evidence"}
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
+SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+RECIPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+IMAGE_OPTION_ENV_ALLOWLIST = frozenset({"GGML_VK_DISABLE_COOPMAT"})
+ARTIFACT_REQUIRED_KEYS = {"repo", "revision", "licence", "files"}
+ARTIFACT_KEYS = ARTIFACT_REQUIRED_KEYS | {"tokenizer", "prepare"}
+ARTIFACT_FILE_REQUIRED_KEYS = {"path", "bytes", "sha256"}
+ARTIFACT_FILE_KEYS = ARTIFACT_FILE_REQUIRED_KEYS | {"local_path"}
+ARTIFACT_TOKENIZER_KEYS = {"repo", "revision", "files"}
+ARTIFACT_PREPARE_KEYS = {"recipe", "inputs", "outputs"}
+ENGINE_TESTED_REQUIRED_KEYS = {"recipe", "build"}
+ENGINE_TESTED_KEYS = ENGINE_TESTED_REQUIRED_KEYS | {"commit", "base_digest"}
+IMAGE_OPTIONS_KEYS = {"env", "unset"}
 
 MODE_LABEL = {
     "display": "Display-safe (`A770B_CARD_MODE=display`, the default)",
@@ -295,6 +310,234 @@ def _measurement_engine(prof: dict) -> str:
 def may_omit_ram_gb_extra(engine, backend) -> bool:
     """Only when the engine is also the backend. A vulkan or sycl backend is llama.cpp, whatever engine says."""
     return isinstance(engine, str) and engine in NO_HOST_BUFFER_ENGINES and backend == engine
+
+
+def _is_safe_relpath(val: object) -> bool:
+    """Return True when val is a non-empty relative POSIX path without traversal.
+
+    Rejects NUL bytes, backslashes, leading slashes, and empty, '.', or '..'
+    segments so declared paths cannot escape the model or staging root.
+    """
+    if not isinstance(val, str) or not val or not val.strip():
+        return False
+    if "\x00" in val or "\\" in val or val.startswith("/"):
+        return False
+    parts = val.split("/")
+    return not any(part in ("", ".", "..") for part in parts)
+
+
+def _is_valid_repo(val: object) -> bool:
+    """Return True when val is a safe relative repo id with no whitespace."""
+    return _is_safe_relpath(val) and not any(ch.isspace() for ch in val)
+
+
+def _validate_artifact_files(
+    errors: list[str], where: str, files: object, allow_local_path: bool
+) -> None:
+    """Validate an artifact or tokenizer file manifest list."""
+    if not isinstance(files, list) or not files:
+        errors.append(f"{where} must be a non-empty list")
+        return
+    allowed = ARTIFACT_FILE_KEYS if allow_local_path else ARTIFACT_FILE_REQUIRED_KEYS
+    for idx, item in enumerate(files):
+        entry = f"{where}[{idx}]"
+        if not isinstance(item, dict):
+            errors.append(f"{entry} must be an object")
+            continue
+        for kk in item.keys():
+            if kk not in allowed:
+                errors.append(f"{entry}: unknown key {kk}")
+        for kk in ARTIFACT_FILE_REQUIRED_KEYS:
+            if kk not in item:
+                errors.append(f"{entry}: missing key {kk}")
+        if "path" in item and not _is_safe_relpath(item["path"]):
+            errors.append(f"{entry}.path must be a safe relative path")
+        if (
+            allow_local_path
+            and "local_path" in item
+            and not _is_safe_relpath(item["local_path"])
+        ):
+            errors.append(f"{entry}.local_path must be a safe relative path")
+        if "bytes" in item and not _is_pos_int(item["bytes"]):
+            errors.append(f"{entry}.bytes must be a positive int")
+        if "sha256" in item:
+            digest = item["sha256"]
+            if not isinstance(digest, str) or not HEX64_RE.fullmatch(digest):
+                errors.append(f"{entry}.sha256 must be 64 lowercase hex chars")
+
+
+def _validate_artifact(errors: list[str], name: str, prof: dict) -> None:
+    """Validate optional row.artifact shape without hitting disk or network."""
+    if "artifact" not in prof:
+        return
+    artifact = prof["artifact"]
+    where = f"{name}: artifact"
+    if not isinstance(artifact, dict):
+        errors.append(f"{where} must be an object")
+        return
+    for kk in artifact.keys():
+        if kk not in ARTIFACT_KEYS:
+            errors.append(f"{where}: unknown key {kk}")
+    for kk in ARTIFACT_REQUIRED_KEYS:
+        if kk not in artifact:
+            errors.append(f"{where}: missing key {kk}")
+    if "repo" in artifact and not _is_valid_repo(artifact["repo"]):
+        errors.append(f"{where}.repo must be a non-empty org/repo without leading / or ..")
+    if "revision" in artifact:
+        rev = artifact["revision"]
+        if not isinstance(rev, str) or not HEX40_RE.fullmatch(rev):
+            errors.append(f"{where}.revision must be 40 lowercase hex chars")
+    if "licence" in artifact:
+        lic = artifact["licence"]
+        if not isinstance(lic, str) or not lic.strip():
+            errors.append(f"{where}.licence must be a non-empty string")
+    if "files" in artifact:
+        _validate_artifact_files(
+            errors, f"{where}.files", artifact["files"], allow_local_path=True
+        )
+    if "tokenizer" in artifact:
+        tok = artifact["tokenizer"]
+        t_where = f"{where}.tokenizer"
+        if not isinstance(tok, dict):
+            errors.append(f"{t_where} must be an object")
+        else:
+            for kk in tok.keys():
+                if kk not in ARTIFACT_TOKENIZER_KEYS:
+                    errors.append(f"{t_where}: unknown key {kk}")
+            for kk in ARTIFACT_TOKENIZER_KEYS:
+                if kk not in tok:
+                    errors.append(f"{t_where}: missing key {kk}")
+            if "repo" in tok and not _is_valid_repo(tok["repo"]):
+                errors.append(
+                    f"{t_where}.repo must be a non-empty org/repo without leading / or .."
+                )
+            if "revision" in tok:
+                t_rev = tok["revision"]
+                if not isinstance(t_rev, str) or not HEX40_RE.fullmatch(t_rev):
+                    errors.append(
+                        f"{t_where}.revision must be 40 lowercase hex chars"
+                    )
+            if "files" in tok:
+                _validate_artifact_files(
+                    errors, f"{t_where}.files", tok["files"], allow_local_path=False
+                )
+    if "prepare" in artifact:
+        prep = artifact["prepare"]
+        p_where = f"{where}.prepare"
+        if not isinstance(prep, dict):
+            errors.append(f"{p_where} must be an object")
+        else:
+            for kk in prep.keys():
+                if kk not in ARTIFACT_PREPARE_KEYS:
+                    errors.append(f"{p_where}: unknown key {kk}")
+            for kk in ARTIFACT_PREPARE_KEYS:
+                if kk not in prep:
+                    errors.append(f"{p_where}: missing key {kk}")
+            if "recipe" in prep:
+                rec = prep["recipe"]
+                if not isinstance(rec, str) or not rec.strip():
+                    errors.append(f"{p_where}.recipe must be a non-empty string")
+            if "inputs" in prep:
+                ins = prep["inputs"]
+                if (
+                    not isinstance(ins, list)
+                    or not ins
+                    or any(not isinstance(item, str) or not item.strip() for item in ins)
+                ):
+                    errors.append(
+                        f"{p_where}.inputs must be a non-empty list of non-empty strings"
+                    )
+            if "outputs" in prep:
+                outs = prep["outputs"]
+                if (
+                    not isinstance(outs, list)
+                    or not outs
+                    or any(not _is_safe_relpath(item) for item in outs)
+                ):
+                    errors.append(
+                        f"{p_where}.outputs must be a non-empty list of safe relative paths"
+                    )
+
+
+def _validate_engine_tested(errors: list[str], name: str, prof: dict) -> None:
+    """Validate optional row.engine_tested shape; cross-file recipe checks land later."""
+    if "engine_tested" not in prof:
+        return
+    tested = prof["engine_tested"]
+    where = f"{name}: engine_tested"
+    if not isinstance(tested, dict):
+        errors.append(f"{where} must be an object")
+        return
+    for kk in tested.keys():
+        if kk not in ENGINE_TESTED_KEYS:
+            errors.append(f"{where}: unknown key {kk}")
+    for kk in ENGINE_TESTED_REQUIRED_KEYS:
+        if kk not in tested:
+            errors.append(f"{where}: missing key {kk}")
+    if "recipe" in tested:
+        rec = tested["recipe"]
+        if not isinstance(rec, str) or not RECIPE_NAME_RE.fullmatch(rec):
+            errors.append(f"{where}.recipe must match ^[a-z0-9][a-z0-9-]*$")
+    if "build" in tested:
+        bld = tested["build"]
+        if not isinstance(bld, str) or not bld.strip():
+            errors.append(f"{where}.build must be a non-empty string")
+    if "commit" in tested:
+        cmt = tested["commit"]
+        if not isinstance(cmt, str) or not COMMIT_HEX_RE.fullmatch(cmt):
+            errors.append(f"{where}.commit must be 7-40 lowercase hex chars")
+    if "base_digest" in tested:
+        dig = tested["base_digest"]
+        if not isinstance(dig, str) or not SHA256_DIGEST_RE.fullmatch(dig):
+            errors.append(f"{where}.base_digest must match ^sha256:[0-9a-f]{64}$")
+
+
+def _validate_image_options(errors: list[str], name: str, prof: dict) -> None:
+    """Validate optional row.image_options allowlisted env overrides and unsets."""
+    if "image_options" not in prof:
+        return
+    opts = prof["image_options"]
+    where = f"{name}: image_options"
+    if not isinstance(opts, dict):
+        errors.append(f"{where} must be an object")
+        return
+    for kk in opts.keys():
+        if kk not in IMAGE_OPTIONS_KEYS:
+            errors.append(f"{where}: unknown key {kk}")
+    env_val = opts.get("env")
+    unset_val = opts.get("unset")
+    has_env = False
+    has_unset = False
+    if "env" in opts:
+        if not isinstance(env_val, dict):
+            errors.append(f"{where}.env must be an object")
+        else:
+            has_env = len(env_val) > 0
+            for ek, ev in env_val.items():
+                if not isinstance(ek, str) or ek not in IMAGE_OPTION_ENV_ALLOWLIST:
+                    errors.append(f"{where}.env key {ek!r} is not allowlisted")
+                if not isinstance(ev, str) or _shell_unsafe_text(ev):
+                    errors.append(f"{where}.env[{ek!r}] must be a safe string")
+    if "unset" in opts:
+        if not isinstance(unset_val, list):
+            errors.append(f"{where}.unset must be a list")
+        else:
+            has_unset = len(unset_val) > 0
+            seen_unset: set[str] = set()
+            for item in unset_val:
+                if not isinstance(item, str) or item not in IMAGE_OPTION_ENV_ALLOWLIST:
+                    errors.append(f"{where}.unset key {item!r} is not allowlisted")
+                elif item in seen_unset:
+                    errors.append(f"{where}.unset contains duplicate key {item!r}")
+                else:
+                    seen_unset.add(item)
+    if isinstance(env_val, dict) and isinstance(unset_val, list):
+        env_keys = {k for k in env_val if isinstance(k, str)}
+        unset_keys = {k for k in unset_val if isinstance(k, str)}
+        for key in sorted(env_keys & unset_keys):
+            errors.append(f"{where}: key {key!r} cannot appear in both env and unset")
+    if not has_env and not has_unset:
+        errors.append(f"{where} must include a non-empty env or unset")
 
 
 def validate(data) -> list[str]:
@@ -987,6 +1230,10 @@ def validate(data) -> list[str]:
                         f"{name}: kernel.{' and '.join(claimed)} other than untested needs kernel.evidence, "
                         "a log line from this card, not a speed number"
                     )
+
+        _validate_artifact(errors, name, prof)
+        _validate_engine_tested(errors, name, prof)
+        _validate_image_options(errors, name, prof)
 
     # Registry-wide rules, over the whole `profiles` dict rather than one profile at a time.
     # One best row per task, card, class, backend, engine, weight quant, activation quant,

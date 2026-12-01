@@ -953,6 +953,9 @@ def _row_fields(row: dict | None) -> dict:
         "engine",
         "family",
         "output_tokens",
+        "artifact",
+        "engine_tested",
+        "image_options",
     )
     return {key: row.get(key) for key in keep if key in row}
 
@@ -2544,7 +2547,11 @@ def _base_row(plan: dict, result: dict) -> dict:
     ctx = int(plan["ctx"])
     rates = {"8k": None, "32k": None, "64k": None, "100k": None}
     fields = plan.get("row_fields") or {}
-    artifact = result.get("artifact") or plan.get("artifact") or os.path.basename(str(plan.get("model") or ""))
+    artifact_name = (
+        (result.get("artifact") if isinstance(result.get("artifact"), str) else None)
+        or (plan.get("artifact") if isinstance(plan.get("artifact"), str) else None)
+        or os.path.basename(str(plan.get("model") or ""))
+    )
     engine = plan["engine"]
     extra = " ".join(plan.get("extra") or [])
     # llama.cpp's serve sends -ctk/-ctv q8_0 when the plan did not set KV. That is the
@@ -2568,7 +2575,7 @@ def _base_row(plan: dict, result: dict) -> dict:
     suite = result.get("suite") if isinstance(result.get("suite"), dict) else {}
     instrument = _row_instrument(result)
     row = {
-        "model": os.path.basename(str(artifact)),
+        "model": os.path.basename(str(artifact_name)),
         "ctx": ctx,
         "reasoning": plan.get("reasoning") or "off",
         "extra": extra,
@@ -2614,6 +2621,17 @@ def _base_row(plan: dict, result: dict) -> dict:
     for key in ("quant", "tool_parser", "reasoning_parser", "vllm_image", "family"):
         if fields.get(key):
             row[key] = fields[key]
+    row_artifact = (
+        result.get("row_artifact")
+        if isinstance(result.get("row_artifact"), dict)
+        else fields.get("artifact")
+    )
+    if isinstance(row_artifact, dict):
+        row["artifact"] = row_artifact
+    for key in ("engine_tested", "image_options"):
+        val = result.get(key) if isinstance(result.get(key), dict) else fields.get(key)
+        if isinstance(val, dict):
+            row[key] = val
     profile_speed = result.get("profile_speed") if isinstance(result.get("profile_speed"), dict) else {}
     for side in ("decode_tps", "prefill_tps"):
         cells = profile_speed.get(side)

@@ -6,11 +6,14 @@ mixes into machine-readable evidence without external dependencies (stdlib only)
 """
 
 import argparse
+import hashlib
 import io
 import json
+import os
 import re
 import struct
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional, Union
 
@@ -796,6 +799,139 @@ def _read_checkpoint_config(model_dir: Path) -> tuple[Optional[dict], Optional[s
     return None, None
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text atomically using a dot-prefixed temp file in path.parent."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix="." + path.name + ".",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _sha256_file(path: Path) -> str:
+    """Compute lowercase SHA-256 hex digest of a file in 1 MiB chunks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _load_hash_cache(cache_path: Path) -> tuple[dict, bool]:
+    """Load weight hash cache JSON; return (cache_dict, needs_rewrite)."""
+    if not cache_path.exists():
+        return {}, False
+    try:
+        loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}, True
+    if not isinstance(loaded, dict):
+        return {}, True
+    return loaded, False
+
+
+def _is_valid_cached_hash(entry: object, size: int, mtime_ns: int) -> bool:
+    """Return True when cached entry matches size, mtime_ns, and 64-char hex sha256."""
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("bytes") != size or entry.get("mtime_ns") != mtime_ns:
+        return False
+    digest = entry.get("sha256")
+    return (
+        isinstance(digest, str)
+        and len(digest) == 64
+        and all(ch in "0123456789abcdef" for ch in digest)
+    )
+
+
+def model_weight_hashes(
+    model_path: Path, cache_path: Optional[Path] = None
+) -> list[dict]:
+    """Compute SHA-256 hashes and byte sizes for a model file or directory tree.
+
+    Directories skip dot-prefixed entries and sort by POSIX relative path. When
+    cache_path is given, reuse digests on (realpath, bytes, mtime_ns) hits and
+    persist misses atomically.
+    """
+    model_p = Path(model_path)
+    entries: list[tuple[str, Path]] = []
+    if model_p.is_file():
+        entries.append((model_p.name, model_p))
+    elif model_p.is_dir():
+        for root, dirs, files in os.walk(model_p):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            root_p = Path(root)
+            for fname in sorted(files):
+                if fname.startswith("."):
+                    continue
+                fpath = root_p / fname
+                if fpath.is_file():
+                    entries.append((fpath.relative_to(model_p).as_posix(), fpath))
+        entries.sort(key=lambda item: item[0])
+    else:
+        raise FileNotFoundError(f"model path not found: {model_path}")
+
+    cache: dict = {}
+    cache_dirty = False
+    cache_p = Path(cache_path) if cache_path is not None else None
+    if cache_p is not None:
+        cache, cache_dirty = _load_hash_cache(cache_p)
+
+    results: list[dict] = []
+    for rel_path, fpath in entries:
+        real_p = os.path.realpath(fpath)
+        st = os.stat(real_p)
+        size = int(st.st_size)
+        mtime_ns = int(st.st_mtime_ns)
+        cached = cache.get(real_p) if cache_p is not None else None
+        if _is_valid_cached_hash(cached, size, mtime_ns):
+            digest = cached["sha256"]
+        else:
+            digest = _sha256_file(Path(real_p))
+            if cache_p is not None:
+                cache[real_p] = {
+                    "bytes": size,
+                    "mtime_ns": mtime_ns,
+                    "sha256": digest,
+                }
+                cache_dirty = True
+        results.append({"path": rel_path, "bytes": size, "sha256": digest})
+
+    if cache_p is not None and cache_dirty:
+        _atomic_write_text(cache_p, json.dumps(cache, indent=2) + "\n")
+    return results
+
+
+def _attach_common_log_evidence(data: dict, args, notes: list[str]) -> None:
+    """Attach container image_id and model weight_hashes to any engine log evidence."""
+    if isinstance(args.image_id, str) and args.image_id.strip():
+        data["image_id"] = args.image_id.strip()
+    if args.model:
+        model_p = Path(args.model)
+        if model_p.is_file() or model_p.is_dir():
+            cache_p = Path(args.hash_cache) if args.hash_cache else None
+            try:
+                data["weight_hashes"] = model_weight_hashes(model_p, cache_p)
+            except OSError as exc:
+                notes.append(f"cannot hash model weights {args.model}: {exc}")
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Extract engine evidence and diff Prometheus counters.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -804,6 +940,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     log_parser.add_argument("--engine", choices=["vllm", "llama.cpp", "sglang"], default="vllm", help="Inference engine name")
     log_parser.add_argument("--log", required=True, help="Path to server log file, or - for stdin")
     log_parser.add_argument("--model", default=None, help="Path to model file (.gguf) or directory")
+    log_parser.add_argument("--image-id", default=None, help="Container image id recorded for this serve")
+    log_parser.add_argument("--hash-cache", default=None, help="JSON cache path for model weight hashes")
     log_parser.add_argument("--out", default=None, help="Output file path (default stdout)")
 
     diff_parser = subparsers.add_parser("diff", help="Calculate counter differences between two Prometheus snapshots.")
@@ -816,16 +954,16 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.command == "log" and args.engine == "sglang":
         # This log is not a llama.cpp or vllm counter source; do not invent tok/s from it.
+        notes = ["this log is not a llama.cpp or vllm counter source"]
         data = {
             "engine": "sglang",
             "rates": None,
-            "notes": ["this log is not a llama.cpp or vllm counter source"],
         }
+        _attach_common_log_evidence(data, args, notes)
+        data["notes"] = notes
         rendered = json.dumps(data, indent=2)
         if args.out:
-            out_p = Path(args.out)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(rendered, encoding="utf-8")
+            _atomic_write_text(Path(args.out), rendered)
         else:
             print(rendered)
         return 0
@@ -873,13 +1011,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             else:
                 notes.append(f"model path not found: {args.model}")
 
+        _attach_common_log_evidence(data, args, notes)
+
         if notes:
             data["notes"] = notes
         rendered = json.dumps(data, indent=2)
         if args.out:
-            out_p = Path(args.out)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(rendered, encoding="utf-8")
+            _atomic_write_text(Path(args.out), rendered)
         else:
             print(rendered)
         return 0
@@ -914,9 +1052,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         rendered = json.dumps(diff_res, indent=2)
         if args.out:
-            out_p = Path(args.out)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(rendered, encoding="utf-8")
+            _atomic_write_text(Path(args.out), rendered)
         else:
             print(rendered)
         return 0

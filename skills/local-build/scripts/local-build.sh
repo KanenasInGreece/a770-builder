@@ -178,7 +178,8 @@ _write_serve_evidence(){ # <profile> <backend> <model-path> — best-effort (E4)
   # container log into engine_evidence.py log, so every successful serve leaves evidence beside the run's other
   # results, and record its path for a caller (the stage-counter diff, the ladder) to pick up. docker, python or
   # an unreadable log failing here must never fail the serve that already succeeded — warn once and carry on.
-  local profile="$1" model="$3" engine cid container out logtext
+  local profile="$1" model="$3" engine cid container out logtext image_id=""
+  local -a extra_args=()
   _clear_serve_evidence_pointer
   engine="${A770B_SERVED_ENGINE:-}"
   if [ -z "$engine" ]; then
@@ -189,12 +190,17 @@ _write_serve_evidence(){ # <profile> <backend> <model-path> — best-effort (E4)
   container="${cid:-${A770B_COMPOSE_PROJECT}-llama-1}"           # prefer the recorded container id from start
   mkdir -p "$A770B_DATA/results" "$A770B_DATA/logs"
   out="$A770B_DATA/results/serve-$profile-$(date +%Y%m%d-%H%M%S).evidence.json"
+  image_id=$("$A770B_DOCKER" inspect -f '{{.Image}}' "$container" 2>/dev/null | tr -d '[:space:]' || true)
+  extra_args=(--hash-cache "$A770B_DATA/model-hashes.json")
+  if [ -n "$image_id" ]; then
+    extra_args+=(--image-id "$image_id")
+  fi
   # docker's own exit status is checked BEFORE python3 ever runs (rather than piping straight into it): python3
   # reads only its stdin and cannot see a failed upstream, so a straight pipe would still write a near-empty
   # evidence file — and its own success would make the pipeline look like it worked without pipefail's help.
   if logtext=$("$A770B_DOCKER" logs "$container" 2>&1) \
       && printf '%s\n' "$logtext" | python3 "$A770B_PROJECT/harness/engine_evidence.py" \
-           log --engine "$engine" --log - --model "$model" --out "$out"
+           log --engine "$engine" --log - --model "$model" --out "$out" "${extra_args[@]}"
   then
     python3 - "$A770B_PROJECT/harness" "$out" "$A770B_DATA/logs/profiling.json" <<'PY' || true
 import sys

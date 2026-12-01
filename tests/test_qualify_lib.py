@@ -1035,16 +1035,23 @@ def test_i13_diff_has_no_private_markers():
     """New tracked text keeps private names and record ids out. Patterns are assembled here."""
     diff = subprocess.check_output(["git", "diff", "main"], cwd=PROJECT, text=True, errors="replace")
     folded = diff.lower()
-    patterns = [
+    substr_patterns = [
         "xeno" + "fon",
         "cla" + "wee",
         "cl" + "oe",
         "/ho" + "me/",
+    ]
+    record_id_patterns = [
         "fa" + "ct:",
         "decis" + "ion:",
         "re" + "tro:",
     ]
-    found = [pat for pat in patterns if pat in folded or pat in diff]
+    found = [pat for pat in substr_patterns if pat in folded or pat in diff]
+    found.extend(
+        pat
+        for pat in record_id_patterns
+        if re.search(r"(?<![a-z0-9_])" + re.escape(pat), folded)
+    )
     assert found == []
 
 
@@ -1737,3 +1744,96 @@ def test_result_measured_tasks_thinking_follows_the_plan(kit_env, tmp_path, reas
     ql.summarise(str(job))
     result = json.loads((job / "result.json").read_text())
     assert [task["thinking"] for task in result["measured_tasks"].values()] == [reasoning]
+
+
+def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tmp_path, monkeypatch):
+    """_row_fields and export_job preserve artifact, engine_tested, and image_options through profiles check."""
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+
+    # Absent on row: _row_fields and exported row omit the keys and stay valid.
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    plain_profiles = _write_profiles(plain_dir, "llama.cpp", "sample-plain")
+    plain_plan = ql.build_plan([
+        "--engine", "llama.cpp",
+        "--model", "sample-plain",
+        "--profiles-file", str(plain_profiles),
+        "--tokenizer", "/tmp/tokenizer-dir",
+    ])
+    for key in ("artifact", "engine_tested", "image_options"):
+        assert key not in plain_plan["row_fields"]
+    plain_job = tmp_path / "plain-job"
+    plain_job.mkdir(mode=0o700)
+    (plain_job / "evidence").mkdir()
+    ql.init_job(str(plain_job), plain_plan, "setsid")
+    (plain_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    ql.summarise(str(plain_job))
+    plain_out = tmp_path / "outside" / "plain-row.json"
+    plain_out.parent.mkdir()
+    ql.export_job(str(plain_job), str(plain_out), False)
+    exported_plain = json.loads(plain_out.read_text())
+    assert exported_plain["model"] == "sample.gguf"
+    for key in ("artifact", "engine_tested", "image_options"):
+        assert key not in exported_plain
+
+    # Present on row: _row_fields carries them and export_job validates and emits them.
+    rich_row = _min_row("llama.cpp")
+    rich_row["artifact"] = {
+        "repo": "org/sample-gguf",
+        "revision": "0" * 40,
+        "licence": "apache-2.0",
+        "files": [
+            {
+                "path": "sample.gguf",
+                "bytes": 4096,
+                "sha256": "a" * 64,
+                "local_path": "sample.gguf",
+            }
+        ],
+    }
+    rich_row["engine_tested"] = {
+        "recipe": "llamacpp-vulkan",
+        "build": "b10920",
+        "commit": "abcdef1",
+        "base_digest": "sha256:" + ("b" * 64),
+    }
+    rich_row["image_options"] = {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}
+    rich_profiles = tmp_path / "rich.json"
+    rich_profiles.write_text(json.dumps(_wrap(rich_row, "sample-rich")))
+
+    rich_plan = ql.build_plan([
+        "--engine", "llama.cpp",
+        "--model", "sample-rich",
+        "--profiles-file", str(rich_profiles),
+        "--tokenizer", "/tmp/tokenizer-dir",
+    ])
+    assert rich_plan["artifact"] == "sample.gguf"
+    assert rich_plan["row_fields"]["artifact"] == rich_row["artifact"]
+    assert rich_plan["row_fields"]["engine_tested"] == rich_row["engine_tested"]
+    assert rich_plan["row_fields"]["image_options"] == rich_row["image_options"]
+
+    rich_job = tmp_path / "rich-job"
+    rich_job.mkdir(mode=0o700)
+    (rich_job / "evidence").mkdir()
+    ql.init_job(str(rich_job), rich_plan, "setsid")
+    (rich_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    result = ql.summarise(str(rich_job))
+    rich_out = tmp_path / "outside" / "rich-row.json"
+    ql.export_job(str(rich_job), str(rich_out), False)
+    exported_rich = json.loads(rich_out.read_text())
+    assert exported_rich["model"] == "sample.gguf"
+    assert exported_rich["artifact"] == rich_row["artifact"]
+    assert exported_rich["engine_tested"] == rich_row["engine_tested"]
+    assert exported_rich["image_options"] == rich_row["image_options"]
+
+    # Invalid row_artifact on result fails export_job via profiles.py check.
+    result["row_artifact"] = {
+        "repo": "/bad/repo",
+        "revision": "0" * 40,
+        "licence": "apache-2.0",
+        "files": [{"path": "sample.gguf", "bytes": 4096, "sha256": "a" * 64}],
+    }
+    (rich_job / "result.json").write_text(json.dumps(result))
+    with pytest.raises(ql.QualifyError, match="profiles check failed"):
+        ql.export_job(str(rich_job), str(tmp_path / "outside" / "bad-row.json"), False)

@@ -1,15 +1,19 @@
 """Tests for harness.engine_evidence parsers, GGUF reader, and CLI."""
 
+import hashlib
 import json
+import os
 import struct
 from pathlib import Path
 
 import pytest
 
+import harness.engine_evidence as engine_evidence
 from harness.engine_evidence import (
     gguf_tensor_mix,
     gguf_tensor_mix_path,
     main as main_cli,
+    model_weight_hashes,
     parse_llamacpp_log,
     parse_prometheus,
     parse_vllm_log,
@@ -446,3 +450,162 @@ def test_llamacpp_backend_from_the_device_line_when_no_load_backend_line():
     text = (FIXTURES_DIR / "llamacpp-sycl-lv4.log").read_text()
     assert "load_backend" not in text
     assert parse_llamacpp_log(text)["backend"] == "SYCL"
+
+
+def test_model_weight_hashes_single_file_and_directory_skip_dotfiles(tmp_path):
+    """Single files, symlinks, and directory trees hash deterministically and skip dotfiles."""
+    single = tmp_path / "weights.gguf"
+    payload = b"hello-gguf-weights"
+    single.write_bytes(payload)
+    expected_single = {
+        "path": "weights.gguf",
+        "bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+    assert model_weight_hashes(single) == [expected_single]
+
+    link = tmp_path / "alias.gguf"
+    link.symlink_to(single)
+    assert model_weight_hashes(link) == [
+        {
+            "path": "alias.gguf",
+            "bytes": len(payload),
+            "sha256": expected_single["sha256"],
+        }
+    ]
+
+    model_dir = tmp_path / "model_dir"
+    (model_dir / "nested").mkdir(parents=True)
+    (model_dir / ".git").mkdir()
+    (model_dir / ".git" / "config").write_text("ignored", encoding="utf-8")
+    (model_dir / ".DS_Store").write_bytes(b"ignored")
+    f_b = model_dir / "b.safetensors"
+    f_a = model_dir / "nested" / "a.safetensors"
+    f_b.write_bytes(b"bbb")
+    f_a.write_bytes(b"aaaa")
+    f_link = model_dir / "c_link.safetensors"
+    f_link.symlink_to(single)
+
+    hashes = model_weight_hashes(model_dir)
+    assert hashes == [
+        {"path": "b.safetensors", "bytes": 3, "sha256": hashlib.sha256(b"bbb").hexdigest()},
+        {"path": "c_link.safetensors", "bytes": len(payload), "sha256": expected_single["sha256"]},
+        {"path": "nested/a.safetensors", "bytes": 4, "sha256": hashlib.sha256(b"aaaa").hexdigest()},
+    ]
+
+
+def test_model_weight_hashes_cache_hit_invalidation_and_corrupt_recovery(tmp_path, monkeypatch):
+    """Cache hits skip re-hashing, mtime/byte changes invalidate, and corrupt caches rebuild."""
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"v1-weights")
+    cache = tmp_path / "cache" / "model-hashes.json"
+
+    first = model_weight_hashes(model, cache_path=cache)
+    assert cache.is_file()
+    assert not [p for p in cache.parent.iterdir() if p.name.startswith(".")]
+    real_key = os.path.realpath(model)
+    cached_doc = json.loads(cache.read_text(encoding="utf-8"))
+    assert cached_doc[real_key]["sha256"] == first[0]["sha256"]
+
+    monkeypatch.setattr(
+        engine_evidence,
+        "_sha256_file",
+        lambda _p: (_ for _ in ()).throw(AssertionError("cache hit re-read file")),
+    )
+    second = model_weight_hashes(model, cache_path=cache)
+    assert second == first
+
+    # An mtime_ns change with identical bytes invalidates the cache entry.
+    monkeypatch.undo()
+    st = os.stat(real_key)
+    os.utime(real_key, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+    model.write_bytes(b"v2-weights-longer")
+    third = model_weight_hashes(model, cache_path=cache)
+    assert third[0]["bytes"] == len(b"v2-weights-longer")
+    assert third[0]["sha256"] == hashlib.sha256(b"v2-weights-longer").hexdigest()
+
+    # Corrupt JSON and non-dict JSON both rebuild cleanly without crashing.
+    for broken in ("{not valid json", "[]"):
+        cache.write_text(broken, encoding="utf-8")
+        rebuilt = model_weight_hashes(model, cache_path=cache)
+        assert rebuilt == third
+        assert isinstance(json.loads(cache.read_text(encoding="utf-8")), dict)
+
+
+def test_cli_log_image_id_weight_hashes_and_atomic_out_all_engines(tmp_path):
+    """--image-id and --hash-cache attach image_id and weight_hashes on llama.cpp, vllm, and sglang."""
+    gguf_file = tmp_path / "sample.gguf"
+    gguf_bytes = _build_synthetic_gguf(include_unknown=False)
+    gguf_file.write_bytes(gguf_bytes)
+    expected_gguf_hash = hashlib.sha256(gguf_bytes).hexdigest()
+
+    model_dir = tmp_path / "hf-model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(json.dumps({"quantization_config": {"bits": 4}}), encoding="utf-8")
+    (model_dir / "model.safetensors").write_bytes(b"tensor-bytes")
+
+    cache = tmp_path / "hash-cache.json"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    # llama.cpp with single GGUF file + image-id + hash-cache
+    llama_out = out_dir / "llama.json"
+    rc_llama = main_cli([
+        "log",
+        "--engine", "llama.cpp",
+        "--log", str(LLAMACPP_SYCL_LV4_FIXTURE),
+        "--model", str(gguf_file),
+        "--image-id", "sha256:" + ("1" * 64),
+        "--hash-cache", str(cache),
+        "--out", str(llama_out),
+    ])
+    assert rc_llama == 0
+    llama_data = json.loads(llama_out.read_text(encoding="utf-8"))
+    assert llama_data["image_id"] == "sha256:" + ("1" * 64)
+    assert llama_data["weight_hashes"] == [
+        {"path": "sample.gguf", "bytes": len(gguf_bytes), "sha256": expected_gguf_hash}
+    ]
+    assert llama_data["gguf"]["architecture"] == "test_architecture"
+
+    # vllm with model directory + whitespace image-id (omitted)
+    vllm_out = out_dir / "vllm.json"
+    rc_vllm = main_cli([
+        "log",
+        "--engine", "vllm",
+        "--log", str(VLLM_LOG_FIXTURE),
+        "--model", str(model_dir),
+        "--image-id", "   ",
+        "--hash-cache", str(cache),
+        "--out", str(vllm_out),
+    ])
+    assert rc_vllm == 0
+    vllm_data = json.loads(vllm_out.read_text(encoding="utf-8"))
+    assert "image_id" not in vllm_data
+    assert [entry["path"] for entry in vllm_data["weight_hashes"]] == ["config.json", "model.safetensors"]
+    assert vllm_data["checkpoint_config"]["bits"] == 4
+
+    # sglang preserves rates=None and notes while attaching image_id and weight_hashes
+    sglang_log = tmp_path / "sglang.log"
+    sglang_log.write_text("decode 42.0 tok/s\n", encoding="utf-8")
+    sglang_out = out_dir / "sglang.json"
+    rc_sglang = main_cli([
+        "log",
+        "--engine", "sglang",
+        "--log", str(sglang_log),
+        "--model", str(model_dir),
+        "--image-id", "sha256:" + ("2" * 64),
+        "--hash-cache", str(cache),
+        "--out", str(sglang_out),
+    ])
+    assert rc_sglang == 0
+    sglang_raw = sglang_out.read_text(encoding="utf-8")
+    sglang_data = json.loads(sglang_raw)
+    assert sglang_data["engine"] == "sglang"
+    assert sglang_data["rates"] is None
+    assert sglang_data["notes"] == ["this log is not a llama.cpp or vllm counter source"]
+    assert "42.0" not in sglang_raw
+    assert sglang_data["image_id"] == "sha256:" + ("2" * 64)
+    assert [entry["path"] for entry in sglang_data["weight_hashes"]] == ["config.json", "model.safetensors"]
+
+    # Atomic writes must leave no dot-prefixed temp files behind.
+    assert not [p for p in out_dir.iterdir() if p.name.startswith(".")]
