@@ -753,7 +753,7 @@ PY
 }
 
 prepare_serve_env() {
-  local backend image_row="" recipe_row=""
+  local backend image_row="" recipe_row="" image_options_row=""
   backend=$(pget backend)
   case "$engine" in
     llama.cpp) select_serve_envelope "$backend" ;;
@@ -764,6 +764,7 @@ prepare_serve_env() {
     {
       IFS= read -r -d '' image_row || image_row=""
       IFS= read -r -d '' recipe_row || recipe_row=""
+      IFS= read -r -d '' image_options_row || image_options_row=""
     } < <(python3 -c '
 import json, sys
 try:
@@ -774,10 +775,13 @@ rf = d.get("row_fields") or {}
 et = rf.get("engine_tested") if isinstance(rf.get("engine_tested"), dict) else {}
 img = rf.get("vllm_image")
 rec = et.get("recipe")
-sys.stdout.write((img if isinstance(img, str) else "") + "\0" + (rec if isinstance(rec, str) else "") + "\0")
+io_obj = rf.get("image_options")
+io_s = json.dumps(io_obj, sort_keys=True, separators=(",", ":")) if isinstance(io_obj, dict) else ""
+sys.stdout.write((img if isinstance(img, str) else "") + "\0" + (rec if isinstance(rec, str) else "") + "\0" + io_s + "\0")
 ' "$job/plan.json" 2>/dev/null)
     export A770B_IMAGE_RECIPE="${recipe_row:-}"
     export A770B_ROW_VLLM_IMAGE="${image_row:-}"
+    export A770B_IMAGE_OPTIONS="${image_options_row:-}"
     resolve_serve_image "${A770B_SERVED_BACKEND:-${backend:-vulkan}}" "$engine" "$recipe_row" "$image_row" || return 2
     if [ -n "${A770B_RESOLVED_IMAGE_NOTICE:-}" ]; then
       printf '%s\n' "$A770B_RESOLVED_IMAGE_NOTICE" >&2
@@ -834,7 +838,7 @@ confirm_switches() {
 }
 
 write_engine_evidence() {
-  local pointer=$A770B_DATA/logs/serve-evidence.path dest=$job/evidence/engine-evidence.json model target
+  local pointer=$A770B_DATA/logs/serve-evidence.path dest=$job/evidence/engine-evidence.json model target ov_file
   if [ -f "$pointer" ] && [ ! -L "$pointer" ]; then
     target=$(head -n 1 "$pointer" | tr -d '[:space:]' || true)
     if [ -n "$target" ] && [ -f "$target" ] && [ ! -L "$target" ]; then
@@ -859,7 +863,12 @@ write_engine_evidence() {
     /*) ;;
     *) model=$A770B_MODELS/$model ;;
   esac
-  python3 "$here/engine_evidence.py" log --engine "$engine" --log "$job/phases/engine.log" --model "$model" --hash-cache "$A770B_DATA/model-hashes.json" --out "$dest" >/dev/null 2>&1 || true
+  ov_file=$A770B_DATA/logs/compose-argv.override.json
+  if [ -f "$ov_file" ] && [ ! -L "$ov_file" ]; then
+    python3 "$here/engine_evidence.py" log --engine "$engine" --log "$job/phases/engine.log" --model "$model" --override "$ov_file" --hash-cache "$A770B_DATA/model-hashes.json" --out "$dest" >/dev/null 2>&1 || true
+  else
+    python3 "$here/engine_evidence.py" log --engine "$engine" --log "$job/phases/engine.log" --model "$model" --hash-cache "$A770B_DATA/model-hashes.json" --out "$dest" >/dev/null 2>&1 || true
+  fi
 }
 
 note_serve_vram() {

@@ -38,7 +38,7 @@ services:
       - "${A770B_API_KEY_FILE}:/run/a770b/api.key:ro,z"
     environment:
       MESA_VK_DEVICE_SELECT: "${A770B_VK_DEVICE_SELECT}"
-      GGML_VK_DISABLE_COOPMAT: "${GGML_VK_DISABLE_COOPMAT}"
+      GGML_VK_DISABLE_COOPMAT: "${GGML_VK_DISABLE_COOPMAT:-1}"
     ports:
       - "127.0.0.1:${A770B_PORT}:8080"
     entrypoint: ["/app/llama-server"]

@@ -48,6 +48,7 @@ def _clean_base_env(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
         if not k.startswith(
             ("A770B_", "DOCKER_", "CONTAINER", "PODMAN_", "NOVICT", "XDG_")
         )
+        and k != "GGML_VK_DISABLE_COOPMAT"
     }
     home = tmp_path / "home"
     xdg = tmp_path / "xdg"
@@ -882,6 +883,9 @@ def test_local_build_doctor_and_serve_image_matching_via_lock(tmp_path):
         + "\n",
         encoding="utf-8",
     )
+    import test_reload  # reuse mark + override generator matching signature
+
+    test_reload._write_mark_and_override(env, "sample-vulkan")
     serve_env = dict(
         env,
         FAKE_RUNNING_CID="c" * 64,

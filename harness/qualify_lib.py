@@ -25,6 +25,7 @@ import time
 
 import profiling_contract
 import prompt_budget
+from compose_override import IMAGE_OPTION_ENV_ALLOWLIST
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
@@ -2660,6 +2661,39 @@ def _evidence_matches_artifact(ev: dict, artifact: dict) -> bool:
     return True
 
 
+def _norm_image_options(obj: object) -> dict | None:
+    """Return canonical {'env': ..., 'unset': ...} dict or None if malformed."""
+    if not isinstance(obj, dict):
+        return None
+    if set(obj) - {"env", "unset"}:
+        return None
+    out: dict = {}
+    env = obj.get("env")
+    if env is not None:
+        if not isinstance(env, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in env.items()
+        ):
+            return None
+        if env:
+            out["env"] = dict(sorted(env.items()))
+    unset = obj.get("unset")
+    if unset is not None:
+        if not isinstance(unset, list) or not all(isinstance(k, str) for k in unset):
+            return None
+        if unset:
+            out["unset"] = sorted(set(unset))
+    return out
+
+
+def _evidence_matches_image_options(ev: dict, expected: dict) -> bool:
+    """True when serve evidence confirms applied image_options match expected."""
+    exp_norm = _norm_image_options(expected)
+    obs_norm = _norm_image_options(ev.get("image_options"))
+    if not exp_norm or not obs_norm:
+        return False
+    return obs_norm == exp_norm
+
+
 def _base_row(
     plan: dict,
     result: dict,
@@ -2782,8 +2816,15 @@ def _base_row(
     if isinstance(result.get("image_options"), dict):
         row["image_options"] = result["image_options"]
     elif fields.get("image_options") is not None:
-        if warnings is not None:
-            warnings.append("image_options omitted: not applied by serving in this build")
+        expected_io = fields["image_options"]
+        if (
+            isinstance(expected_io, dict)
+            and isinstance(engine_evidence, dict)
+            and _evidence_matches_image_options(engine_evidence, expected_io)
+        ):
+            row["image_options"] = expected_io
+        elif warnings is not None:
+            warnings.append("image_options omitted: serve evidence did not confirm image_options")
     profile_speed = result.get("profile_speed") if isinstance(result.get("profile_speed"), dict) else {}
     for side in ("decode_tps", "prefill_tps"):
         cells = profile_speed.get(side)
@@ -3064,10 +3105,14 @@ _SECRET_NAME = re.compile(
 
 
 def iter_forward_env():
-    """PATH, HOME, and A770B_* except a secret name that is not a file path."""
+    """PATH, HOME, A770B_*, and allow-listed image-option env vars except non-file secrets."""
     chosen = []
     for name in os.environ:
-        if name not in ("PATH", "HOME") and not name.startswith("A770B_"):
+        if (
+            name not in ("PATH", "HOME")
+            and name not in IMAGE_OPTION_ENV_ALLOWLIST
+            and not name.startswith("A770B_")
+        ):
             continue
         if name.endswith("_FILE"):
             chosen.append(name)

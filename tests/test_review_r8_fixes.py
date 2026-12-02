@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 import test_review_r7_fixes as r7
-from test_reload import _Health, _registry_with_sycl, _write_models, live_pid  # noqa: F401 — live_pid is a fixture
+from test_reload import _Health, _registry_with_sycl, _write_mark_and_override, _write_models, live_pid  # noqa: F401 — live_pid is a fixture
 from test_review_r6_fixes import (
     BUILD_LOCAL, LOCAL_BUILD, PROFILE, ROOT, RUN_SUITE_SH, _base_env, _git_seat, _make_exec, _one_stage_suite,
     _wait_for, _with_opencode_v1,
@@ -293,6 +293,7 @@ case "$1" in
     exit 0 ;;
   stop) echo stop >> "$SERVE_LOG"; rm -f "$logs/live-backend.json" "$logs/llamacpp-a770.cid" "$SERVE_RUNNING_CID"; exit 0 ;;
   health) echo ready; exit 0 ;;
+  signature) exec bash "$A770B_PROJECT/harness/serve_compose.sh" "$@" ;;
   *) echo "$1" >> "$SERVE_LOG"; exit 0 ;;
 esac
 '''
@@ -318,6 +319,7 @@ def _profile_env(tmp_path: Path, live: int, *, fail_profile: str = "") -> dict:
     """A registry copy with two profiles of the same weights, backend and image (a RAM tier apart), a container that
     is up serving BASE, and a /v1/models that answers — everything the reuse path used to accept."""
     env = _base_env(tmp_path)
+    env.pop("GGML_VK_DISABLE_COOPMAT", None)
     registry = _registry_with_sycl(tmp_path / "profiles.json")
     data = json.loads(registry.read_text(encoding="utf-8"))
     row = json.loads(json.dumps(data["profiles"][BASE]))
@@ -340,6 +342,7 @@ def _profile_env(tmp_path: Path, live: int, *, fail_profile: str = "") -> dict:
                A770B_COMPOSE_PROJECT="seat-test", SERVE=str(serve), SERVE_LOG=str(tmp_path / "serve.log"),
                SERVE_COUNT=str(tmp_path / "serve.count"), SERVE_RUNNING_CID=str(running),
                SERVE_CID_NEW=CID_NEW, SERVE_LIVE_PID=str(live), SERVE_FAIL_PROFILE=fail_profile)
+    _write_mark_and_override(env, BASE)
     return env
 
 

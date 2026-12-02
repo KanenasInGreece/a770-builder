@@ -1824,6 +1824,7 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
         "weight_hashes": [
             {"path": "sample.gguf", "bytes": 4096, "sha256": "a" * 64},
         ],
+        "image_options": {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}},
     }))
     result = ql.summarise(str(rich_job))
     rich_out = tmp_path / "outside" / "rich-row.json"
@@ -1832,9 +1833,9 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
     assert exported_rich["model"] == "sample.gguf"
     assert exported_rich["artifact"] == rich_row["artifact"]
     assert exported_rich["engine_tested"] == rich_row["engine_tested"]
-    assert "image_options" not in exported_rich
+    assert exported_rich["image_options"] == rich_row["image_options"]
     rich_todo = json.loads((tmp_path / "outside" / "rich-row.json.todo.json").read_text())
-    assert "image_options omitted: not applied by serving in this build" in rich_todo.get("warnings", [])
+    assert not any(w.startswith("image_options omitted:") for w in rich_todo.get("warnings", []))
     assert "engine_tested" not in rich_todo["fields"]
 
     # Invalid row_artifact on result fails export_job via profiles.py check.
@@ -1850,7 +1851,7 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
 
 
 def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_env, tmp_path, monkeypatch):
-    """engine_tested and artifact require matching serve evidence; image_options from fields is omitted."""
+    """engine_tested, artifact, and image_options require matching serve evidence."""
     monkeypatch.setenv("A770B_CARD", "a770")
     monkeypatch.setenv("A770B_CARD_MODE", "inference")
 
@@ -1893,9 +1894,9 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
     warnings_missing = todo_missing.get("warnings", [])
     assert any(w.startswith("engine_tested omitted: serve evidence did not confirm build") for w in warnings_missing)
     assert "artifact omitted: weight_hashes missing or mismatched" in warnings_missing
-    assert "image_options omitted: not applied by serving in this build" in warnings_missing
+    assert "image_options omitted: serve evidence did not confirm image_options" in warnings_missing
 
-    # 2. Mismatched build and mismatched weight_hashes both omit and warn.
+    # 2. Mismatched build, weight_hashes, and image_options omit all three and warn.
     mismatch_root = tmp_path / "mismatch"
     mismatch_root.mkdir()
     mismatch_job = _job(mismatch_root, plan)
@@ -1907,6 +1908,7 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
             {"path": "first.gguf", "bytes": 100, "sha256": "a" * 64},
             {"path": "local-second.gguf", "bytes": 200, "sha256": "c" * 64},
         ],
+        "image_options": {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}},
     }))
     ql.summarise(str(mismatch_job))
     out_mismatch = outside / "mismatch.json"
@@ -1919,8 +1921,9 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
     assert "engine_tested" in todo_mismatch["fields"]
     assert any(w.startswith("engine_tested omitted:") for w in todo_mismatch["warnings"])
     assert "artifact omitted: weight_hashes missing or mismatched" in todo_mismatch["warnings"]
+    assert "image_options omitted: serve evidence did not confirm image_options" in todo_mismatch["warnings"]
 
-    # 3. Matching numeric build ("12855 (9a278b02b)") and matching basename/local_path weight_hashes export both.
+    # 3. Matching build, weight_hashes, and image_options export all three cleanly.
     match_root = tmp_path / "match"
     match_root.mkdir()
     match_job = _job(match_root, plan)
@@ -1932,6 +1935,7 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
             {"path": "first.gguf", "bytes": 100, "sha256": "a" * 64},
             {"path": "local-second.gguf", "bytes": 200, "sha256": "b" * 64},
         ],
+        "image_options": {"unset": ["GGML_VK_DISABLE_COOPMAT"]},
     }))
     ql.summarise(str(match_job))
     out_match = outside / "match.json"
@@ -1939,10 +1943,10 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
     exported_match = json.loads(out_match.read_text())
     assert exported_match["engine_tested"] == row["engine_tested"]
     assert exported_match["artifact"] == row["artifact"]
-    assert "image_options" not in exported_match
+    assert exported_match["image_options"] == row["image_options"]
     todo_match = json.loads((outside / "match.json.todo.json").read_text())
     assert "engine_tested" not in todo_match["fields"]
-    assert todo_match.get("warnings") == ["image_options omitted: not applied by serving in this build"]
+    assert not todo_match.get("warnings")
 
     # 4. vLLM version matching, commit checks, and result.image_options explicit override.
     assert ql._evidence_matches_engine({"version": "0.21.1.dev18+g8df6feb7d"}, {"build": "0.21.1.dev18+g8df6feb7d"})
@@ -1991,6 +1995,76 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
     out_result_io = outside / "result-io.json"
     ql.export_job(str(match_job), str(out_result_io), False)
     assert json.loads(out_result_io.read_text())["image_options"] == {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}
-    assert "image_options omitted: not applied by serving in this build" not in (
-        json.loads((outside / "result-io.json.todo.json").read_text()).get("warnings", [])
+    assert not any(
+        w.startswith("image_options omitted:")
+        for w in json.loads((outside / "result-io.json.todo.json").read_text()).get("warnings", [])
     )
+
+
+def test_forward_env_preserves_image_option_vars_and_user_set_vars(tmp_path, monkeypatch):
+    """forward-env forwards allow-listed image_options vars so systemd jobs keep explicit overrides."""
+    import shlex
+    import shutil
+
+    monkeypatch.setenv("GGML_VK_DISABLE_COOPMAT", "0")
+    monkeypatch.setenv("A770B_USER_SET_VARS", "GGML_VK_DISABLE_COOPMAT")
+    forwarded_unit = dict(ql.iter_forward_env())
+    assert forwarded_unit.get("GGML_VK_DISABLE_COOPMAT") == "0"
+    assert forwarded_unit.get("A770B_USER_SET_VARS") == "GGML_VK_DISABLE_COOPMAT"
+
+    proj = tmp_path / "proj"
+    (proj / "harness").mkdir(parents=True)
+    (proj / "config").mkdir(parents=True)
+    shutil.copy2(os.path.join(PROJECT, "harness", "env.sh"), proj / "harness" / "env.sh")
+
+    home = tmp_path / "home"
+    xdg = tmp_path / "xdg"
+    data = tmp_path / "data"
+    home.mkdir()
+    xdg.mkdir()
+    data.mkdir()
+
+    outer_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(xdg),
+        "A770B_PROJECT": str(proj),
+        "A770B_DATA": str(data),
+        "A770B_CARD": "",
+        "A770B_PROFILES_FILE": "",
+        "A770B_DEFER_DATA_DIRS": "1",
+        "GGML_VK_DISABLE_COOPMAT": "0",
+    }
+    qualify_lib_py = os.path.join(PROJECT, "harness", "qualify_lib.py")
+    outer_cmd = (
+        "set -euo pipefail\n"
+        '. "$A770B_PROJECT/harness/env.sh"\n'
+        f"{shlex.quote(sys.executable)} {shlex.quote(qualify_lib_py)} forward-env\n"
+    )
+    outer = subprocess.run(["bash", "-c", outer_cmd], env=outer_env, capture_output=True, check=False)
+    assert outer.returncode == 0, outer.stderr.decode("utf-8", errors="replace")
+
+    forwarded = {}
+    for entry in outer.stdout.split(b"\0"):
+        if not entry:
+            continue
+        key, val = entry.decode("utf-8").split("=", 1)
+        forwarded[key] = val
+
+    assert forwarded.get("A770B_USER_SET_VARS") == "GGML_VK_DISABLE_COOPMAT"
+    assert forwarded.get("GGML_VK_DISABLE_COOPMAT") == "0"
+
+    child = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail\n. "$A770B_PROJECT/harness/env.sh"\n'
+            'printf "%s|%s\\n" "$A770B_USER_SET_VARS" "$GGML_VK_DISABLE_COOPMAT"\n',
+        ],
+        env=forwarded,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    assert child.stdout.strip() == "GGML_VK_DISABLE_COOPMAT|0"

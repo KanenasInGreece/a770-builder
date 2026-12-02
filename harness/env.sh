@@ -32,10 +32,18 @@ _a770b_load(){ [ -f "$1" ] && { set -a; . "$1"; set +a; }; return 0; }
 # Values set by the caller win over files. Each exported A770B_ variable is saved whole by name, so a value that holds a
 # newline is quoted as one word and no line inside it is ever evaluated on its own.
 # Exported A770B_IMAGE_SOURCE and A770B_IMAGE_SOURCE_VAR stay intact across env.sh so child processes skip duplicate notices.
+_user_set_vars_present=0
+[ "${A770B_USER_SET_VARS+set}" = set ] && _user_set_vars_present=1
 _caller_exported=()
 for _caller_name in "${!A770B_@}"; do
   [ "${!_caller_name@a}" != x ] || _caller_exported+=("$_caller_name")
 done
+# Keep in sync with IMAGE_OPTION_ENV_ALLOWLIST in harness/compose_override.py.
+if [ "${GGML_VK_DISABLE_COOPMAT+set}" = set ]; then
+  case "${GGML_VK_DISABLE_COOPMAT@a}" in
+    *x*) _caller_exported+=(GGML_VK_DISABLE_COOPMAT) ;;
+  esac
+fi
 _a770b_snapshot=""
 [ "${#_caller_exported[@]}" -eq 0 ] || _a770b_snapshot=$(declare -p "${_caller_exported[@]}")
 unset _caller_exported _caller_name
@@ -191,6 +199,22 @@ fi
 : "${A770B_UBATCH:=512}";  : "${A770B_BATCH:=2048}"     # ubatch stays 512 in both modes (raising it gained 6 percent prefill when measured)
 : "${A770B_API_KEY_FILE:=${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/api.key}"   # the server's API key (one line, mode 600); created on first serve
 : "${A770B_ALLOW_NO_NVTOP:=0}"                           # 1 = start without VRAM readings (NOT on a card that draws a desktop)
+# Record which allow-listed container env vars the caller or builder.env set before defaulting
+# GGML_VK_DISABLE_COOPMAT below, while preserving an outer A770B_USER_SET_VARS across nested sources.
+# Keep _user_opt_vars in sync with IMAGE_OPTION_ENV_ALLOWLIST in harness/compose_override.py.
+if [ "$_user_set_vars_present" != 1 ]; then
+  _user_set_vars=""
+  _user_opt_vars=(GGML_VK_DISABLE_COOPMAT)
+  for _user_var in "${_user_opt_vars[@]}"; do
+    if [ -n "${!_user_var:-}" ]; then
+      _user_set_vars="${_user_set_vars:+$_user_set_vars }$_user_var"
+    fi
+  done
+  A770B_USER_SET_VARS="$_user_set_vars"
+  unset _user_set_vars _user_var _user_opt_vars
+fi
+unset _user_set_vars_present
+export A770B_USER_SET_VARS
 : "${GGML_VK_DISABLE_COOPMAT:=1}"; export GGML_VK_DISABLE_COOPMAT
 # ── how the server is placed: container only ───────────────────────────────────────────────────────────────────
 # The container envelope is the only way a server starts: A770B_SERVE=compose, driven by

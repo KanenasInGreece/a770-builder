@@ -54,6 +54,9 @@ case "$1" in
   health)
     exec bash "${A770B_PROJECT:?}/harness/serve_compose.sh" health
     ;;
+  signature)
+    exec bash "${A770B_PROJECT:?}/harness/serve_compose.sh" "$@"
+    ;;
   *) exit 2 ;;
 esac
 """
@@ -186,7 +189,11 @@ def _serve_env(tmp_path: Path, *, fail_start: bool = False) -> dict:
     serve_log.write_text("", encoding="utf-8")
     docker = tmp_path / "docker"
     _write_docker_stub(docker)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("A770B_")}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("A770B_") and k != "GGML_VK_DISABLE_COOPMAT"
+    }
     env.update(
         A770B_PROJECT=str(ROOT),
         A770B_DATA=str(data),
@@ -249,6 +256,7 @@ def _log_lines(env: dict) -> list[str]:
 def test_serve_busy_reload_prints_busy_and_does_not_stop(tmp_path, live_pid):
     env = _serve_env(tmp_path)
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     run_sh = tmp_path / "sandbox_run.sh"
     run_sh.write_text("#!/usr/bin/env bash\nsleep 60\n", encoding="utf-8")
     busy = subprocess.Popen(
@@ -275,6 +283,7 @@ def test_serve_remote_backend_switch_refuses_and_does_not_stop(tmp_path, live_pi
     env = _serve_env(tmp_path)
     env["A770B_HOST"] = "10.0.0.1"
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     result = _run_serve(env, "qwen35-9b-q4km-sycl")
     assert REMOTE in result.stdout
     assert result.returncode != 0
@@ -286,6 +295,7 @@ def test_serve_remote_backend_switch_refuses_and_does_not_stop(tmp_path, live_pi
 def test_serve_failed_reload_stops_before_starting_the_old_profile(tmp_path, live_pid):
     env = _serve_env(tmp_path, fail_start=True)
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     result = _run_serve(env, "qwen35-9b-q4km-sycl")
     assert "reload failed: rolling back to qwen35-9b-q4km-vulkan" in result.stdout
     assert "rollback failed: server is down" in result.stdout
@@ -358,6 +368,7 @@ def test_serve_refuses_a_running_container_when_the_pidfile_is_missing(tmp_path,
 def test_serve_refuses_when_the_matching_server_does_not_answer_health(tmp_path, live_pid):
     env = _serve_env(tmp_path)
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     sidecar = Path(env["A770B_DATA"]) / "logs" / "live-backend.json"
     result = _run_serve(env, "qwen35-9b-q4km-vulkan")
     assert result.returncode != 0
@@ -373,6 +384,7 @@ def test_serve_does_not_keep_a_health_answer_with_no_project_container(tmp_path,
     httpd = HTTPServer(("127.0.0.1", 0), _Health)
     env["A770B_PORT"] = str(httpd.server_address[1])
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -392,6 +404,7 @@ def test_serve_does_not_keep_when_two_project_containers_are_up(tmp_path, live_p
     httpd = HTTPServer(("127.0.0.1", 0), _Health)
     env["A770B_PORT"] = str(httpd.server_address[1])
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -413,6 +426,7 @@ def test_serve_restarts_when_the_running_image_is_not_the_pinned_one(tmp_path, l
     httpd = HTTPServer(("127.0.0.1", 0), _Health)
     env["A770B_PORT"] = str(httpd.server_address[1])
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -437,6 +451,7 @@ def test_serve_keeps_a_container_whose_image_is_the_one_the_gate_resolved(tmp_pa
     httpd = HTTPServer(("127.0.0.1", 0), _Health)
     env["A770B_PORT"] = str(httpd.server_address[1])
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -458,6 +473,7 @@ def test_serve_does_not_keep_a_container_when_docker_ps_fails(tmp_path, live_pid
     httpd = HTTPServer(("127.0.0.1", 0), _Health)
     env["A770B_PORT"] = str(httpd.server_address[1])
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -485,6 +501,7 @@ def test_serve_does_not_keep_a_refused_trust_image(tmp_path, live_pid):
     httpd = HTTPServer(("127.0.0.1", 0), _Health)
     env["A770B_PORT"] = str(httpd.server_address[1])
     _write_live_sidecar(env, live_pid)
+    _write_mark_and_override(env, "qwen35-9b-q4km-vulkan")
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
@@ -559,8 +576,15 @@ def _signature_call(env: dict, profile: str = "qwen35-9b-q4km-vulkan"):
     ctx = str(row["ctx"])
     extra = str(row.get("extra") or "").split()
     sig_env = dict(env)
+    io_val = row.get("image_options")
+    io_json = (
+        json.dumps(io_val, sort_keys=True, separators=(",", ":"))
+        if isinstance(io_val, dict)
+        else ""
+    )
     sig_env.update(
         A770B_SERVED_BACKEND=str(row.get("backend") or "vulkan"),
+        A770B_IMAGE_OPTIONS=io_json,
         KV_K=str(row.get("kv") or ""),
         KV_V=str(row.get("kv_v", row.get("kv") or "")),
         REASONING=str(row.get("reasoning") or ""),
@@ -586,19 +610,15 @@ def _run_serve_compose(env: dict, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-def _ready_marked_server(env: dict, live_pid: int, profile: str = "qwen35-9b-q4km-vulkan"):
-    """Pidfile, mark, and override matching signature, plus a container inspect.
-
-    The sidecar is not claimed to name this pid.
-    """
+def _write_mark_and_override(env: dict, profile: str = "qwen35-9b-q4km-vulkan") -> str:
+    """Write matching mark and compose-argv.override.json for profile; return signature hex."""
     logs = Path(env["A770B_DATA"]) / "logs"
-    (logs / "llamacpp-a770.pid").write_text(f"{live_pid}\n", encoding="utf-8")
+    logs.mkdir(parents=True, exist_ok=True)
     sig_env, gguf, ctx, extra = _signature_call(env, profile)
     signature = _run_serve_compose(sig_env, "signature", gguf, ctx, *extra)
     assert signature.returncode == 0, signature.stdout + signature.stderr
     sig_lines = signature.stdout.splitlines()
-    assert sig_lines == [ctx, sig_lines[1]]
-    assert len(sig_lines) == 2 and sig_lines[1]
+    assert len(sig_lines) == 2 and sig_lines[0] == ctx and sig_lines[1]
     (logs / "llamacpp-a770.model").write_text(
         gguf + "\n" + sig_lines[0] + "\n" + sig_lines[1] + "\n",
         encoding="utf-8",
@@ -606,16 +626,21 @@ def _ready_marked_server(env: dict, live_pid: int, profile: str = "qwen35-9b-q4k
     plan = _run_serve_compose(sig_env, "plan", gguf, ctx, *extra)
     assert plan.returncode == 0, plan.stdout + plan.stderr
     entrypoint = ""
+    env_pairs = []
     argv = []
     for line in plan.stdout.splitlines():
         if line.startswith("entrypoint: "):
             entrypoint = line[len("entrypoint: "):]
+        elif line.startswith("env: "):
+            env_pairs.append(line[len("env: "):])
         elif line.startswith("argv: "):
             argv.append(_bash_unquote(line[len("argv: "):]))
     override = logs / "compose-argv.override.json"
     cmd = [sys.executable, str(OVERRIDE_PY), "--out", str(override)]
     if entrypoint:
         cmd.extend(["--entrypoint", entrypoint])
+    for pair in env_pairs:
+        cmd.extend(["--env", pair])
     cmd.append("--")
     cmd.extend(argv)
     written = subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -625,6 +650,17 @@ def _ready_marked_server(env: dict, live_pid: int, profile: str = "qwen35-9b-q4k
     spec.loader.exec_module(mod)
     document = json.loads(override.read_text(encoding="utf-8"))
     assert mod.llama_service_signature(document["services"]["llama"]) == sig_lines[1]
+    return sig_lines[1]
+
+
+def _ready_marked_server(env: dict, live_pid: int, profile: str = "qwen35-9b-q4km-vulkan"):
+    """Pidfile, mark, and override matching signature, plus a container inspect.
+
+    The sidecar is not claimed to name this pid.
+    """
+    logs = Path(env["A770B_DATA"]) / "logs"
+    (logs / "llamacpp-a770.pid").write_text(f"{live_pid}\n", encoding="utf-8")
+    _write_mark_and_override(env, profile)
     env["SERVE_CONTAINER_UP"] = "1"
     env["SERVE_INSPECT_PID"] = str(live_pid)
     httpd = HTTPServer(("127.0.0.1", 0), _Health)

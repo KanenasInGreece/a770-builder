@@ -139,6 +139,7 @@ profile_vars(){ # sets gguf ctx kv kv_v reasoning extra t and the thinking_* fie
   thinking_mode=$(a770b_profile_var "$1" THINKING_MODE); thinking_effort=$(a770b_profile_var "$1" THINKING_EFFORT)
   thinking_budget=$(a770b_profile_var "$1" THINKING_BUDGET); thinking_budget_message=$(a770b_profile_var "$1" THINKING_BUDGET_MESSAGE)
   thinking_preserve=$(a770b_profile_var "$1" THINKING_PRESERVE)
+  image_options=$(a770b_profile_var "$1" IMAGE_OPTIONS)
 }
 _export_live(){ # A770B_LIVE_* for the sidecar write on start; empty values mean the sidecar is not written
   A770B_LIVE_CARD="$(a770b_profile_var "$1" CARD)"
@@ -180,7 +181,7 @@ _write_serve_evidence(){ # <profile> <backend> <model-path> — best-effort (E4)
   # of any uncached model hashes its weights synchronously into $A770B_DATA/model-hashes.json while later
   # serves hit the cache (and the initial notice prints when that cache file does not exist yet). docker, python
   # or an unreadable log failing here must never fail the serve that already succeeded — warn once and carry on.
-  local profile="$1" model="$3" engine cid container out logtext image_id=""
+  local profile="$1" model="$3" engine cid container out logtext image_id="" ov_file
   local -a extra_args=()
   _clear_serve_evidence_pointer
   engine="${A770B_SERVED_ENGINE:-}"
@@ -196,6 +197,10 @@ _write_serve_evidence(){ # <profile> <backend> <model-path> — best-effort (E4)
   extra_args=(--hash-cache "$A770B_DATA/model-hashes.json")
   if [ -n "$image_id" ]; then
     extra_args+=(--image-id "$image_id")
+  fi
+  ov_file="$A770B_DATA/logs/compose-argv.override.json"
+  if [ -f "$ov_file" ] && [ ! -L "$ov_file" ]; then
+    extra_args+=(--override "$ov_file")
   fi
   if [ ! -f "$A770B_DATA/model-hashes.json" ] && [ -e "$model" ]; then
     echo "… hashing weights (initial cache) for $(basename "$model")"
@@ -282,6 +287,7 @@ _serve_start(){ # start; the serve script owns the ready wait. 1 = start failed
       export A770B_IMAGE_SOURCE_VAR="${A770B_RESOLVED_IMAGE_VAR}"
     fi
     QUANT=$quant TOOL_PARSER=$tool_parser REASONING_PARSER=$reasoning_parser \
+      A770B_IMAGE_OPTIONS=$image_options \
       KV_K=$kv KV_V=${kv_v:-$kv} REASONING=$reasoning \
       THINKING_MODE=$thinking_mode THINKING_EFFORT=$thinking_effort THINKING_BUDGET=$thinking_budget \
       THINKING_BUDGET_MESSAGE=$thinking_budget_message THINKING_PRESERVE=$thinking_preserve \
@@ -332,21 +338,12 @@ _sglang_keyed(){
   echo "↻ the running SGLang server is not closed behind the key (${seen:-the check did not run}) — restarting it"
   return 1
 }
-# The sidecar does not name this pid. Keep the container when the mark is this model,
-# this context, and this argv signature, the override file hashes the same, the compose
-# file is this envelope, and /health is ready. A missing mark line or a missing override
-# does not keep. A ladder start writes the pidfile and the mark, and writes the sidecar
-# only when A770B_LIVE_* is set. On that match the sidecar below is rewritten with the
-# requested profile: the name then means this launch, not an identity read off the server.
-# An empty live field or a failed write fails the keep, because the verifier refuses a
-# server this function would otherwise accept.
-# A RAM cap or cgroup that is not part of the argv signature is not part of the match.
-_serve_keep_unmarked(){
-  local pid mark_model mark_ctx mark_hash cid files part found=0
+# _serve_signature_matches — verify the mark file, effective signature (including image_options
+# and user-set env vars), and compose override JSON all match the profile about to be served.
+_serve_signature_matches(){
+  local mark_model="" mark_ctx="" mark_hash=""
   local quant tool_parser reasoning_parser sig_out sig_ctx sig_hash ov ov_hash
-  pid=$(_recorded_serve_pid "$PIDF") || return 1
   [ -f "$MARK" ] || return 1
-  mark_model=""; mark_ctx=""; mark_hash=""
   {
     IFS= read -r mark_model || true
     IFS= read -r mark_ctx || true
@@ -363,6 +360,7 @@ _serve_keep_unmarked(){
   sig_out=$(
     set -f
     QUANT=$quant TOOL_PARSER=$tool_parser REASONING_PARSER=$reasoning_parser \
+      A770B_IMAGE_OPTIONS=$image_options \
       KV_K=$kv KV_V=${kv_v:-$kv} REASONING=$reasoning \
       THINKING_MODE=$thinking_mode THINKING_EFFORT=$thinking_effort THINKING_BUDGET=$thinking_budget \
       THINKING_BUDGET_MESSAGE=$thinking_budget_message THINKING_PRESERVE=$thinking_preserve \
@@ -374,18 +372,33 @@ _serve_keep_unmarked(){
   [ -z "$(printf '%s\n' "$sig_out" | sed -n '3p')" ] || return 1
   [ "$mark_ctx" = "$sig_ctx" ] && [ "$mark_hash" = "$sig_hash" ] || return 1
   ov="$A770B_DATA/logs/compose-argv.override.json"
-  [ -f "$ov" ] || return 1
+  [ -f "$ov" ] && [ ! -L "$ov" ] || return 1
   ov_hash=$(python3 -c '
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from compose_override import llama_service_signature
 try:
-    doc = json.load(open(sys.argv[2], encoding="utf-8"))
+    with open(sys.argv[2], encoding="utf-8") as fh:
+        doc = json.load(fh)
     print(llama_service_signature(doc["services"]["llama"]))
 except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
     sys.exit(1)
 ' "$A770B_PROJECT/harness" "$ov") || return 1
-  [ "$ov_hash" = "$sig_hash" ] || return 1
+  [ "$ov_hash" = "$sig_hash" ]
+}
+# The sidecar does not name this pid. Keep the container when the mark is this model,
+# this context, and this argv signature, the override file hashes the same, the compose
+# file is this envelope, and /health is ready. A missing mark line or a missing override
+# does not keep. A ladder start writes the pidfile and the mark, and writes the sidecar
+# only when A770B_LIVE_* is set. On that match the sidecar below is rewritten with the
+# requested profile: the name then means this launch, not an identity read off the server.
+# An empty live field or a failed write fails the keep, because the verifier refuses a
+# server this function would otherwise accept.
+# A RAM cap or cgroup that is not part of the argv signature is not part of the match.
+_serve_keep_unmarked(){
+  local pid cid files part found=0 health_word
+  pid=$(_recorded_serve_pid "$PIDF") || return 1
+  _serve_signature_matches || return 1
   cid=$(_compose_container_id) || return 1
   [ -n "$cid" ] || return 1
   files=$("$A770B_DOCKER" inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$cid" 2>/dev/null || true)
@@ -491,7 +504,7 @@ with open(sys.argv[6], "w", encoding="utf-8") as fh:
 }
 serve(){ local p="$1" gguf ctx kv kv_v reasoning extra t
   A770B_SERVE_ROLLED_BACK_TO=""                                   # set below only when a reload rolls back to the old profile
-  local thinking_mode thinking_effort thinking_budget thinking_budget_message thinking_preserve
+  local thinking_mode thinking_effort thinking_budget thinking_budget_message thinking_preserve image_options
   local live_json live_backend live_model live_profile req_backend req_model
   local lock_held run_alive msg old_profile LIVE_PY health_word skip_unmarked_keep=0 cid crc=0
   local -a rb_args
@@ -568,7 +581,11 @@ PY
             echo "↻ the running server is not this project's container — restarting it"
             skip_unmarked_keep=1
           elif _running_image_matches; then
-            echo "✓ $p already up ($(basename "$gguf"))"; _override_warn "$p"; return 0
+            if _serve_signature_matches; then
+              echo "✓ $p already up ($(basename "$gguf"))"; _override_warn "$p"; return 0
+            fi
+            echo "↻ the running server's argv or image options changed — restarting it"
+            skip_unmarked_keep=1
           else
             echo "↻ the running server is not the pinned image — restarting it"
             skip_unmarked_keep=1
@@ -627,7 +644,7 @@ PY
 }
 # bench_profile <profile> [--pp <sizes>] [--dry-run] — serve that profile, then llama-benchy. Not bench_model.sh.
 bench_profile(){
-  local p dry=0
+  local p dry=0 image_options=""
   local -a pp=() http_args=()
   p="${1:?}"
   shift
