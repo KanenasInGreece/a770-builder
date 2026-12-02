@@ -1497,3 +1497,394 @@ def test_qualify_gate_resolves_row_recipe_without_vllm_image(tmp_path):
     ]
     assert gate_lines_no_lock
     assert "vllm-exl3" not in gate_lines_no_lock[0], gate_lines_no_lock
+
+
+def _make_strict_lock_owned_docker(
+    tmp_path: Path, initial_containers: list[dict]
+) -> tuple[Path, Path, Path]:
+    """Create a strict fake docker that enforces compose interpolation and placeholder isolation."""
+    bin_dir = tmp_path / "strict-bin"
+    bin_dir.mkdir(exist_ok=True)
+    log_path = tmp_path / "strict-docker.log"
+    state_path = tmp_path / "strict-docker.state.json"
+    state_path.write_text(json.dumps({"containers": initial_containers}), encoding="utf-8")
+
+    docker_py = f'''#!/usr/bin/env python3
+import json, os, re, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+log_path = Path({str(log_path)!r})
+state_path = Path({str(state_path)!r})
+with open(log_path, "a", encoding="utf-8") as fh:
+    fh.write(" ".join(args) + "\\n")
+
+state = json.loads(state_path.read_text(encoding="utf-8"))
+
+def save():
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+
+def parse_env_file(path_str):
+    vals = {{}}
+    if not path_str:
+        return vals
+    p = Path(path_str)
+    if not p.is_file():
+        return vals
+    for raw in p.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.rstrip("\\r")
+        if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+            v = v[1:-1]
+        vals[k] = v
+    return vals
+
+def split_compose(rest):
+    env_file = ""
+    project = "a770-builder"
+    files = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--env-file" and i + 1 < len(rest):
+            env_file = rest[i + 1]
+            i += 2
+        elif a.startswith("--env-file="):
+            env_file = a.split("=", 1)[1]
+            i += 1
+        elif a == "-p" and i + 1 < len(rest):
+            project = rest[i + 1]
+            i += 2
+        elif a == "-f" and i + 1 < len(rest):
+            files.append(rest[i + 1])
+            i += 2
+        else:
+            break
+    return env_file, project, files, rest[i:]
+
+def match_cid(cid):
+    for c in state["containers"]:
+        if c["id"] == cid or c.get("name") == cid or (len(cid) >= 4 and c["id"].startswith(cid)):
+            return c
+    return None
+
+if args[:2] == ["compose", "version"]:
+    print("Docker Compose version v2.30.0")
+    sys.exit(0)
+
+if args and args[0] == "compose":
+    env_file, project, files, tail = split_compose(args[1:])
+    cmd = tail[0] if tail else ""
+    ef_vals = parse_env_file(env_file)
+    def eff(var):
+        return os.environ.get(var, "") or ef_vals.get(var, "")
+
+    if cmd in ("ps", "down"):
+        img = eff("A770B_LLAMA_IMAGE")
+        if not img:
+            print('service "llama" has neither an image nor a build context specified', file=sys.stderr)
+            sys.exit(1)
+        rgid, vgid = eff("A770B_RENDER_GID"), eff("A770B_VIDEO_GID")
+        if not rgid or not vgid or rgid == vgid:
+            print(f"invalid group_add GIDs: render={{rgid!r}} video={{vgid!r}}", file=sys.stderr)
+            sys.exit(1)
+        joined = ",".join(files)
+        if cmd == "ps":
+            show_all = "--all" in tail or "-a" in tail
+            for c in state["containers"]:
+                if c.get("project") != project:
+                    continue
+                if c.get("files") and files and c["files"] != joined:
+                    continue
+                if not show_all and not c.get("running"):
+                    continue
+                print(c["id"])
+            sys.exit(0)
+        if cmd == "down":
+            kept = []
+            for c in state["containers"]:
+                same_proj = c.get("project") == project
+                same_files = (not c.get("files")) or (not files) or (c["files"] == joined)
+                if same_proj and same_files:
+                    continue
+                kept.append(c)
+            state["containers"] = kept
+            save()
+            sys.exit(0)
+
+    if cmd in ("up", "run"):
+        img = eff("A770B_LLAMA_IMAGE")
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(f"COMPOSE_CMD {{cmd}} A770B_LLAMA_IMAGE={{img}}\\n")
+        if not img or img == "a770-builder/teardown-placeholder:unused":
+            print(f"refusing {{cmd}}: invalid A770B_LLAMA_IMAGE={{img!r}}", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
+
+    sys.exit(0)
+
+if args[:2] == ["image", "inspect"]:
+    print({DIGEST_A!r})
+    sys.exit(0)
+
+if args and args[0] == "ps":
+    show_all = any(a == "--all" or (a.startswith("-") and not a.startswith("--") and "a" in a) for a in args[1:])
+    no_trunc = "--no-trunc" in args[1:]
+    want_labels = {{}}
+    i = 1
+    while i < len(args):
+        a = args[i]
+        if a == "--filter" and i + 1 < len(args) and args[i + 1].startswith("label="):
+            k, v = args[i + 1][len("label="):].split("=", 1)
+            want_labels[k] = v
+            i += 2
+            continue
+        i += 1
+    for c in state["containers"]:
+        if not show_all and not c.get("running"):
+            continue
+        clbls = c.get("labels") or {{}}
+        if any(clbls.get(k) != v for k, v in want_labels.items()):
+            continue
+        print(c["id"] if no_trunc else c["id"][:12])
+    sys.exit(0)
+
+if args and args[0] == "inspect":
+    fmt = ""
+    if "-f" in args:
+        idx = args.index("-f")
+        if idx + 1 < len(args):
+            fmt = args[idx + 1]
+    cid = args[-1]
+    c = match_cid(cid)
+    if c is None:
+        print(f"Error: No such object: {{cid}}", file=sys.stderr)
+        sys.exit(1)
+    lbl_m = re.search(r'index \\.Config\\.Labels "([^"]+)"', fmt)
+    if lbl_m:
+        print((c.get("labels") or {{}}).get(lbl_m.group(1), ""))
+    elif "{{{{.Id}}}}" in fmt:
+        print(c["id"])
+    elif "{{{{.Name}}}}" in fmt:
+        print("/" + c.get("name", "a770-builder-llama-1"))
+    elif "{{{{.Image}}}}" in fmt:
+        print(c.get("image", ""))
+    elif "{{{{.State.Running}}}}" in fmt:
+        print("true" if c.get("running") else "false")
+    elif "{{{{.State.Pid}}}}" in fmt:
+        print(str(c.get("pid", "0")) if c.get("running") else "0")
+    else:
+        print("")
+    sys.exit(0)
+
+if args and args[0] == "logs":
+    print("server log line")
+    sys.exit(0)
+
+sys.exit(0)
+'''
+    docker_bin = bin_dir / "docker"
+    docker_bin.write_text(docker_py, encoding="utf-8")
+    docker_bin.chmod(docker_bin.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    _write_fake_bin(bin_dir, "curl", 'echo \'{"ok": true}\'; exit 0')
+    _write_fake_bin(bin_dir, "pgrep", "exit 0")
+    _write_fake_bin(
+        bin_dir,
+        "uv",
+        'if [ "${1:-}" = "--version" ]; then echo "uv 0.13.4"; fi; exit 0',
+    )
+    _write_fake_bin(
+        bin_dir,
+        "opencode",
+        'if [ "${1:-}" = "--version" ]; then echo "1.19.6"; fi; exit 0',
+    )
+    _write_fake_bin(bin_dir, "bwrap", "exit 0")
+    _write_fake_bin(bin_dir, "socat", "exit 0")
+    _write_fake_bin(
+        bin_dir,
+        "nvtop",
+        'echo \'[{"device_name": "Intel Arc DG2", "mem_total": 17179869184, "mem_used": 0, "mem_free": 17179869184}]\'',
+    )
+    return bin_dir, log_path, state_path
+
+
+@pytest.mark.parametrize("lock_mode", ["corrupt", "missing"])
+def test_lock_owned_teardown_and_status_succeed_while_exec_fails_closed(
+    tmp_path: Path, lock_mode: str
+) -> None:
+    compose_file = ROOT / "compose" / "a770-vulkan.yaml"
+    other_wt_dir = tmp_path / "other-worktree"
+    other_wt_dir.mkdir()
+    other_yaml = other_wt_dir / "a770-vulkan.yaml"
+    shutil.copy2(compose_file, other_yaml)
+
+    main_cid = "b" * 64
+    other_cid = "c" * 64
+    containers = [
+        {
+            "id": main_cid,
+            "name": "a770-builder-llama-1",
+            "project": "a770-builder",
+            "service": "llama",
+            "files": str(compose_file),
+            "running": True,
+            "pid": 4242,
+            "image": DIGEST_A,
+            "labels": {
+                "com.docker.compose.project": "a770-builder",
+                "com.docker.compose.service": "llama",
+                "com.docker.compose.project.config_files": str(compose_file),
+            },
+        },
+        {
+            "id": other_cid,
+            "name": "a770-builder-llama-2",
+            "project": "a770-builder",
+            "service": "llama",
+            "files": str(other_yaml),
+            "running": True,
+            "pid": 4343,
+            "image": DIGEST_B,
+            "labels": {
+                "com.docker.compose.project": "a770-builder",
+                "com.docker.compose.service": "llama",
+                "com.docker.compose.project.config_files": str(other_yaml),
+            },
+        },
+    ]
+    bin_dir, docker_log, state_path = _make_strict_lock_owned_docker(tmp_path, containers)
+
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "sample.gguf").write_text("gguf\n", encoding="utf-8")
+
+    # Lock-owned host: compose/*.env carries DRM/GIDs but omits A770B_LLAMA_IMAGE.
+    compose_env = tmp_path / "vulkan.env"
+    compose_env.write_text(
+        "A770B_DRM_CARD=/dev/dri/card0\n"
+        "A770B_DRM_RENDER=/dev/dri/renderD128\n"
+        "A770B_RENDER_GID=105\n"
+        "A770B_VIDEO_GID=39\n",
+        encoding="utf-8",
+    )
+
+    env = _clean_base_env(tmp_path, bin_dir)
+    env.update(
+        {
+            "A770B_SERVE": "compose",
+            "A770B_CARD_MODE": "inference",
+            "A770B_MODELS": str(models),
+            "A770B_GPU_MATCH": "DG2",
+            "A770B_VRAM_CAP_GIB": "15.3",
+            "A770B_MIN_AVAIL_MB": "1",
+            "A770B_API_KEY_FILE": str(tmp_path / "api.key"),
+            "A770B_COMPOSE_FILE": str(compose_file),
+            "A770B_COMPOSE_ENV_FILE": str(compose_env),
+            "A770B_COMPOSE_PROJECT": "a770-builder",
+            "A770B_SERVED_BACKEND": "vulkan",
+            "A770B_DOCKER": "docker",
+            "A770B_HOST": "127.0.0.1",
+            "A770B_PORT": "9",
+            "A770B_PROFILES_FILE": "",
+        }
+    )
+    assert "A770B_LLAMA_IMAGE" not in env
+
+    data_dir = Path(env["A770B_DATA"])
+    logs_dir = data_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    if lock_mode == "corrupt":
+        (data_dir / "engines.lock.json").write_text("{corrupt", encoding="utf-8")
+    else:
+        assert not (data_dir / "engines.lock.json").exists()
+
+    ownership_files = [
+        logs_dir / "llamacpp-a770.cid",
+        logs_dir / "llamacpp-a770.invocation",
+        logs_dir / "llamacpp-a770.pid",
+        logs_dir / "llamacpp-a770.model",
+        logs_dir / "live-backend.json",
+    ]
+    (logs_dir / "llamacpp-a770.cid").write_text(main_cid + "\n", encoding="utf-8")
+    (logs_dir / "llamacpp-a770.invocation").write_text("inv-lock-owned\n", encoding="utf-8")
+    (logs_dir / "llamacpp-a770.pid").write_text("999999\n", encoding="utf-8")
+    (logs_dir / "llamacpp-a770.model").write_text("/models/sample.gguf\n8192\n", encoding="utf-8")
+    (logs_dir / "live-backend.json").write_text("{}\n", encoding="utf-8")
+
+    # 1. status reports running container <cid> (not "not running").
+    status_res = subprocess.run(
+        ["bash", str(SERVE_COMPOSE_SH), "status"],
+        env=env,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert status_res.returncode == 0, status_res.stdout + status_res.stderr
+    assert f"running container {main_cid}" in status_res.stdout
+    assert "not running" not in status_res.stdout
+
+    # 2. guard.sh compose_project_running returns 0 while running.
+    running_before = subprocess.run(
+        ["bash", "-c", '. harness/env.sh; . harness/guard.sh; compose_project_running'],
+        env=env,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert running_before.returncode == 0, running_before.stderr
+
+    # 3. stop tears down both the main container and the other worktree's container, and clears ownership.
+    stop_res = subprocess.run(
+        ["bash", str(SERVE_COMPOSE_SH), "stop"],
+        env=env,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert stop_res.returncode == 0, stop_res.stdout + stop_res.stderr
+    for path in ownership_files:
+        assert not path.exists(), f"ownership file lingered: {path}"
+    remaining = json.loads(state_path.read_text(encoding="utf-8"))["containers"]
+    assert remaining == []
+    stop_log = docker_log.read_text(encoding="utf-8").splitlines()
+    assert any(str(other_yaml) in ln and " down" in f" {ln} " for ln in stop_log), stop_log
+
+    # 4. guard.sh compose_project_running returns 1 after stop.
+    running_after = subprocess.run(
+        ["bash", "-c", '. harness/env.sh; . harness/guard.sh; compose_project_running'],
+        env=env,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert running_after.returncode == 1, running_after.stderr
+
+    # 5. gate, start, and bench still fail closed with exit 2 and never receive placeholder values.
+    for cmd in (
+        ["gate"],
+        ["bench", "--", "-m", "/models/sample.gguf"],
+        ["start", "sample.gguf", "8192"],
+    ):
+        docker_log.write_text("", encoding="utf-8")
+        res = subprocess.run(
+            ["bash", str(SERVE_COMPOSE_SH), *cmd],
+            env=env,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 2, (lock_mode, cmd, res.stdout, res.stderr)
+        assert "teardown-placeholder" not in (res.stdout + res.stderr)
+        log_text = docker_log.read_text(encoding="utf-8")
+        assert "COMPOSE_CMD up" not in log_text, (cmd, log_text)
+        assert "COMPOSE_CMD run" not in log_text, (cmd, log_text)
+        assert "teardown-placeholder" not in log_text, (cmd, log_text)
