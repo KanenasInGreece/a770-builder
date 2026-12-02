@@ -31,6 +31,7 @@ A770B_PROJECT="${A770B_PROJECT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 _a770b_load(){ [ -f "$1" ] && { set -a; . "$1"; set +a; }; return 0; }
 # Values set by the caller win over files. Each exported A770B_ variable is saved whole by name, so a value that holds a
 # newline is quoted as one word and no line inside it is ever evaluated on its own.
+# Exported A770B_IMAGE_SOURCE and A770B_IMAGE_SOURCE_VAR stay intact across env.sh so child processes skip duplicate notices.
 _caller_exported=()
 for _caller_name in "${!A770B_@}"; do
   [ "${!_caller_name@a}" != x ] || _caller_exported+=("$_caller_name")

@@ -1793,7 +1793,7 @@ def test_export_preserves_row_identity_fields_and_absent_stays_valid(kit_env, tm
         ],
     }
     rich_row["engine_tested"] = {
-        "recipe": "llamacpp-vulkan",
+        "recipe": "llama-vulkan",
         "build": "b10920",
         "commit": "eafe15a5e",
         "base_digest": "sha256:" + ("b" * 64),
@@ -1864,7 +1864,7 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
             {"path": "second.gguf", "bytes": 200, "sha256": "b" * 64, "local_path": "local-second.gguf"},
         ],
     }
-    row["engine_tested"] = {"recipe": "llamacpp-vulkan", "build": "b12855"}
+    row["engine_tested"] = {"recipe": "llama-vulkan", "build": "b12855"}
     row["image_options"] = {"unset": ["GGML_VK_DISABLE_COOPMAT"]}
     profiles_file = tmp_path / "profiles.json"
     profiles_file.write_text(json.dumps(_wrap(row, "sample-gated")))
@@ -1959,7 +1959,7 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
 
     # 5. Build number matches ("b10920" vs "10920 (eafe15a5e)") but commit contradicts -> engine_tested omitted.
     commit_row = _min_row("llama.cpp")
-    commit_row["engine_tested"] = {"recipe": "llamacpp-vulkan", "build": "b10920", "commit": "abcdef1"}
+    commit_row["engine_tested"] = {"recipe": "llama-vulkan", "build": "b10920", "commit": "abcdef1"}
     commit_profiles = tmp_path / "commit-profiles.json"
     commit_profiles.write_text(json.dumps(_wrap(commit_row, "sample-commit-mismatch")))
     commit_plan = ql.build_plan([

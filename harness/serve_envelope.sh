@@ -39,3 +39,20 @@ old_trust_image() {
   esac
   return 1
 }
+
+# resolve_serve_image <backend> [engine] [row_recipe] [row_vllm_image] — resolve image via engine_state.py.
+# Exports nothing on its own; sets A770B_RESOLVED_IMAGE_* in the caller's shell.
+resolve_serve_image() {
+  local backend="$1" engine="${2:-}" row_recipe="${3:-}" row_vllm="${4:-}" lines
+  if ! lines=$(python3 -B "$A770B_PROJECT/harness/engine_state.py" resolve-image \
+      --backend "$backend" \
+      --engine "$engine" \
+      --recipe "$row_recipe" \
+      --row-vllm-image "$row_vllm" \
+      --data-dir "${A770B_DATA:-}" \
+      --compose-env-file "${A770B_COMPOSE_ENV_FILE:-}" \
+      --shell); then
+    return 2
+  fi
+  eval "$lines"
+}

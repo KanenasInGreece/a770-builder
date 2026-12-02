@@ -162,11 +162,71 @@ def test_a_vllm_rows_own_image_replaces_the_default_one(host):
     own = [n for n, r in rows.items() if r["backend"] == "vllm" and r.get("vllm_image")]
     default = [n for n, r in rows.items() if r["backend"] == "vllm" and not r.get("vllm_image")]
     assert own and default
-    report = host.report(A770B_CARD="b70", A770B_CARD_MODE="inference",
-                         A770B_VLLM_IMAGE=f"example.invalid/vllm@sha256:{REFUSED}")
+    (host.project / "compose" / "vllm.env").write_text(
+        f"A770B_VLLM_IMAGE=example.invalid/vllm@sha256:{REFUSED}\n", encoding="utf-8"
+    )
+    report = host.report(A770B_CARD="b70", A770B_CARD_MODE="inference")
     reasons = {r["profile"]: r["engine_reasons"] for r in report["profiles"]["weights_missing"]}
     assert not any("serve refuses it" in r for n in own for r in reasons[n])
     assert all(any("serve refuses it" in r for r in reasons[n]) for n in default)
+
+
+def test_explicit_vllm_env_image_beats_row_image(host):
+    rows = json.loads((ROOT / "config" / "registry" / "b70.inference.json").read_text(encoding="utf-8"))["profiles"]
+    own = [n for n, r in rows.items() if r["backend"] == "vllm" and r.get("vllm_image")]
+    assert own
+    report = host.report(A770B_CARD="b70", A770B_CARD_MODE="inference",
+                         A770B_VLLM_IMAGE=f"example.invalid/vllm@sha256:{REFUSED}")
+    reasons = {r["profile"]: r["engine_reasons"] for r in report["profiles"]["weights_missing"]}
+    assert all(any("serve refuses it" in r for r in reasons[n]) for n in own)
+
+
+def test_engines_lock_makes_engine_usable_without_compose_env_and_creates_no_files(host):
+    sys.path.insert(0, str(ROOT / "harness"))
+    import engine_state
+
+    host.weights(ROWS[QWEN]["model"])
+    data_dir = Path(host.env["A770B_DATA"])
+    engine_state.update_lock(
+        data_dir,
+        lambda doc: {
+            **doc,
+            "recipes": {
+                "llama-vulkan": {
+                    "active_build": "b1",
+                    "builds": {
+                        "b1": {
+                            "channel": "latest",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": True,
+                            "image_id": "sha256:" + ("e" * 64),
+                        }
+                    },
+                }
+            },
+        },
+        recipes=engine_state.known_recipes(),
+    )
+    before = host.snapshot()
+    report = host.report(A770B_LLAMA_IMAGE="")
+    assert host.snapshot() == before
+    assert engine(report, "llama.cpp", "vulkan") == {
+        "engine": "llama.cpp", "backend": "vulkan", "usable": True, "reasons": []}
+    assert names(report, "runnable") == [QWEN]
+
+
+def test_corrupt_engines_lock_fails_closed_in_report(host):
+    host.weights(ROWS[QWEN]["model"])
+    data_dir = Path(host.env["A770B_DATA"])
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "engines.lock.json").write_text("{corrupt", encoding="utf-8")
+    report = host.report(A770B_LLAMA_IMAGE="")
+    vk = engine(report, "llama.cpp", "vulkan")
+    assert not vk["usable"]
+    assert any("engines.lock.json.bak" in r and "local-build.sh engine build llama-vulkan" in r for r in vk["reasons"])
+    unusable = {r["profile"]: r["reasons"] for r in report["profiles"]["engine_unusable"]}
+    assert QWEN in unusable
+    assert any("engines.lock.json.bak" in r and "local-build.sh engine build llama-vulkan" in r for r in unusable[QWEN])
 
 
 @pytest.mark.parametrize("env", [

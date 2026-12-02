@@ -23,6 +23,8 @@ from pathlib import Path
 HARNESS = Path(__file__).resolve().parent
 sys.path.insert(0, str(HARNESS))
 
+import engine_state  # noqa: E402
+
 ENGINES = (("llama.cpp", "vulkan"), ("llama.cpp", "sycl"), ("vllm", "vllm"), ("sglang", "sglang"),
            ("strata", "strata"))
 IMAGE_VAR = {"vulkan": "A770B_LLAMA_IMAGE", "sycl": "A770B_LLAMA_IMAGE", "vllm": "A770B_VLLM_IMAGE",
@@ -40,15 +42,21 @@ SCAN_DEPTH = 4
 
 
 def read_records(stream):
-    host = {"settings": {}, "profiles": [], "envelopes": {}, "note": ""}
+    host = {"settings": {}, "profiles": [], "envelopes": {}, "env_values": {}, "note": ""}
     for line in stream:
         kind, *rest = line.rstrip("\n").split("\t")
         if kind == "setting" and len(rest) == 2:
             host["settings"][rest[0]] = rest[1]
         elif kind == "note" and rest:
             host["note"] = rest[0]
-        elif kind == "profile" and len(rest) == 5:
-            host["profiles"].append(dict(zip(("name", "engine", "backend", "model", "image"), rest)))
+        elif kind == "env_value" and len(rest) == 2:
+            host["env_values"][rest[0]] = rest[1]
+        elif kind == "profile" and len(rest) in (5, 6):
+            if len(rest) == 5:
+                rest.append("")
+            host["profiles"].append(
+                dict(zip(("name", "engine", "backend", "model", "image", "recipe"), rest))
+            )
         elif kind == "envelope" and len(rest) == 3:
             host["envelopes"][rest[0]] = {"compose": rest[1], "env_file": rest[2], "values": {}}
         elif kind == "value" and len(rest) == 3 and rest[0] in host["envelopes"]:
@@ -332,13 +340,48 @@ def build_report(host):
         runtime.append(_remote_runtime(docker))
     images = Images(docker)
     common = common_problems(settings)
+    engines_file = settings.get("A770B_ENGINES_FILE") or (
+        str(Path(settings["A770B_PROJECT"]) / "config" / "engines.json")
+        if settings.get("A770B_PROJECT")
+        else None
+    )
+    data_dir = settings.get("A770B_DATA", "")
+    env_values = host.get("env_values")
+    if env_values:
+        explicit_env = {k: v for k, v in env_values.items() if v}
+    else:
+        explicit_env = {}
+        for be, envelope in host["envelopes"].items():
+            var = IMAGE_VAR.get(be, "")
+            val = (envelope.get("values") or {}).get(var, "")
+            if not var or not val:
+                continue
+            env_file = envelope.get("env_file", "")
+            if env_file and Path(env_file).is_file():
+                if val != engine_state.read_compose_env_var(env_file, var):
+                    explicit_env[var] = val
+            else:
+                explicit_env[var] = val
 
-    def image_problem(backend, row_image=""):
+    def image_problem(backend, row_image="", row_recipe="", engine=""):
         envelope = host["envelopes"].get(backend, {"env_file": "", "values": {}})
         values = dict(envelope["values"])
-        # As serve does, a row's own image takes the place of A770B_VLLM_IMAGE for that start.
-        if row_image:
-            values["A770B_VLLM_IMAGE"] = row_image
+        try:
+            resolved = engine_state.resolve_image(
+                backend,
+                data_dir=data_dir,
+                compose_env_file=envelope["env_file"],
+                engine=engine,
+                row_recipe=row_recipe,
+                row_vllm_image=row_image,
+                env=explicit_env,
+                engines_file=engines_file,
+            )
+        except engine_state.EngineStateError as exc:
+            return [str(exc)]
+        # env > lock > row > legacy decides the active backend's image without letting
+        # a row image override an explicit environment setting.
+        values[IMAGE_VAR[backend]] = resolved["image"]
         # serve's trust gate refuses a start when any of the three names a refused image, selected or not.
         found = [images.refused_name(values.get(var, "")) for var in dict.fromkeys(IMAGE_VAR.values())]
         found = [problem for problem in found if problem]
@@ -374,7 +417,9 @@ def build_report(host):
                 reasons += [refused] if refused else []
                 row_problems["strata"].append(reasons)
         else:
-            reasons = container[backend] + image_problem(backend, row["image"])
+            reasons = container[backend] + image_problem(
+                backend, row["image"], row.get("recipe", ""), engine
+            )
             row_problems[backend].append(reasons)
         entry = {"profile": name, "engine": engine, "backend": backend, "model": model}
         if missing:
