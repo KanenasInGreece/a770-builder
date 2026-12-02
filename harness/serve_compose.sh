@@ -43,6 +43,15 @@ _compose(){
   [ -f "$OVERRIDE" ] && files+=(-f "$OVERRIDE")
   "$A770B_DOCKER" compose "${envf[@]}" -p "$A770B_COMPOSE_PROJECT" "${files[@]}" "$@"
 }
+
+# _compose_query <subcommand…> — read-only/teardown compose invocation (ps, down) routed
+# through compose_interp_exec so missing lock/env vars never block status or teardown.
+_compose_query(){
+  local -a envf=() files=(-f "$A770B_COMPOSE_FILE")
+  [ -f "$A770B_COMPOSE_ENV_FILE" ] && envf=(--env-file "$A770B_COMPOSE_ENV_FILE")
+  [ -f "$OVERRIDE" ] && files+=(-f "$OVERRIDE")
+  compose_interp_exec "${envf[@]}" -p "$A770B_COMPOSE_PROJECT" "${files[@]}" "$@"
+}
 # _apply_contract <engine> [extra…] — refuse a forbidden extra, then print the applied flags, one per line.
 # The words come from profiling_contract.py. A duplicate of an applied flag is refused there too.
 _apply_contract(){
@@ -475,7 +484,7 @@ _container_host_pid(){
   # always returns 0: the caller reads the (possibly empty) stdout, and a non-zero status here would abort the
   # caller under `set -e` before its own guard could run
   local cid="${1:-${CREATED_CID:-}}" p
-  [ -n "$cid" ] || cid=$(_compose ps -q "$CONTAINER" 2>/dev/null || true)
+  [ -n "$cid" ] || cid=$(_compose_query ps -q "$CONTAINER" 2>/dev/null || true)
   [ -n "$cid" ] || return 0
   p=$("$A770B_DOCKER" inspect -f '{{.State.Pid}}' "$cid" 2>/dev/null || true)
   if [ -n "$p" ] && [ "$p" != 0 ]; then printf '%s\n' "$p"; fi   # a dead container reports pid 0, not a live server
@@ -491,7 +500,7 @@ _serve_log_ids(){
     [ -n "$id" ] || continue
     seen="$seen$id "
     printf '%s\n' "$id"
-  done < <(_compose ps --all -q "$CONTAINER" 2>/dev/null || true)
+  done < <(_compose_query ps --all -q "$CONTAINER" 2>/dev/null || true)
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     [ -n "$(_pid_if_running "$id" || true)" ] || continue
@@ -566,7 +575,7 @@ _down_other_worktree_llama(){
       echo "⛔ compose down failed — a project container has no compose file" >&2
       return 3
     fi
-    if ! "$A770B_DOCKER" compose -p "$A770B_COMPOSE_PROJECT" "${fargs[@]}" down; then
+    if ! compose_interp_exec -p "$A770B_COMPOSE_PROJECT" "${fargs[@]}" down; then
       echo "⛔ compose down failed — the card is NOT free" >&2
       return 3
     fi
@@ -824,13 +833,9 @@ _resolve_active_image(){
 case "${1:-}" in
   stop)
     card_lock
-    # compose interpolates the sglang volume on ps and on down. An empty host side is `: /models/…:ro`.
-    if [ -z "${A770B_SGLANG_MODEL_DIR:-}" ]; then
-      export A770B_SGLANG_MODEL_DIR=.
-    fi
     _keep_serve_log
     # a compose error is not a stop: the pidfile and the sidecar stay while the container may still be up
-    if ! _compose down >/dev/null; then
+    if ! _compose_query down >/dev/null; then
       echo "⛔ compose down failed — the card is NOT free" >&2
       exit 3
     fi
@@ -910,7 +915,7 @@ case "${1:-}" in
     echo "stopped container $_target_cid"
     exit 0;;
   status)
-    cid=$(_compose ps -q "$CONTAINER" 2>/dev/null || true)
+    cid=$(_compose_query ps -q "$CONTAINER" 2>/dev/null || true)
     if [ -n "$cid" ]; then
       echo "running container $cid · $(head -n 1 "$MARK" 2>/dev/null)"
       a770b_curl -s "http://$A770B_HOST:$A770B_PORT/v1/models" | head -c 200; echo
@@ -1084,7 +1089,7 @@ _strata_rc=0
 python3 "$(dirname "$0")/strata_managed.py" id >/dev/null || _strata_rc=$?
 [ "$_strata_rc" = 1 ] || { echo "⛔ stop managed Strata before starting a builder container" >&2; exit 3; }
 _keep_serve_log
-if ! _compose down >/dev/null; then
+if ! _compose_query down >/dev/null; then
   echo "⛔ compose down failed — the card is NOT free; prior ownership files retained" >&2
   exit 3
 fi

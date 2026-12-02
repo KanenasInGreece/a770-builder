@@ -685,6 +685,84 @@ _pid_if_running(){
   if [ -n "$p" ] && [ "$p" != 0 ]; then printf '%s\n' "$p"; fi
 }
 
+# _compose_envfile_has_val <env_file> <var> — true when env_file is a regular file and its
+# last <var>= line is non-empty after stripping \r and matching outer quotes.
+_compose_envfile_has_val(){
+  local env_file="${1:-}" var="${2:-}" line val
+  [ -n "$env_file" ] && [ -f "$env_file" ] && [ -n "$var" ] || return 1
+  case "$var" in
+    *[!A-Za-z0-9_]*) return 1 ;;
+  esac
+  line=$(grep -E "^[[:space:]]*${var}=" "$env_file" | tail -n 1 || true)
+  [ -n "$line" ] || return 1
+  val="${line#*=}"
+  val="${val//$'\r'/}"
+  case "$val" in
+    \"*\") val="${val#\"}"; val="${val%\"}" ;;
+    \'*\') val="${val#\'}"; val="${val%\'}" ;;
+  esac
+  [ -n "$val" ]
+}
+
+# compose_interp_exec <docker-compose args...> — ONLY for read-only/teardown compose calls
+# (ps, down); never use for up or run. Exports interpolation fallbacks in a subshell when
+# unset in both the environment and any --env-file so the caller's shell is never mutated.
+compose_interp_exec(){
+  local _env_file="" _arg _next_is_env=0 _pair _var _fallback
+  for _arg in "$@"; do
+    if [ "$_next_is_env" = 1 ]; then
+      _env_file="$_arg"
+      _next_is_env=0
+      continue
+    fi
+    case "$_arg" in
+      --env-file) _next_is_env=1 ;;
+      --env-file=*) _env_file="${_arg#--env-file=}" ;;
+    esac
+  done
+  (
+    for _pair in \
+      "A770B_LLAMA_IMAGE=a770-builder/teardown-placeholder:unused" \
+      "A770B_VLLM_IMAGE=a770-builder/teardown-placeholder:unused" \
+      "A770B_SGLANG_IMAGE=a770-builder/teardown-placeholder:unused" \
+      "A770B_RENDER_GID=65533" \
+      "A770B_VIDEO_GID=65532" \
+      "A770B_CONTAINER_UID=1000" \
+      "A770B_CONTAINER_GID=1000" \
+      "A770B_MODELS=." \
+      "A770B_API_KEY_FILE=/dev/null" \
+      "A770B_PORT=7890" \
+      "A770B_DRM_CARD=/dev/null" \
+      "A770B_DRM_RENDER=/dev/null" \
+      "A770B_SGLANG_CARD_NODE=/dev/null" \
+      "A770B_SGLANG_RENDER_NODE=/dev/null" \
+      "A770B_VK_DEVICE_SELECT=0:0" \
+      "A770B_ONEAPI_DEVICE_SELECTOR=level_zero:gpu" \
+      "A770B_BY_PATH_DIR=." \
+      "A770B_SGLANG_MODEL_DIR=." \
+      "A770B_SGLANG_MODEL_NAME=model" \
+      "A770B_SGLANG_PACK=." \
+      "A770B_SGLANG_PLUGIN=." \
+      "A770B_SGLANG_NVTIER=." \
+      "A770B_SGLANG_MOE_PY=." \
+      "A770B_SGLANG_MOE_SO=." \
+      "A770B_SGLANG_QSA_SO=." \
+      "A770B_SGLANG_HC=." \
+      "A770B_SGLANG_N107QSA=." \
+      "A770B_SGLANG_QSA_BASE=." \
+      "A770B_SGLANG_QSA_OVERLAY=." \
+      "A770B_SGLANG_TCACHE=."
+    do
+      _var="${_pair%%=*}"
+      _fallback="${_pair#*=}"
+      if [ -z "${!_var:-}" ] && ! _compose_envfile_has_val "$_env_file" "$_var"; then
+        export "$_var=$_fallback"
+      fi
+    done
+    exec "$A770B_DOCKER" compose "$@"
+  )
+}
+
 # compose_project_pids — the host pids of the compose project's running containers, one per line (empty when none,
 # when docker is absent, or when the envelope does not exist). A container shares the host PID namespace, so its
 # llama-server shows up in pgrep; these pids are what budget_gate subtracts to tell its OWN container from a foreign
@@ -700,7 +778,7 @@ compose_project_pids(){
     [ -n "$id" ] || continue
     seen="$seen$id "
     _pid_if_running "$id"
-  done < <("$A770B_DOCKER" compose -p "$A770B_COMPOSE_PROJECT" "${files[@]}" ps -q 2>/dev/null || true)
+  done < <(compose_interp_exec -p "$A770B_COMPOSE_PROJECT" "${files[@]}" ps -q 2>/dev/null || true)
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     case "$seen" in *" $id "*) continue ;; esac

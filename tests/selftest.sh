@@ -509,7 +509,7 @@ fi
 u8="$t/u8"; mkdir -p "$u8/refused/live/deep" "$u8/good" "$u8/proj/harness" "$u8/proj/config" "$u8/proj/inside/deep"
 echo "witness" > "$u8/refused/live/deep/witness.txt"
 echo "witness" > "$u8/proj/inside/deep/witness.txt"
-cp "$here/harness/profiles.py" "$u8/proj/harness/profiles.py"
+cp "$here/harness/profiles.py" "$here/harness/profiling_contract.py" "$here/harness/live_backend.py" "$here/harness/compose_override.py" "$u8/proj/harness/"
 mkdir -p "$u8/proj/config/registry"
 cp "$here/config/registry/a770.display.json" "$u8/proj/config/registry/a770.display.json"
 cp "$here/config/cards.json" "$u8/proj/config/cards.json"
@@ -524,6 +524,8 @@ u8b=$(A770B_PROFILES_FILE="$ku3_profiles/a770.display.json" A770B_PROJECT="$u8/p
       bash "$here/harness/run_suite.sh" qwen35-9b-q4km-vulkan "$u8/proj/inside" --suite "$ku3/suite.json" --fresh 2>&1); u8b_rc=$?
 if [ ! -f "$u8/proj/inside/deep/witness.txt" ]; then echo "FAIL policy: run_suite.sh --fresh DELETED a seat inside the harness's own project directory before refusing it"; fail=1
 elif [ "$u8b_rc" != 2 ]; then echo "FAIL policy: a seat inside A770B_PROJECT was not refused (rc=$u8b_rc)"; printf '%s\n' "$u8b" | tail -5; fail=1
+elif ! printf '%s\n' "$u8b" | grep -q 'harness state or the harness itself'; then echo "FAIL policy: a seat inside A770B_PROJECT exited 2 without guard_path_policy's refusal"; printf '%s\n' "$u8b" | tail -5; fail=1
+elif printf '%s\n' "$u8b" | grep -Eq 'registry .* is invalid'; then echo "FAIL policy: a seat inside A770B_PROJECT failed on registry load before guard_path_policy"; printf '%s\n' "$u8b" | tail -5; fail=1
 else echo "ok   policy: a seat inside the harness's own project directory keeps its contents and is refused"; fi
 # 2b. ancestor of A770B_REFUSE (bidirectional overlap), with --fresh
 mkdir -p "$u8/anc/deep/live"
