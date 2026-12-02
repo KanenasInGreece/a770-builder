@@ -25,6 +25,7 @@ import time
 
 import profiling_contract
 import prompt_budget
+from compose_override import IMAGE_OPTION_ENV_ALLOWLIST
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
@@ -3104,10 +3105,14 @@ _SECRET_NAME = re.compile(
 
 
 def iter_forward_env():
-    """PATH, HOME, and A770B_* except a secret name that is not a file path."""
+    """PATH, HOME, A770B_*, and allow-listed image-option env vars except non-file secrets."""
     chosen = []
     for name in os.environ:
-        if name not in ("PATH", "HOME") and not name.startswith("A770B_"):
+        if (
+            name not in ("PATH", "HOME")
+            and name not in IMAGE_OPTION_ENV_ALLOWLIST
+            and not name.startswith("A770B_")
+        ):
             continue
         if name.endswith("_FILE"):
             chosen.append(name)

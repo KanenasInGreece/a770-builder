@@ -338,15 +338,6 @@ _sglang_keyed(){
   echo "↻ the running SGLang server is not closed behind the key (${seen:-the check did not run}) — restarting it"
   return 1
 }
-# The sidecar does not name this pid. Keep the container when the mark is this model,
-# this context, and this argv signature, the override file hashes the same, the compose
-# file is this envelope, and /health is ready. A missing mark line or a missing override
-# does not keep. A ladder start writes the pidfile and the mark, and writes the sidecar
-# only when A770B_LIVE_* is set. On that match the sidecar below is rewritten with the
-# requested profile: the name then means this launch, not an identity read off the server.
-# An empty live field or a failed write fails the keep, because the verifier refuses a
-# server this function would otherwise accept.
-# A RAM cap or cgroup that is not part of the argv signature is not part of the match.
 # _serve_signature_matches — verify the mark file, effective signature (including image_options
 # and user-set env vars), and compose override JSON all match the profile about to be served.
 _serve_signature_matches(){
@@ -395,6 +386,15 @@ except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
 ' "$A770B_PROJECT/harness" "$ov") || return 1
   [ "$ov_hash" = "$sig_hash" ]
 }
+# The sidecar does not name this pid. Keep the container when the mark is this model,
+# this context, and this argv signature, the override file hashes the same, the compose
+# file is this envelope, and /health is ready. A missing mark line or a missing override
+# does not keep. A ladder start writes the pidfile and the mark, and writes the sidecar
+# only when A770B_LIVE_* is set. On that match the sidecar below is rewritten with the
+# requested profile: the name then means this launch, not an identity read off the server.
+# An empty live field or a failed write fails the keep, because the verifier refuses a
+# server this function would otherwise accept.
+# A RAM cap or cgroup that is not part of the argv signature is not part of the match.
 _serve_keep_unmarked(){
   local pid cid files part found=0 health_word
   pid=$(_recorded_serve_pid "$PIDF") || return 1

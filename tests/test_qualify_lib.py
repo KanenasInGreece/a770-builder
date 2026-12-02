@@ -1999,3 +1999,72 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
         w.startswith("image_options omitted:")
         for w in json.loads((outside / "result-io.json.todo.json").read_text()).get("warnings", [])
     )
+
+
+def test_forward_env_preserves_image_option_vars_and_user_set_vars(tmp_path, monkeypatch):
+    """forward-env forwards allow-listed image_options vars so systemd jobs keep explicit overrides."""
+    import shlex
+    import shutil
+
+    monkeypatch.setenv("GGML_VK_DISABLE_COOPMAT", "0")
+    monkeypatch.setenv("A770B_USER_SET_VARS", "GGML_VK_DISABLE_COOPMAT")
+    forwarded_unit = dict(ql.iter_forward_env())
+    assert forwarded_unit.get("GGML_VK_DISABLE_COOPMAT") == "0"
+    assert forwarded_unit.get("A770B_USER_SET_VARS") == "GGML_VK_DISABLE_COOPMAT"
+
+    proj = tmp_path / "proj"
+    (proj / "harness").mkdir(parents=True)
+    (proj / "config").mkdir(parents=True)
+    shutil.copy2(os.path.join(PROJECT, "harness", "env.sh"), proj / "harness" / "env.sh")
+
+    home = tmp_path / "home"
+    xdg = tmp_path / "xdg"
+    data = tmp_path / "data"
+    home.mkdir()
+    xdg.mkdir()
+    data.mkdir()
+
+    outer_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(xdg),
+        "A770B_PROJECT": str(proj),
+        "A770B_DATA": str(data),
+        "A770B_CARD": "",
+        "A770B_PROFILES_FILE": "",
+        "A770B_DEFER_DATA_DIRS": "1",
+        "GGML_VK_DISABLE_COOPMAT": "0",
+    }
+    qualify_lib_py = os.path.join(PROJECT, "harness", "qualify_lib.py")
+    outer_cmd = (
+        "set -euo pipefail\n"
+        '. "$A770B_PROJECT/harness/env.sh"\n'
+        f"{shlex.quote(sys.executable)} {shlex.quote(qualify_lib_py)} forward-env\n"
+    )
+    outer = subprocess.run(["bash", "-c", outer_cmd], env=outer_env, capture_output=True, check=False)
+    assert outer.returncode == 0, outer.stderr.decode("utf-8", errors="replace")
+
+    forwarded = {}
+    for entry in outer.stdout.split(b"\0"):
+        if not entry:
+            continue
+        key, val = entry.decode("utf-8").split("=", 1)
+        forwarded[key] = val
+
+    assert forwarded.get("A770B_USER_SET_VARS") == "GGML_VK_DISABLE_COOPMAT"
+    assert forwarded.get("GGML_VK_DISABLE_COOPMAT") == "0"
+
+    child = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'set -euo pipefail\n. "$A770B_PROJECT/harness/env.sh"\n'
+            'printf "%s|%s\\n" "$A770B_USER_SET_VARS" "$GGML_VK_DISABLE_COOPMAT"\n',
+        ],
+        env=forwarded,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert child.returncode == 0, child.stderr
+    assert child.stdout.strip() == "GGML_VK_DISABLE_COOPMAT|0"

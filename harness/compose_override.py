@@ -26,6 +26,7 @@ import tempfile
 from pathlib import Path
 
 IMAGE_OPTION_ENV_ALLOWLIST = frozenset({"GGML_VK_DISABLE_COOPMAT"})
+IMAGE_OPTIONS_KEYS = frozenset({"env", "unset"})
 BACKEND_ENV_DEFAULTS = {"vulkan": {"GGML_VK_DISABLE_COOPMAT": "1"}}
 
 
@@ -48,6 +49,53 @@ def _loads_no_dup(raw: str) -> object:
     return json.loads(raw, object_pairs_hook=_pairs_hook)
 
 
+def image_options_errors(opts: object) -> list[str]:
+    """Validate an image_options dict and return exact error strings, empty if valid."""
+    errors: list[str] = []
+    if not isinstance(opts, dict):
+        return ["image_options must be an object"]
+    for kk in opts.keys():
+        if kk not in IMAGE_OPTIONS_KEYS:
+            errors.append(f"image_options: unknown key {kk}")
+    env_val = opts.get("env")
+    unset_val = opts.get("unset")
+    has_env = False
+    has_unset = False
+    if "env" in opts:
+        if not isinstance(env_val, dict):
+            errors.append("image_options.env must be an object")
+        else:
+            has_env = len(env_val) > 0
+            for ek, ev in env_val.items():
+                if not isinstance(ek, str) or ek not in IMAGE_OPTION_ENV_ALLOWLIST:
+                    errors.append(f"image_options.env key {ek!r} is not allowlisted")
+                if not isinstance(ev, str) or _has_shell_unsafe_chars(ev):
+                    errors.append(
+                        f"image_options.env[{ek!r}] must be a string without NUL or surrogate characters"
+                    )
+    if "unset" in opts:
+        if not isinstance(unset_val, list):
+            errors.append("image_options.unset must be a list")
+        else:
+            has_unset = len(unset_val) > 0
+            seen_unset: set[str] = set()
+            for item in unset_val:
+                if not isinstance(item, str) or item not in IMAGE_OPTION_ENV_ALLOWLIST:
+                    errors.append(f"image_options.unset key {item!r} is not allowlisted")
+                elif item in seen_unset:
+                    errors.append(f"image_options.unset contains duplicate key {item!r}")
+                else:
+                    seen_unset.add(item)
+    if isinstance(env_val, dict) and isinstance(unset_val, list):
+        env_keys = {k for k in env_val if isinstance(k, str)}
+        unset_keys = {k for k in unset_val if isinstance(k, str)}
+        for key in sorted(env_keys & unset_keys):
+            errors.append(f"image_options: key {key!r} cannot appear in both env and unset")
+    if not has_env and not has_unset:
+        errors.append("image_options must include a non-empty env or unset")
+    return errors
+
+
 def parse_image_options(raw) -> tuple[dict[str, str], list[str]]:
     """Parse and validate allow-listed image_options into (env_map, unset_list)."""
     if raw is None or raw == "":
@@ -62,49 +110,13 @@ def parse_image_options(raw) -> tuple[dict[str, str], list[str]]:
     else:
         raise ValueError("image_options must be a JSON string or object")
 
-    if not isinstance(obj, dict):
-        raise ValueError("image_options must be an object")
-    unknown = set(obj.keys()) - {"env", "unset"}
-    if unknown:
-        raise ValueError(f"image_options has unknown keys: {', '.join(sorted(unknown))}")
+    errs = image_options_errors(obj)
+    if errs:
+        raise ValueError(errs[0])
 
-    env_map: dict[str, str] = {}
-    if "env" in obj:
-        env_obj = obj["env"]
-        if not isinstance(env_obj, dict):
-            raise ValueError("image_options.env must be an object")
-        for key, val in env_obj.items():
-            if not isinstance(key, str) or key not in IMAGE_OPTION_ENV_ALLOWLIST:
-                raise ValueError(f"image_options.env key {key!r} is not allowlisted")
-            if not isinstance(val, str) or _has_shell_unsafe_chars(val):
-                raise ValueError(
-                    f"image_options.env[{key!r}] must be a string without NUL or surrogate characters"
-                )
-            env_map[key] = val
-
-    unset_list: list[str] = []
-    if "unset" in obj:
-        unset_obj = obj["unset"]
-        if not isinstance(unset_obj, list):
-            raise ValueError("image_options.unset must be a list")
-        seen: set[str] = set()
-        for item in unset_obj:
-            if not isinstance(item, str) or item not in IMAGE_OPTION_ENV_ALLOWLIST:
-                raise ValueError(f"image_options.unset key {item!r} is not allowlisted")
-            if item in seen:
-                raise ValueError(f"image_options.unset contains duplicate key {item!r}")
-            seen.add(item)
-            unset_list.append(item)
-
-    overlap = set(env_map) & set(unset_list)
-    if overlap:
-        raise ValueError(
-            f"image_options keys cannot appear in both env and unset: {', '.join(sorted(overlap))}"
-        )
-    if not env_map and not unset_list:
-        raise ValueError("image_options must include a non-empty env or unset")
-
-    return dict(sorted(env_map.items())), unset_list
+    env_map = dict(sorted((obj.get("env") or {}).items()))
+    unset_list = list(obj.get("unset") or [])
+    return env_map, unset_list
 
 
 def parse_user_set_vars(raw) -> set[str]:

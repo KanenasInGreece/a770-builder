@@ -72,7 +72,7 @@ _HARNESS_DIR = str(Path(__file__).resolve().parent)
 if _HARNESS_DIR not in sys.path:
     sys.path.insert(0, _HARNESS_DIR)
 
-from compose_override import IMAGE_OPTION_ENV_ALLOWLIST
+import compose_override
 from live_backend import read
 
 try:
@@ -223,7 +223,6 @@ ARTIFACT_TOKENIZER_KEYS = {"repo", "revision", "files"}
 ARTIFACT_PREPARE_KEYS = {"recipe", "inputs", "outputs"}
 ENGINE_TESTED_REQUIRED_KEYS = {"recipe", "build"}
 ENGINE_TESTED_KEYS = ENGINE_TESTED_REQUIRED_KEYS | {"commit", "base_digest"}
-IMAGE_OPTIONS_KEYS = {"env", "unset"}
 
 MODE_LABEL = {
     "display": "Display-safe (`A770B_CARD_MODE=display`, the default)",
@@ -564,48 +563,8 @@ def _validate_image_options(errors: list[str], name: str, prof: dict) -> None:
     """Validate optional row.image_options allowlisted env overrides and unsets."""
     if "image_options" not in prof:
         return
-    opts = prof["image_options"]
-    where = f"{name}: image_options"
-    if not isinstance(opts, dict):
-        errors.append(f"{where} must be an object")
-        return
-    for kk in opts.keys():
-        if kk not in IMAGE_OPTIONS_KEYS:
-            errors.append(f"{where}: unknown key {kk}")
-    env_val = opts.get("env")
-    unset_val = opts.get("unset")
-    has_env = False
-    has_unset = False
-    if "env" in opts:
-        if not isinstance(env_val, dict):
-            errors.append(f"{where}.env must be an object")
-        else:
-            has_env = len(env_val) > 0
-            for ek, ev in env_val.items():
-                if not isinstance(ek, str) or ek not in IMAGE_OPTION_ENV_ALLOWLIST:
-                    errors.append(f"{where}.env key {ek!r} is not allowlisted")
-                if not isinstance(ev, str) or _shell_unsafe_text(ev):
-                    errors.append(f"{where}.env[{ek!r}] must be a string without NUL or surrogate characters")
-    if "unset" in opts:
-        if not isinstance(unset_val, list):
-            errors.append(f"{where}.unset must be a list")
-        else:
-            has_unset = len(unset_val) > 0
-            seen_unset: set[str] = set()
-            for item in unset_val:
-                if not isinstance(item, str) or item not in IMAGE_OPTION_ENV_ALLOWLIST:
-                    errors.append(f"{where}.unset key {item!r} is not allowlisted")
-                elif item in seen_unset:
-                    errors.append(f"{where}.unset contains duplicate key {item!r}")
-                else:
-                    seen_unset.add(item)
-    if isinstance(env_val, dict) and isinstance(unset_val, list):
-        env_keys = {k for k in env_val if isinstance(k, str)}
-        unset_keys = {k for k in unset_val if isinstance(k, str)}
-        for key in sorted(env_keys & unset_keys):
-            errors.append(f"{where}: key {key!r} cannot appear in both env and unset")
-    if not has_env and not has_unset:
-        errors.append(f"{where} must include a non-empty env or unset")
+    for err in compose_override.image_options_errors(prof["image_options"]):
+        errors.append(f"{name}: {err}")
 
 
 def validate(data, *, engines_recipes: dict[str, dict] | None = None) -> list[str]:

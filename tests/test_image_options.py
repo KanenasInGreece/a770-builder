@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -109,6 +110,13 @@ def _base_script_env(tmp_path: Path) -> dict[str, str]:
 def test_vulkan_compose_yaml_defaults_coopmat_guard():
     yaml_text = (ROOT / "compose" / "a770-vulkan.yaml").read_text(encoding="utf-8")
     assert 'GGML_VK_DISABLE_COOPMAT: "${GGML_VK_DISABLE_COOPMAT:-1}"' in yaml_text
+
+
+def test_env_sh_user_opt_vars_matches_allowlist():
+    env_text = (HARNESS / "env.sh").read_text(encoding="utf-8")
+    match = re.search(r"^\s*_user_opt_vars=\(([^)]*)\)", env_text, re.MULTILINE)
+    assert match is not None
+    assert set(match.group(1).split()) == set(co.IMAGE_OPTION_ENV_ALLOWLIST)
 
 
 def test_env_sh_tracks_user_set_vars_and_nested_sourcing(tmp_path):

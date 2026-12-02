@@ -38,6 +38,7 @@ _caller_exported=()
 for _caller_name in "${!A770B_@}"; do
   [ "${!_caller_name@a}" != x ] || _caller_exported+=("$_caller_name")
 done
+# Keep in sync with IMAGE_OPTION_ENV_ALLOWLIST in harness/compose_override.py.
 if [ "${GGML_VK_DISABLE_COOPMAT+set}" = set ]; then
   case "${GGML_VK_DISABLE_COOPMAT@a}" in
     *x*) _caller_exported+=(GGML_VK_DISABLE_COOPMAT) ;;
@@ -200,6 +201,7 @@ fi
 : "${A770B_ALLOW_NO_NVTOP:=0}"                           # 1 = start without VRAM readings (NOT on a card that draws a desktop)
 # Record which allow-listed container env vars the caller or builder.env set before defaulting
 # GGML_VK_DISABLE_COOPMAT below, while preserving an outer A770B_USER_SET_VARS across nested sources.
+# Keep _user_opt_vars in sync with IMAGE_OPTION_ENV_ALLOWLIST in harness/compose_override.py.
 if [ "$_user_set_vars_present" != 1 ]; then
   _user_set_vars=""
   _user_opt_vars=(GGML_VK_DISABLE_COOPMAT)
