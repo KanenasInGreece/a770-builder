@@ -43,6 +43,8 @@ KV=$(a770b_profile_var "$PROFILE" KV)
 KV_V=$(a770b_profile_var "$PROFILE" KV_V); KV_V="${KV_V:-$KV}"
 # -fa: A770B_<P>_FA if env.sh (or builder.env, or the caller) prints one, else the registry's own flash_attention
 FA=$(a770b_profile_var "$PROFILE" FA); FA="${FA:-$CARD_FLASH_ATTENTION}"
+IMAGE_OPTIONS=$(a770b_profile_var "$PROFILE" IMAGE_OPTIONS)
+BACKEND=$(a770b_profile_var "$PROFILE" BACKEND)
 
 # a MoE row's --n-cpu-moe N lives in its own `extra` string (the same one serve_compose.sh appends verbatim)
 NCMOE=""
@@ -57,13 +59,18 @@ if [ "$A770B_SERVE" = compose ]; then
   # the same argv, run as a one-shot in the full-vulkan image; the model is read at /models/<basename>
   ARGS=(-m "/models/$(basename "$MODEL")" "${COMMON[@]}")
   CMD_DISPLAY="bash $A770B_SERVE_SCRIPT bench -- -m /models/$(basename "$MODEL") ${COMMON[*]}   (llama-bench one-shot in the $A770B_COMPOSE_PROJECT container; the server must be down)"
-  if [ "$DRY_RUN" = 1 ]; then bash "$A770B_SERVE_SCRIPT" bench --dry-run -- "${ARGS[@]}"; exit 0; fi
+  if [ "$DRY_RUN" = 1 ]; then
+    A770B_IMAGE_OPTIONS="$IMAGE_OPTIONS" A770B_SERVED_BACKEND="${BACKEND:-vulkan}" \
+      bash "$A770B_SERVE_SCRIPT" bench --dry-run -- "${ARGS[@]}"
+    exit 0
+  fi
   compose_project_running && { echo "⛔ the compose server is up — one GPU process on the card; stop it first: bash $A770B_SERVE_SCRIPT stop" >&2; exit 2; }
   [ -r "$MODEL" ] || { echo "⛔ model not readable: $MODEL (A770B_MODELS=$A770B_MODELS)" >&2; exit 2; }
   echo "▶ $CMD_DISPLAY"
   RAW_FILE=$(mktemp)
   trap 'rm -f "$RAW_FILE"' EXIT
-  bash "$A770B_SERVE_SCRIPT" bench -- "${ARGS[@]}" > "$RAW_FILE"
+  A770B_IMAGE_OPTIONS="$IMAGE_OPTIONS" A770B_SERVED_BACKEND="${BACKEND:-vulkan}" \
+    bash "$A770B_SERVE_SCRIPT" bench -- "${ARGS[@]}" > "$RAW_FILE"
   BUILD_ID="container"
 else
   BENCH_BIN="${A770B_LLAMA_BENCH:-$(dirname "$A770B_LLAMA_BIN")/llama-bench}"

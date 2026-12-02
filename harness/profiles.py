@@ -68,6 +68,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Optional
 
+_HARNESS_DIR = str(Path(__file__).resolve().parent)
+if _HARNESS_DIR not in sys.path:
+    sys.path.insert(0, _HARNESS_DIR)
+
+from compose_override import IMAGE_OPTION_ENV_ALLOWLIST
 from live_backend import read
 
 try:
@@ -210,7 +215,6 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
 SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 RECIPE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-IMAGE_OPTION_ENV_ALLOWLIST = frozenset({"GGML_VK_DISABLE_COOPMAT"})
 ARTIFACT_REQUIRED_KEYS = {"repo", "revision", "licence", "files"}
 ARTIFACT_KEYS = ARTIFACT_REQUIRED_KEYS | {"tokenizer", "prepare"}
 ARTIFACT_FILE_REQUIRED_KEYS = {"path", "bytes", "sha256"}
@@ -1545,6 +1549,13 @@ def cmd_env(args) -> int:
             else ""
         )
         _env_default(prefix + "RECIPE", recipe_str)
+        io_obj = prof.get("image_options")
+        image_options_str = (
+            json.dumps(io_obj, sort_keys=True, separators=(",", ":"))
+            if isinstance(io_obj, dict)
+            else ""
+        )
+        _env_default(prefix + "IMAGE_OPTIONS", image_options_str)
         if prof.get("backend") in ("vllm", "sglang"):
             _env_default(prefix + "QUANT", prof["quant"])
         _env_default(prefix + "MODE", prof["mode"])

@@ -17,6 +17,12 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Union
 
+_HARNESS_DIR = str(Path(__file__).resolve().parent)
+if _HARNESS_DIR not in sys.path:
+    sys.path.insert(0, _HARNESS_DIR)
+
+import compose_override  # noqa: E402
+
 VLLM_KERNEL_PATTERNS = [
     r"gptq_gemm",
     r"XPUwNa16LinearKernel",
@@ -954,9 +960,24 @@ def model_weight_hashes(
 
 
 def _attach_common_log_evidence(data: dict, args, notes: list[str]) -> None:
-    """Attach container image_id and model weight_hashes to any engine log evidence."""
+    """Attach container image_id, weight_hashes, and applied image_options."""
     if isinstance(args.image_id, str) and args.image_id.strip():
         data["image_id"] = args.image_id.strip()
+    ov_arg = getattr(args, "override", None)
+    if isinstance(ov_arg, str) and ov_arg.strip():
+        ov_path = Path(ov_arg.strip())
+        if ov_path.is_symlink() or not ov_path.is_file():
+            notes.append(f"skipping override {ov_path}: missing or symlinked file")
+        else:
+            try:
+                ov_doc = json.loads(ov_path.read_text(encoding="utf-8"))
+                services = ov_doc.get("services") if isinstance(ov_doc, dict) else None
+                llama_svc = services.get("llama") if isinstance(services, dict) else None
+                applied = compose_override.extract_applied_image_options(llama_svc)
+                if applied:
+                    data["image_options"] = applied
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                notes.append(f"cannot read override {ov_path}: {exc}")
     if args.model:
         model_p = Path(args.model)
         if model_p.is_file() or model_p.is_dir():
@@ -976,6 +997,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     log_parser.add_argument("--log", required=True, help="Path to server log file, or - for stdin")
     log_parser.add_argument("--model", default=None, help="Path to model file (.gguf) or directory")
     log_parser.add_argument("--image-id", default=None, help="Container image id recorded for this serve")
+    log_parser.add_argument("--override", default=None, help="Compose override JSON recording applied image options")
     log_parser.add_argument("--hash-cache", default=None, help="JSON cache path for model weight hashes")
     log_parser.add_argument("--out", default=None, help="Output file path (default stdout)")
 

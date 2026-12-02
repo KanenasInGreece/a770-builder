@@ -53,7 +53,7 @@ A770B_KEEP="A770B_PROJECT A770B_REFUSE A770B_DATA A770B_GPU_MATCH A770B_CARD"
 # boundary, so a script that sources env.sh once in one mode and again in another, in a child process, resolves the
 # child's own registry and cap). Being plain shell variables now, they are not caught by `compgen -A export` and
 # survive a `(...)` subshell's fork from this baseline like any other local variable, so _iso unsets them by name too.
-_iso(){ local v; for v in $(compgen -A export A770B_); do case " $A770B_KEEP " in *" $v "*) ;; *) unset "$v";; esac; done; unset A770B_PROFILES_FILE A770B_VRAM_CAP_GIB; }
+_iso(){ local v; for v in $(compgen -A export A770B_); do case " $A770B_KEEP " in *" $v "*) ;; *) unset "$v";; esac; done; unset A770B_PROFILES_FILE A770B_VRAM_CAP_GIB GGML_VK_DISABLE_COOPMAT; }
 printf '{"status": "degraded", "version": "1"}\n' > "$t/degraded.json"
 printf '{"status":"ok"}\n' > "$t/ok.json"
 printf '{"version":"1"}\n' > "$t/nostatus.json"

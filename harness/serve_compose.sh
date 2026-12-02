@@ -26,6 +26,14 @@ OVERRIDE="$A770B_DATA/logs/compose-argv.override.json"
 CONTAINER="llama"                      # the compose service name; the project name namespaces it
 KCONTAINER="/run/a770b/api.key"        # where the envelope mounts the key, read-only
 
+# _compose_base <subcommand…> — base compose invocation without any runtime argv override.
+# One-shot bench uses this so it never inherits a stale serve override file.
+_compose_base(){
+  local -a envf=()
+  [ -f "$A770B_COMPOSE_ENV_FILE" ] && envf=(--env-file "$A770B_COMPOSE_ENV_FILE")
+  "$A770B_DOCKER" compose "${envf[@]}" -p "$A770B_COMPOSE_PROJECT" -f "$A770B_COMPOSE_FILE" "$@"
+}
+
 # _compose <global opts…> <subcommand…> — the one place the compose invocation is assembled (project, envelope,
 # optional gitignored env file, and the argv override once that file exists). A container started with both
 # files is invisible to a yaml-only ps or down.
@@ -728,16 +736,41 @@ _fail_started(){
   exit "$code"
 }
 
-# _argv_signature <entrypoint> [argv…] — sha256 hex of the entrypoint string and the argv words.
-# Empty entrypoint is an empty first field. One function for the mark and for `signature`.
+# _resolve_image_options [backend] — resolve effective allow-listed env pairs and unset keys
+# via compose_override.py without eval, populating RESOLVED_ENV_PAIRS and RESOLVED_UNSET_KEYS.
+_resolve_image_options(){
+  local backend="${1:-${A770B_SERVED_BACKEND:-}}" resolved_json _entry
+  RESOLVED_ENV_PAIRS=()
+  RESOLVED_UNSET_KEYS=()
+  resolved_json=$(python3 "$(dirname "$0")/compose_override.py" --resolve-json \
+    --backend "$backend" \
+    --image-options "${A770B_IMAGE_OPTIONS:-}" \
+    --user-set-vars "${A770B_USER_SET_VARS:-}") || return $?
+  while IFS= read -r -d '' _entry; do
+    case "$_entry" in
+      E*) RESOLVED_ENV_PAIRS+=("${_entry#E}") ;;
+      U*) RESOLVED_UNSET_KEYS+=("${_entry#U}") ;;
+    esac
+  done < <(python3 -c '
+import json, sys
+doc = json.loads(sys.argv[1])
+for k, v in sorted((doc.get("env") or {}).items()):
+    sys.stdout.write("E" + k + "=" + v + "\0")
+for k in (doc.get("unset") or []):
+    sys.stdout.write("U" + k + "\0")
+' "$resolved_json")
+}
+
+# _argv_signature <entrypoint> [argv…] — sha256 hex of the effective entrypoint, argv, and env.
+# One function for the mark and for `signature`, matching compose-argv.override.json.
 _argv_signature(){
   local ep="$1"; shift
-  python3 -c '
-import sys
-sys.path.insert(0, sys.argv[1])
-from compose_override import argv_signature
-print(argv_signature(sys.argv[2], sys.argv[3:]))
-' "$(dirname "$0")" "$ep" "$@"
+  python3 "$(dirname "$0")/compose_override.py" --signature \
+    --entrypoint "$ep" \
+    --backend "${A770B_SERVED_BACKEND:-}" \
+    --image-options "${A770B_IMAGE_OPTIONS:-}" \
+    --user-set-vars "${A770B_USER_SET_VARS:-}" \
+    -- "$@"
 }
 
 # _health_class — one word on stdout: down, loading, or ready. Exit 0 only for ready.
@@ -903,15 +936,34 @@ case "${1:-}" in
     DRY=0; [ "${1:-}" = "--dry-run" ] && { DRY=1; shift; }
     [ "${1:-}" = "--" ] && shift
     [ $# -gt 0 ] || { echo "usage: serve_compose.sh bench [--dry-run] -- <llama-bench args…>" >&2; exit 2; }
+    _bench_backend="${A770B_SERVED_BACKEND:-vulkan}"
+    _resolve_image_options "$_bench_backend" || exit 2
+    _bench_env_args=()
+    for _kv in "${RESOLVED_ENV_PAIRS[@]}"; do
+      _bench_env_args+=(-e "$_kv")
+    done
+    _bench_ep_args=()
+    if [ "${#RESOLVED_UNSET_KEYS[@]}" -gt 0 ]; then
+      _bench_ep_args=(--entrypoint env "$CONTAINER")
+      for _u in "${RESOLVED_UNSET_KEYS[@]}"; do
+        _bench_ep_args+=(-u "$_u")
+      done
+      _bench_ep_args+=(/app/llama-bench)
+    else
+      _bench_ep_args=(--entrypoint /app/llama-bench "$CONTAINER")
+    fi
     [ "$DRY" = 1 ] || card_lock
     _resolve_active_image
     _trust_gate
     if [ "$DRY" = 1 ]; then
-      DRY_ENVF=""; [ -f "$A770B_COMPOSE_ENV_FILE" ] && DRY_ENVF="--env-file $A770B_COMPOSE_ENV_FILE"
-      printf '%s\n' "$A770B_DOCKER compose $DRY_ENVF -p $A770B_COMPOSE_PROJECT -f $A770B_COMPOSE_FILE run --rm --no-deps --entrypoint /app/llama-bench $CONTAINER $*"
+      _dry_envf=()
+      [ -f "$A770B_COMPOSE_ENV_FILE" ] && _dry_envf=(--env-file "$A770B_COMPOSE_ENV_FILE")
+      _dry_cmd=("$A770B_DOCKER" compose "${_dry_envf[@]}" -p "$A770B_COMPOSE_PROJECT" -f "$A770B_COMPOSE_FILE" run --rm --no-deps "${_bench_env_args[@]}" "${_bench_ep_args[@]}" "$@")
+      _dry_line=$(printf '%q ' "${_dry_cmd[@]}")
+      printf '%s\n' "${_dry_line% }"
       exit 0
     fi
-    _compose run --rm --no-deps --entrypoint /app/llama-bench "$CONTAINER" "$@"
+    _compose_base run --rm --no-deps "${_bench_env_args[@]}" "${_bench_ep_args[@]}" "$@"
     exit 0;;
   *) echo "usage: serve_compose.sh plan|start|signature <gguf> [ctx] [extra…] | gate | stop | stop-id <cid> | status | health | bench [--dry-run] -- <llama-bench args…>" >&2; exit 2;;
 esac
@@ -966,7 +1018,23 @@ if [ "$MODE" = signature ]; then
 fi
 
 if [ "$MODE" = plan ]; then
-  echo "entrypoint: $ENTRYPOINT"
+  _resolve_image_options || exit 2
+  plan_ep="$ENTRYPOINT"
+  if [ "${#RESOLVED_UNSET_KEYS[@]}" -gt 0 ]; then
+    if [ -z "$plan_ep" ]; then
+      echo "⛔ cannot apply image_options.unset without an explicit entrypoint" >&2
+      exit 2
+    fi
+    plan_ep="env"
+    for _u in "${RESOLVED_UNSET_KEYS[@]}"; do
+      plan_ep="$plan_ep -u $_u"
+    done
+    plan_ep="$plan_ep $ENTRYPOINT"
+  fi
+  echo "entrypoint: $plan_ep"
+  for _kv in "${RESOLVED_ENV_PAIRS[@]}"; do
+    printf 'env: %s\n' "$_kv"
+  done
   printf 'argv: %q\n' "${ARGV[@]}"
   PLAN_ENVF=""; [ -f "$A770B_COMPOSE_ENV_FILE" ] && PLAN_ENVF="--env-file $A770B_COMPOSE_ENV_FILE "
   echo "compose: $A770B_DOCKER compose ${PLAN_ENVF}-p $A770B_COMPOSE_PROJECT -f $A770B_COMPOSE_FILE -f $OVERRIDE up -d --force-recreate"
@@ -993,6 +1061,11 @@ fi
 check_limit_vars A770B_HEALTH_TRIES || exit 2
 python3 -c "import sys,math; v=float('$A770B_VRAM_CAP_GIB'); sys.exit(0 if (v>0 and math.isfinite(v)) else 1)" 2>/dev/null \
   || { echo "⛔ A770B_VRAM_CAP_GIB is not a positive finite number ('$A770B_VRAM_CAP_GIB') — set your card's measured VRAM cap in builder.env (raise it only after measuring what else the card holds)" >&2; exit 2; }
+_resolve_image_options || exit 2
+if [ "${#RESOLVED_UNSET_KEYS[@]}" -gt 0 ] && [ -z "$ENTRYPOINT" ]; then
+  echo "⛔ cannot apply image_options.unset without an explicit entrypoint" >&2
+  exit 2
+fi
 # sglang checks run before any compose call. A later `down` is already docker.
 if [ "${A770B_SERVED_BACKEND:-}" = "sglang" ]; then
   _sglang_preflight
@@ -1030,7 +1103,9 @@ a770b_api_key >/dev/null || { echo "⛔ cannot create the API key file $A770B_AP
 _ep_arg=()
 [ -n "$ENTRYPOINT" ] && _ep_arg=(--entrypoint "$ENTRYPOINT")
 _inv_id=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
-python3 "$(dirname "$0")/compose_override.py" --pull-policy never --label "builder.invocation=${_inv_id}" "${_ep_arg[@]}" --out "$OVERRIDE" -- "${ARGV[@]}"
+python3 "$(dirname "$0")/compose_override.py" --pull-policy never --label "builder.invocation=${_inv_id}" \
+  --backend "${A770B_SERVED_BACKEND:-}" --image-options "${A770B_IMAGE_OPTIONS:-}" \
+  --user-set-vars "${A770B_USER_SET_VARS:-}" "${_ep_arg[@]}" --out "$OVERRIDE" -- "${ARGV[@]}" || exit $?
 # recreate, never --no-recreate: a profile change must replace the container
 _trust_gate
 CREATED_CID=""
