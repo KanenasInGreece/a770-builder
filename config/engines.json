@@ -5,6 +5,8 @@
       "engine": "llama.cpp",
       "backend": "vulkan",
       "default_channel": "latest",
+      "default_tested": "b12855",
+      "estimated_size_gb": 4,
       "bring_your_own": true,
       "image_var": "A770B_LLAMA_IMAGE",
       "local_tag_prefix": "a770-builder/llama-vulkan",
@@ -18,8 +20,9 @@
         "example_digest": "sha256:f0be303ba81eafe6abd5d4a7aef4eaa64a6b394b5c5878280598b3fbcb790ba6"
       },
       "tested_builds": {
-        "b11870": {"commit": "74bca3950"},
-        "b12855": {"commit": "9a278b02b"}
+        "b10805": {"commit": "86b351fd6"},
+        "b11870": {"commit": "74bca3950", "tag": "full-vulkan-b11870"},
+        "b12855": {"commit": "9a278b02b", "tag": "full-vulkan-b12855"}
       },
       "host_requirements": [
         "Container runtime with compose plugin",
@@ -30,6 +33,8 @@
       "engine": "llama.cpp",
       "backend": "sycl",
       "default_channel": "latest",
+      "default_tested": "b11870",
+      "estimated_size_gb": 15,
       "bring_your_own": true,
       "image_var": "A770B_LLAMA_IMAGE",
       "local_tag_prefix": "a770-builder/llama-sycl",
@@ -43,7 +48,8 @@
       },
       "tested_builds": {
         "b11870": {
-          "base_digest": "sha256:b763b3587a8fd40f7575d8a12b38071cc2ed8a88086925e6936da7727723412f"
+          "base_digest": "sha256:b763b3587a8fd40f7575d8a12b38071cc2ed8a88086925e6936da7727723412f",
+          "tag": "full-intel-b11870"
         },
         "b12815": {"commit": "2a8bf0f"}
       },
@@ -56,6 +62,8 @@
       "engine": "vllm",
       "backend": "vllm",
       "default_channel": "tested",
+      "default_tested": "0.26.0-b2",
+      "estimated_size_gb": 32,
       "bring_your_own": true,
       "image_var": "A770B_VLLM_IMAGE",
       "local_tag_prefix": "a770-builder/vllm",
@@ -74,6 +82,7 @@
       "engine": "vllm",
       "backend": "vllm",
       "default_channel": "tested",
+      "estimated_size_gb": 33,
       "bring_your_own": true,
       "image_var": "A770B_VLLM_IMAGE",
       "local_tag_prefix": "a770-builder/vllm-exl3",
@@ -95,6 +104,7 @@
       "engine": "sglang",
       "backend": "sglang",
       "default_channel": "tested",
+      "estimated_size_gb": 35,
       "bring_your_own": true,
       "image_var": "A770B_SGLANG_IMAGE",
       "local_tag_prefix": "a770-builder/sglang",
@@ -120,6 +130,7 @@
       "engine": "strata",
       "backend": "strata",
       "default_channel": "tested",
+      "estimated_size_gb": 1,
       "bring_your_own": true,
       "image_var": null,
       "local_tag_prefix": null,

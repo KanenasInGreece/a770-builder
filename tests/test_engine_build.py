@@ -1,0 +1,1226 @@
+#!/usr/bin/env python3
+"""Tests for harness/engine_build.py and `local-build.sh engine` CLI."""
+
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import threading
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "harness"))
+
+import engine_build  # noqa: E402
+import engine_state  # noqa: E402
+
+LOCAL_BUILD_SH = ROOT / "skills" / "local-build" / "scripts" / "local-build.sh"
+SERVE_COMPOSE_SH = ROOT / "harness" / "serve_compose.sh"
+
+DIGEST_1 = "sha256:" + ("1" * 64)
+DIGEST_2 = "sha256:" + ("2" * 64)
+DIGEST_3 = "sha256:" + ("3" * 64)
+DIGEST_4 = "sha256:" + ("4" * 64)
+DIGEST_5 = "sha256:" + ("5" * 64)
+SUB_MANIFEST_DIGEST = "sha256:" + ("f" * 64)
+VLLM_TESTED_DIGEST = "sha256:52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b"
+
+
+def _write_exec(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def _clean_env(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("A770B_", "DOCKER_", "CONTAINER", "PODMAN_", "XDG_"))
+    }
+    home = tmp_path / "home"
+    xdg = tmp_path / "xdg"
+    home.mkdir(exist_ok=True)
+    xdg.mkdir(exist_ok=True)
+    env.update(
+        {
+            "PATH": f"{bin_dir}:{env.get('PATH', '')}",
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(xdg),
+            "A770B_PROJECT": str(ROOT),
+            "A770B_DATA": str(tmp_path / "data"),
+            "A770B_DOCKER": str(bin_dir / "docker"),
+            "A770B_REFUSE": "/nonexistent",
+            "A770B_ALLOW_NO_NVTOP": "1",
+        }
+    )
+    return env
+
+
+def _setup_fake_docker(
+    tmp_path: Path,
+    *,
+    manifests: dict[str, str] | None = None,
+    pull_map: dict[str, dict] | None = None,
+    initial_images: dict[str, dict] | None = None,
+    buildx_fail: bool = False,
+    source_build_cfg: dict | None = None,
+    refresh_cfg: dict | None = None,
+) -> tuple[Path, Path, Path, Path]:
+    """Create a stateful fake docker binary and supporting host stubs in bin_dir."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log_path = tmp_path / "docker.calls.jsonl"
+    state_path = tmp_path / "docker.state.json"
+    pinned_capture = tmp_path / "captured.pinned.Dockerfile"
+
+    state = {
+        "manifests": manifests or {},
+        "pull_map": pull_map or {},
+        "images": initial_images or {},
+        "tags": {},
+        "buildx_fail": buildx_fail,
+        "source_build": source_build_cfg or {},
+        "refresh": refresh_cfg or {},
+        "pinned_capture": str(pinned_capture),
+    }
+    state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    docker_script = f'''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+log_path = Path({str(log_path)!r})
+state_path = Path({str(state_path)!r})
+
+with open(log_path, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+
+state = json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def save():
+    state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def resolve_local(ref):
+    if ref in state["tags"]:
+        img_id = state["tags"][ref]
+        if img_id in state["images"]:
+            return img_id, state["images"][img_id]
+    if ref in state["images"]:
+        return ref, state["images"][ref]
+    for img_id, meta in state["images"].items():
+        if ref in (meta.get("repo_digests") or []):
+            return img_id, meta
+    return None, None
+
+
+if args[:3] == ["buildx", "imagetools", "inspect"] and len(args) >= 4:
+    if state.get("buildx_fail"):
+        print("buildx unavailable", file=sys.stderr)
+        sys.exit(1)
+    ref = args[3]
+    digest = state.get("manifests", {{}}).get(ref)
+    if not digest:
+        print(f"manifest unknown: {{ref}}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Name:      {{ref}}")
+    print("MediaType: application/vnd.oci.image.index.v1+json")
+    print(f"Digest:    {{digest}}")
+    print("")
+    print("Manifests:")
+    print(f"  Name:      {{ref}}@{SUB_MANIFEST_DIGEST}")
+    print(f"  Digest:    {SUB_MANIFEST_DIGEST}")
+    sys.exit(0)
+
+if args and args[0] == "pull" and len(args) == 2:
+    ref = args[1]
+    spec = state.get("pull_map", {{}}).get(ref)
+    if not spec:
+        print(f"pull access denied for {{ref}}", file=sys.stderr)
+        sys.exit(1)
+    img_id = spec["image_id"]
+    meta = dict(spec)
+    meta.setdefault("repo_digests", [ref])
+    state["images"][img_id] = meta
+    save()
+    sys.exit(0)
+
+if args[:2] == ["image", "inspect"]:
+    fmt = ""
+    if "-f" in args:
+        idx = args.index("-f")
+        fmt = args[idx + 1]
+    ref = args[-1]
+    img_id, meta = resolve_local(ref)
+    if not img_id:
+        print(f"Error: No such image: {{ref}}", file=sys.stderr)
+        sys.exit(1)
+    if "RepoDigests" in fmt:
+        print(" ".join(meta.get("repo_digests") or []))
+    else:
+        print(img_id)
+    sys.exit(0)
+
+if args and args[0] == "tag" and len(args) == 3:
+    src, dst = args[1], args[2]
+    img_id, _ = resolve_local(src)
+    if not img_id:
+        print(f"Error: No such image: {{src}}", file=sys.stderr)
+        sys.exit(1)
+    state["tags"][dst] = img_id
+    save()
+    sys.exit(0)
+
+if args and args[0] == "rmi" and len(args) >= 2:
+    ref = args[-1]
+    if ref in state["tags"]:
+        del state["tags"][ref]
+        save()
+    sys.exit(0)
+
+if args and args[0] == "build":
+    df = ""
+    tag = ""
+    build_args = []
+    i = 1
+    while i < len(args):
+        if args[i] == "-f" and i + 1 < len(args):
+            df = args[i + 1]
+            i += 2
+        elif args[i] == "-t" and i + 1 < len(args):
+            tag = args[i + 1]
+            i += 2
+        elif args[i] == "--build-arg" and i + 1 < len(args):
+            build_args.append(args[i + 1])
+            i += 2
+        elif args[i].startswith("--build-arg="):
+            build_args.append(args[i].split("=", 1)[1])
+            i += 1
+        else:
+            i += 1
+    if df.endswith("refresh-ca.Dockerfile"):
+        if any(ba.startswith("BASE=sha256:") for ba in build_args):
+            print("invalid BuildKit BASE=sha256: reference", file=sys.stderr)
+            sys.exit(1)
+        cfg = state.get("refresh") or {{}}
+        if cfg.get("fail_build"):
+            print("refresh build failed", file=sys.stderr)
+            sys.exit(1)
+        new_id = cfg.get("image_id", {DIGEST_4!r})
+        state["images"][new_id] = {{
+            "image_id": new_id,
+            "compromised_ca": bool(cfg.get("compromised_ca", False)),
+            "scan_error": bool(cfg.get("scan_error", False)),
+            "repo_digests": [],
+        }}
+        if tag:
+            state["tags"][tag] = new_id
+        save()
+        sys.exit(0)
+
+    if df and Path(df).is_file():
+        Path(state["pinned_capture"]).write_text(
+            Path(df).read_text(encoding="utf-8"), encoding="utf-8"
+        )
+    cfg = state.get("source_build") or {{}}
+    new_id = cfg.get("image_id", {DIGEST_3!r})
+    state["images"][new_id] = {{
+        "image_id": new_id,
+        "llama_version": cfg.get("llama_version", ""),
+        "compromised_ca": bool(cfg.get("compromised_ca", False)),
+        "scan_error": bool(cfg.get("scan_error", False)),
+        "repo_digests": [],
+    }}
+    if tag:
+        state["tags"][tag] = new_id
+    save()
+    sys.exit(0)
+
+if args and args[0] == "run":
+    entrypoint = ""
+    if "--entrypoint" in args:
+        idx = args.index("--entrypoint")
+        entrypoint = args[idx + 1]
+    # Find image reference right after entrypoint value or options.
+    img_ref = ""
+    tail = []
+    skip_next = False
+    for i, a in enumerate(args[1:], start=1):
+        if skip_next:
+            skip_next = False
+            continue
+        if a in ("--entrypoint", "-v"):
+            skip_next = True
+            continue
+        if a.startswith("-"):
+            continue
+        img_ref = a
+        tail = args[i + 1:]
+        break
+    _, meta = resolve_local(img_ref)
+    if meta is None:
+        print(f"Error: No such image: {{img_ref}}", file=sys.stderr)
+        sys.exit(1)
+
+    if entrypoint == "/app/llama-server" and "--version" in tail:
+        print(meta.get("llama_version", ""))
+        sys.exit(0)
+
+    if entrypoint in ("/bin/bash", "bash") and len(tail) >= 2 and tail[0] == "-c":
+        script = tail[1]
+        if "ca-trust-check.sh" in script:
+            if meta.get("scan_error"):
+                print("scan helper error", file=sys.stderr)
+                sys.exit(2)
+            if meta.get("compromised_ca"):
+                print("/etc/ssl/certs/ca-certificates.crt")
+            sys.exit(0)
+        if "/opt/intel/oneapi/setvars.sh" in script and "--version" in script:
+            print(meta.get("llama_version", ""))
+            sys.exit(0)
+
+    if entrypoint == "python3" and len(tail) >= 2 and tail[0] == "-c":
+        out = meta.get("vllm_version", "")
+        if out:
+            print(out)
+        sys.exit(0)
+
+    sys.exit(0)
+
+print(f"unsupported fake docker args: {{args}}", file=sys.stderr)
+sys.exit(1)
+'''
+    _write_exec(bin_dir / "docker", docker_script)
+    _write_exec(
+        bin_dir / "uv",
+        '#!/usr/bin/env bash\nif [ "${1:-}" = "--version" ]; then echo "uv 0.13.4"; fi\nexit 0\n',
+    )
+    _write_exec(bin_dir / "curl", '#!/usr/bin/env bash\necho \'{"ok": true}\'\n')
+    _write_exec(
+        bin_dir / "nvtop",
+        '#!/usr/bin/env bash\necho \'[{"device_name":"Intel Arc DG2","mem_total":17179869184,"mem_used":0,"mem_free":17179869184}]\'\n',
+    )
+    return bin_dir, log_path, state_path, pinned_capture
+
+
+def _docker_calls(log_path: Path) -> list[list[str]]:
+    if not log_path.exists():
+        return []
+    return [
+        json.loads(line)
+        for line in log_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def test_1_engine_list_strictly_offline_and_fail_closed(tmp_path: Path):
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        initial_images={
+            DIGEST_1: {"image_id": DIGEST_1},
+        },
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    data_dir = Path(env["A770B_DATA"])
+    assert not data_dir.exists()
+
+    # Absent data dir: engine list --json succeeds without creating data_dir or pulling.
+    res = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "list", "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert not data_dir.exists()
+    assert _docker_calls(log_path) == []
+
+    doc = json.loads(res.stdout)
+    assert doc["schema"] == 1
+    assert set(doc["recipes"]) == {
+        "llama-vulkan",
+        "llama-sycl",
+        "vllm",
+        "vllm-exl3",
+        "sglang",
+        "strata",
+    }
+    for name in ("llama-vulkan", "llama-sycl", "vllm"):
+        assert doc["recipes"][name]["build_supported"] is True
+    for name in ("vllm-exl3", "sglang", "strata"):
+        assert doc["recipes"][name]["build_supported"] is False
+
+    # Populate valid lock + legacy compose env pin in isolated project copy.
+    proj = tmp_path / "proj"
+    (proj / "config").mkdir(parents=True)
+    (proj / "compose").mkdir()
+    (proj / "harness").symlink_to(ROOT / "harness")
+    shutil.copy2(ROOT / "config" / "engines.json", proj / "config" / "engines.json")
+    (proj / "compose" / "a770-vulkan.env").write_text(
+        'A770B_LLAMA_IMAGE="ghcr.io/ggml-org/llama.cpp:legacy-pin"\n',
+        encoding="utf-8",
+    )
+    recipes = engine_state.known_recipes(proj / "config" / "engines.json")
+    engine_state.update_lock(
+        data_dir,
+        lambda d: {
+            **d,
+            "recipes": {
+                "llama-vulkan": {
+                    "active_build": "b12855",
+                    "builds": {
+                        "b12855": {
+                            "channel": "latest",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": False,
+                            "image_id": DIGEST_1,
+                            "local_tag": "a770-builder/llama-vulkan:b12855",
+                        }
+                    },
+                }
+            },
+        },
+        recipes=recipes,
+    )
+
+    env_proj = dict(env, A770B_PROJECT=str(proj))
+    human = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "list"],
+        env=env_proj,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert human.returncode == 0, human.stderr
+    assert "llama-vulkan" in human.stdout
+    assert "b12855" in human.stdout
+    assert "legacy-pin" in human.stdout
+
+    log_path.write_text("", encoding="utf-8")
+    list_json = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "list", "--json"],
+        env=env_proj,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert list_json.returncode == 0, list_json.stderr
+    parsed = json.loads(list_json.stdout)
+    assert parsed["recipes"]["llama-vulkan"]["active_present"] is True
+    assert parsed["recipes"]["llama-vulkan"]["legacy_pin"] == "ghcr.io/ggml-org/llama.cpp:legacy-pin"
+    calls = _docker_calls(log_path)
+    assert calls == [["image", "inspect", "-f", "{{.Id}}", DIGEST_1]]
+    assert all("pull" not in c for c in calls)
+
+    # Corrupt lock fails closed exit 2 with recovery hint.
+    (data_dir / "engines.lock.json").write_text("{corrupt", encoding="utf-8")
+    corrupt = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "list"],
+        env=env_proj,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert corrupt.returncode == 2
+    assert "engines.lock.json.bak" in corrupt.stderr
+    assert "local-build.sh engine build" in corrupt.stderr
+
+
+def test_2_plan_and_yes_gate_are_strictly_offline_and_non_mutating(tmp_path: Path):
+    bin_dir, log_path, _, _ = _setup_fake_docker(tmp_path)
+    env = _clean_env(tmp_path, bin_dir)
+    data_dir = Path(env["A770B_DATA"])
+
+    for sub in (["build", "llama-vulkan"], ["update", "llama-vulkan"]):
+        plan_res = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), *sub, "--plan"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert plan_res.returncode == 0, plan_res.stderr
+        assert "llama-vulkan" in plan_res.stdout
+        assert "~4 GiB" in plan_res.stdout
+        assert "refresh-ca.Dockerfile" in plan_res.stdout
+        assert "a770-builder/llama-vulkan" in plan_res.stdout
+        assert not data_dir.exists()
+        assert _docker_calls(log_path) == []
+
+        refused = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), *sub],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert refused.returncode == 2
+        assert "⛔ refusing to pull or build llama-vulkan without --yes" in refused.stderr
+        assert "--yes" in refused.stderr
+        assert not data_dir.exists()
+        assert _docker_calls(log_path) == []
+
+
+def test_3_llama_vulkan_latest_digest_only_pull_and_clean_ca(tmp_path: Path):
+    upstream_ref = "ghcr.io/ggml-org/llama.cpp:full-vulkan"
+    pinned_ref = f"ghcr.io/ggml-org/llama.cpp@{DIGEST_1}"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={upstream_ref: DIGEST_1},
+        pull_map={
+            pinned_ref: {
+                "image_id": DIGEST_2,
+                "llama_version": "version: 1.1.0-dev (build 12855, commit 9a278b02b)",
+                "compromised_ca": False,
+            }
+        },
+    )
+    env = _clean_env(tmp_path, bin_dir)
+
+    rc = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "build", "llama-vulkan", "--yes"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert rc.returncode == 0, rc.stdout + rc.stderr
+
+    calls = _docker_calls(log_path)
+    pull_calls = [c for c in calls if c[:1] == ["pull"]]
+    assert pull_calls == [["pull", pinned_ref]]
+    assert not any(":full-vulkan" in " ".join(c) for c in pull_calls)
+    assert not any("refresh-ca.Dockerfile" in " ".join(c) for c in calls)
+    assert ["tag", DIGEST_2, "a770-builder/llama-vulkan:b12855"] in calls
+    assert any(
+        c[:4] == ["run", "--rm", "--network=none", "--pull=never"]
+        and "/app/llama-server" in c
+        and "--version" in c
+        for c in calls
+    )
+
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=engine_state.known_recipes())
+    assert lock is not None
+    entry = lock["recipes"]["llama-vulkan"]
+    assert entry["active_build"] == "b12855"
+    b = entry["builds"]["b12855"]
+    assert b["ca_refreshed"] is False
+    assert b["image_id"] == DIGEST_2
+    assert b["base_digest"] == DIGEST_1
+    assert b["commit"] == "9a278b02b"
+    assert b["local_tag"] == "a770-builder/llama-vulkan:b12855"
+
+
+def test_4_llama_sycl_latest_triggers_refresh_ca_and_rescan(tmp_path: Path):
+    upstream_ref = "ghcr.io/ggml-org/llama.cpp:full-intel"
+    pinned_ref = f"ghcr.io/ggml-org/llama.cpp@{DIGEST_1}"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={upstream_ref: DIGEST_1},
+        pull_map={
+            pinned_ref: {
+                "image_id": DIGEST_2,
+                "llama_version": "version: 1.1.0-dev (build 12855, commit 9a278b02b)",
+                "compromised_ca": True,
+            }
+        },
+        refresh_cfg={"image_id": DIGEST_4, "compromised_ca": False},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+
+    res = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "build", "llama-sycl", "--yes"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+    calls = _docker_calls(log_path)
+    refresh_builds = [
+        c for c in calls if c[:1] == ["build"] and any("refresh-ca.Dockerfile" in x for x in c)
+    ]
+    assert len(refresh_builds) == 1
+    build_cmd = refresh_builds[0]
+    assert "--pull=false" in build_cmd
+    assert f"BASE={pinned_ref}" in build_cmd
+    assert "a770-builder/llama-sycl:b12855" in build_cmd
+
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=engine_state.known_recipes())
+    assert lock is not None
+    b = lock["recipes"]["llama-sycl"]["builds"]["b12855"]
+    assert b["ca_refreshed"] is True
+    assert b["image_id"] == DIGEST_4
+    assert b["base_digest"] == DIGEST_1
+
+
+@pytest.mark.parametrize("mode", ["rescan_fail", "scan_error"])
+def test_5_ca_gate_failures_fail_closed_leaving_lock_untouched(tmp_path: Path, mode: str):
+    upstream_ref = "ghcr.io/ggml-org/llama.cpp:full-vulkan"
+    pinned_ref = f"ghcr.io/ggml-org/llama.cpp@{DIGEST_1}"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={upstream_ref: DIGEST_1},
+        pull_map={
+            pinned_ref: {
+                "image_id": DIGEST_2,
+                "llama_version": "version: 1.1.0-dev (build 12855, commit 9a278b02b)",
+                "compromised_ca": mode == "rescan_fail",
+                "scan_error": mode == "scan_error",
+            }
+        },
+        refresh_cfg={"image_id": DIGEST_4, "compromised_ca": True},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    recipes = engine_state.known_recipes()
+    engine_state.update_lock(
+        env["A770B_DATA"],
+        lambda d: {
+            **d,
+            "recipes": {
+                "llama-vulkan": {
+                    "active_build": "b11870",
+                    "builds": {
+                        "b11870": {
+                            "channel": "tested",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": False,
+                            "image_id": DIGEST_5,
+                        }
+                    },
+                }
+            },
+        },
+        recipes=recipes,
+    )
+    before_bytes = (Path(env["A770B_DATA"]) / "engines.lock.json").read_bytes()
+
+    res = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "build", "llama-vulkan", "--yes"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 2
+    assert (Path(env["A770B_DATA"]) / "engines.lock.json").read_bytes() == before_bytes
+    calls = _docker_calls(log_path)
+    if mode == "scan_error":
+        assert not any("refresh-ca.Dockerfile" in " ".join(c) for c in calls)
+
+
+def _create_bare_llama_repo(tmp_path: Path, dockerfile_rel: str, dockerfile_text: str) -> tuple[Path, str]:
+    work = tmp_path / "git-work"
+    bare = tmp_path / "llama.cpp.git"
+    work.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    subprocess.run(["git", "init", "-b", "main", str(work)], check=True, env=git_env, capture_output=True)
+    df_path = work / dockerfile_rel
+    df_path.parent.mkdir(parents=True, exist_ok=True)
+    df_path.write_text(dockerfile_text, encoding="utf-8")
+    subprocess.run(["git", "-C", str(work), "add", "."], check=True, env=git_env, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(work), "commit", "-m", "init"],
+        check=True,
+        env=git_env,
+        capture_output=True,
+    )
+    sha = subprocess.check_output(
+        ["git", "-C", str(work), "rev-parse", "HEAD"], text=True
+    ).strip()
+    subprocess.run(["git", "clone", "--bare", str(work), str(bare)], check=True, capture_output=True)
+    return bare, sha
+
+
+def test_6_pinned_commit_source_build_b10805_and_pin_dockerfile_bases(tmp_path: Path):
+    sample_df = (
+        "ARG UBUNTU_VER=24.04\n"
+        "ARG TOOL_IMG=ghcr.io/astral-sh/uv:0.5.0\n"
+        "FROM --platform=linux/amd64 ubuntu:${UBUNTU_VER} AS build\n"
+        "COPY --from=${TOOL_IMG} /uv /usr/local/bin/uv\n"
+        "COPY --from=0 /a /b\n"
+        "FROM build AS full\n"
+        "COPY --from=build /app /app\n"
+        "FROM scratch AS empty\n"
+        "COPY --from=scratch /x /x\n"
+    )
+    resolved_map = {
+        "ubuntu:24.04": f"ubuntu@{DIGEST_1}",
+        "ghcr.io/astral-sh/uv:0.5.0": f"ghcr.io/astral-sh/uv@{DIGEST_2}",
+    }
+    pinned_df = engine_build.pin_dockerfile_bases(sample_df, lambda ref: resolved_map[ref])
+    assert f"FROM --platform=linux/amd64 ubuntu@{DIGEST_1} AS build" in pinned_df
+    assert f"COPY --from=ghcr.io/astral-sh/uv@{DIGEST_2} /uv /usr/local/bin/uv" in pinned_df
+    assert "COPY --from=0 /a /b" in pinned_df
+    assert "FROM build AS full" in pinned_df
+    assert "COPY --from=build /app /app" in pinned_df
+    assert "FROM scratch AS empty" in pinned_df
+    assert "${UBUNTU_VER}" not in pinned_df
+    assert "${TOOL_IMG}" not in pinned_df
+
+    with pytest.raises(engine_build.EngineBuildError):
+        engine_build.pin_dockerfile_bases("FROM ubuntu:24.04\n", lambda _: "ubuntu:24.04")
+
+    bare_repo, sha = _create_bare_llama_repo(tmp_path, ".devops/vulkan.Dockerfile", sample_df)
+    short_sha = sha[:9]
+    catalog = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    catalog["recipes"]["llama-vulkan"]["upstream"]["git_url"] = f"file://{bare_repo}"
+    catalog["recipes"]["llama-vulkan"]["tested_builds"]["b10805"]["commit"] = short_sha
+    engines_file = tmp_path / "engines.json"
+    engines_file.write_text(json.dumps(catalog), encoding="utf-8")
+
+    bin_dir, log_path, _, captured_df = _setup_fake_docker(
+        tmp_path,
+        manifests={
+            "ubuntu:24.04": DIGEST_1,
+            "ghcr.io/astral-sh/uv:0.5.0": DIGEST_2,
+        },
+        source_build_cfg={
+            "image_id": DIGEST_3,
+            "llama_version": f"version: 10805 ({short_sha})",
+            "compromised_ca": False,
+        },
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines_file)
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(ROOT / "harness" / "engine_build.py"),
+            "build",
+            "llama-vulkan",
+            "--build",
+            "b10805",
+            "--yes",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+    assert captured_df.is_file()
+    pinned_text = captured_df.read_text(encoding="utf-8")
+    assert f"ubuntu@{DIGEST_1}" in pinned_text
+    assert f"ghcr.io/astral-sh/uv@{DIGEST_2}" in pinned_text
+
+    calls = _docker_calls(log_path)
+    build_calls = [c for c in calls if c[:1] == ["build"]]
+    assert len(build_calls) == 1
+    assert "--target" in build_calls[0] and "full" in build_calls[0]
+    assert any(c[:1] == ["rmi"] and c[1].endswith("-raw") for c in calls)
+
+    recipes = engine_state.known_recipes(engines_file)
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    entry = lock["recipes"]["llama-vulkan"]
+    assert entry["active_build"] == "b10805"
+    assert entry["builds"]["b10805"]["commit"] == short_sha
+    assert entry["builds"]["b10805"]["local_tag"] == "a770-builder/llama-vulkan:b10805"
+
+
+def test_7_pinned_commit_source_build_b12815_sycl_preserves_id_on_shallow_build_1(tmp_path: Path):
+    sycl_df = (
+        "FROM intel/oneapi-basekit:2025.0-devel-ubuntu24.04 AS build\n"
+        "FROM build AS full\n"
+    )
+    bare_repo, sha = _create_bare_llama_repo(tmp_path, ".devops/intel.Dockerfile", sycl_df)
+    short_sha = sha[:7]
+    catalog = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    catalog["recipes"]["llama-sycl"]["upstream"]["git_url"] = f"file://{bare_repo}"
+    catalog["recipes"]["llama-sycl"]["tested_builds"]["b12815"]["commit"] = short_sha
+    engines_file = tmp_path / "engines.json"
+    engines_file.write_text(json.dumps(catalog), encoding="utf-8")
+
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={"intel/oneapi-basekit:2025.0-devel-ubuntu24.04": DIGEST_1},
+        source_build_cfg={
+            "image_id": DIGEST_3,
+            "llama_version": f"version: 1.1.0-dev (build 1, commit {short_sha})",
+            "compromised_ca": False,
+        },
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines_file)
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(ROOT / "harness" / "engine_build.py"),
+            "build",
+            "llama-sycl",
+            "--build",
+            "b12815",
+            "--yes",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+    calls = _docker_calls(log_path)
+    assert any(
+        c[:4] == ["run", "--rm", "--network=none", "--pull=never"]
+        and any("/opt/intel/oneapi/setvars.sh" in arg for arg in c)
+        for c in calls
+    )
+
+    recipes = engine_state.known_recipes(engines_file)
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    entry = lock["recipes"]["llama-sycl"]
+    assert entry["active_build"] == "b12815"
+    assert "b1" not in entry["builds"]
+    assert entry["builds"]["b12815"]["local_tag"] == "a770-builder/llama-sycl:b12815"
+
+    # Raw commit target preserves g<commit[:9]> when shallow clone prints build 1.
+    raw_res = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(ROOT / "harness" / "engine_build.py"),
+            "build",
+            "llama-sycl",
+            "--build",
+            sha[:9],
+            "--yes",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert raw_res.returncode == 0, raw_res.stdout + raw_res.stderr
+    lock_after = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock_after is not None
+    expected_raw_id = f"g{sha[:9]}"
+    assert lock_after["recipes"]["llama-sycl"]["active_build"] == expected_raw_id
+    assert "b12815" in lock_after["recipes"]["llama-sycl"]["builds"]
+
+
+def test_8_vllm_default_tested_digest_pull_and_ca_refresh(tmp_path: Path):
+    pinned_ref = f"intel/llm-scaler-vllm@{VLLM_TESTED_DIGEST}"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        pull_map={
+            pinned_ref: {
+                "image_id": DIGEST_2,
+                "vllm_version": "",
+                "compromised_ca": True,
+                "repo_digests": [pinned_ref],
+            }
+        },
+        refresh_cfg={"image_id": DIGEST_4, "compromised_ca": False},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+
+    res = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "build", "vllm", "--yes"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+    calls = _docker_calls(log_path)
+    assert ["pull", pinned_ref] in calls
+    assert any(
+        c[:4] == ["run", "--rm", "--network=none", "--pull=never"]
+        and "python3" in c
+        and "import vllm; print(vllm.__version__)" in c
+        for c in calls
+    )
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=engine_state.known_recipes())
+    assert lock is not None
+    entry = lock["recipes"]["vllm"]
+    assert entry["active_build"] == "0.26.0-b2"
+    b = entry["builds"]["0.26.0-b2"]
+    assert b["ca_refreshed"] is True
+    assert b["image_id"] == DIGEST_4
+    assert b["base_digest"] == VLLM_TESTED_DIGEST
+
+
+def test_9_engine_update_idempotent_noop_when_active_digest_matches_locally(tmp_path: Path):
+    upstream_ref = "ghcr.io/ggml-org/llama.cpp:full-vulkan"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={upstream_ref: DIGEST_1},
+        initial_images={DIGEST_2: {"image_id": DIGEST_2}},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    recipes = engine_state.known_recipes()
+    engine_state.update_lock(
+        env["A770B_DATA"],
+        lambda d: {
+            **d,
+            "recipes": {
+                "llama-vulkan": {
+                    "active_build": "b12855",
+                    "builds": {
+                        "b12855": {
+                            "channel": "latest",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": False,
+                            "image_id": DIGEST_2,
+                            "base_digest": DIGEST_1,
+                            "local_tag": "a770-builder/llama-vulkan:b12855",
+                        }
+                    },
+                }
+            },
+        },
+        recipes=recipes,
+    )
+    lock_before = (Path(env["A770B_DATA"]) / "engines.lock.json").read_text(encoding="utf-8")
+
+    res = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "update", "llama-vulkan", "--yes"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert f"✓ llama-vulkan is already up to date (b12855, {DIGEST_1})" in res.stdout
+    calls = _docker_calls(log_path)
+    assert not any(c[:1] == ["pull"] for c in calls)
+    assert (Path(env["A770B_DATA"]) / "engines.lock.json").read_text(encoding="utf-8") == lock_before
+
+
+def test_10_engine_update_upgrades_and_preserves_prior_builds(tmp_path: Path):
+    upstream_ref = "ghcr.io/ggml-org/llama.cpp:full-vulkan"
+    pinned_new = f"ghcr.io/ggml-org/llama.cpp@{DIGEST_2}"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={upstream_ref: DIGEST_2},
+        pull_map={
+            pinned_new: {
+                "image_id": DIGEST_3,
+                "llama_version": "version: 1.1.0-dev (build 12900, commit abcdef123)",
+                "compromised_ca": False,
+            }
+        },
+        initial_images={DIGEST_5: {"image_id": DIGEST_5}},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    recipes = engine_state.known_recipes()
+    engine_state.update_lock(
+        env["A770B_DATA"],
+        lambda d: {
+            **d,
+            "recipes": {
+                "llama-vulkan": {
+                    "active_build": "b11870",
+                    "builds": {
+                        "b11870": {
+                            "channel": "tested",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": False,
+                            "image_id": DIGEST_5,
+                            "base_digest": DIGEST_1,
+                            "local_tag": "a770-builder/llama-vulkan:b11870",
+                        }
+                    },
+                }
+            },
+        },
+        recipes=recipes,
+    )
+
+    res = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), "update", "llama-vulkan", "--yes"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert ["pull", pinned_new] in _docker_calls(log_path)
+
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    entry = lock["recipes"]["llama-vulkan"]
+    assert entry["active_build"] == "b12900"
+    assert set(entry["builds"]) == {"b11870", "b12900"}
+    assert entry["builds"]["b11870"]["image_id"] == DIGEST_5
+    assert entry["builds"]["b12900"]["image_id"] == DIGEST_3
+
+
+@pytest.mark.parametrize("recipe", ["vllm-exl3", "sglang", "strata", "unknown-engine"])
+@pytest.mark.parametrize("subcmd", ["build", "update"])
+def test_11_deferred_byo_and_unknown_recipes_fail_closed(tmp_path: Path, recipe: str, subcmd: str):
+    bin_dir, log_path, _, _ = _setup_fake_docker(tmp_path)
+    env = _clean_env(tmp_path, bin_dir)
+    res = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), subcmd, recipe, "--yes"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 2
+    assert _docker_calls(log_path) == []
+    if recipe == "unknown-engine":
+        assert "unknown engine recipe" in res.stderr
+    else:
+        assert "bring-your-own / deferred" in res.stderr
+
+
+def test_12_registry_v2_manifest_fallback_with_401_bearer_and_https_realm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl CLI required for local TLS ThreadingHTTPServer test")
+
+    cert_file = tmp_path / "cert.pem"
+    key_file = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key_file),
+            "-out",
+            str(cert_file),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    seen_auth: list[str] = []
+    manifest_bytes = b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}'
+
+    body_digest = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
+    state_box = {"mode": "head_digest", "port": 0}
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):  # noqa: N802
+            if self.path.startswith("/token"):
+                payload = json.dumps({"token": "anon-tok-123"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if self.path == "/v2/org/img/manifests/latest":
+                auth = self.headers.get("Authorization", "")
+                seen_auth.append(f"GET:{auth}")
+                if auth != "Bearer anon-tok-123":
+                    self.send_response(401)
+                    realm = (
+                        f"http://127.0.0.1:{state_box['port']}/token"
+                        if state_box["mode"] == "http_realm"
+                        else f"https://127.0.0.1:{state_box['port']}/token"
+                    )
+                    self.send_header(
+                        "WWW-Authenticate",
+                        f'Bearer realm="{realm}",service="reg",scope="repository:org/img:pull"',
+                    )
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(manifest_bytes)))
+                self.end_headers()
+                self.wfile.write(manifest_bytes)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_HEAD(self):  # noqa: N802
+            if self.path != "/v2/org/img/manifests/latest":
+                self.send_response(404)
+                self.end_headers()
+                return
+            auth = self.headers.get("Authorization", "")
+            seen_auth.append(f"HEAD:{auth}")
+            if auth != "Bearer anon-tok-123":
+                self.send_response(401)
+                realm = (
+                    f"http://127.0.0.1:{state_box['port']}/token"
+                    if state_box["mode"] == "http_realm"
+                    else f"https://127.0.0.1:{state_box['port']}/token"
+                )
+                self.send_header(
+                    "WWW-Authenticate",
+                    f'Bearer realm="{realm}",service="reg",scope="repository:org/img:pull"',
+                )
+                self.end_headers()
+                return
+            if state_box["mode"] == "get_body_sha":
+                self.send_response(405)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Docker-Content-Digest", DIGEST_1)
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    port = server.server_address[1]
+    state_box["port"] = port
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("SSL_CERT_FILE", str(cert_file))
+        bin_dir, _, _, _ = _setup_fake_docker(tmp_path, buildx_fail=True)
+        docker_exe = str(bin_dir / "docker")
+        ref = f"127.0.0.1:{port}/org/img:latest"
+
+        # 1. HEAD with 401 Bearer challenge -> Docker-Content-Digest.
+        got = engine_build.resolve_manifest_digest(ref, docker_bin=docker_exe)
+        assert got == f"127.0.0.1:{port}/org/img@{DIGEST_1}"
+        assert "HEAD:Bearer anon-tok-123" in seen_auth
+
+        # 2. HEAD 405 -> GET fallback hashing raw manifest bytes.
+        seen_auth.clear()
+        state_box["mode"] = "get_body_sha"
+        got_body = engine_build.resolve_manifest_digest(ref, docker_bin=docker_exe)
+        assert got_body == f"127.0.0.1:{port}/org/img@{body_digest}"
+        assert "GET:Bearer anon-tok-123" in seen_auth
+
+        # 3. Non-HTTPS Bearer realm is strictly refused.
+        state_box["mode"] = "http_realm"
+        with pytest.raises(engine_build.EngineBuildError, match="non-HTTPS"):
+            engine_build.resolve_manifest_digest(ref, docker_bin=docker_exe)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_13_parse_llama_version_matrix():
+    assert engine_build.parse_llama_version(
+        "version: 1.1.0-dev (build 12855, commit 9a278b02b)\n"
+    ) == ("b12855", "9a278b02b")
+
+    with_warnings = (
+        "WARNING: radv/vulkan driver note\n"
+        "ggml_vulkan: 0 = Intel(R) Arc(tm)\n"
+        "version: 10805 (86b351fd6)\n"
+    )
+    assert engine_build.parse_llama_version(with_warnings) == ("b10805", "86b351fd6")
+
+    for bad in ("", "no version here", "version: 0 (86b351fd6)", "version: abc (xyz)"):
+        with pytest.raises(engine_build.EngineBuildError):
+            engine_build.parse_llama_version(bad)
+
+
+def test_14_end_to_end_local_build_engine_cli_and_serve_compose_gate(tmp_path: Path):
+    upstream_ref = "ghcr.io/ggml-org/llama.cpp:full-vulkan"
+    pinned_ref = f"ghcr.io/ggml-org/llama.cpp@{DIGEST_1}"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={upstream_ref: DIGEST_1},
+        pull_map={
+            pinned_ref: {
+                "image_id": DIGEST_2,
+                "llama_version": "version: 1.1.0-dev (build 12855, commit 9a278b02b)",
+                "compromised_ca": False,
+            }
+        },
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    data_dir = Path(env["A770B_DATA"])
+
+    # Offline --plan and list --json through local-build.sh must not create A770B_DATA.
+    plan = subprocess.run(
+        ["bash", str(LOCAL_BUILD_SH), "engine", "build", "llama-vulkan", "--plan"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert plan.returncode == 0, plan.stderr
+    assert not data_dir.exists()
+
+    # Build via local-build.sh engine build llama-vulkan --yes.
+    built = subprocess.run(
+        ["bash", str(LOCAL_BUILD_SH), "engine", "build", "llama-vulkan", "--yes"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+    assert (data_dir / "engines.lock.json").is_file()
+
+    # Inspect via local-build.sh engine list --json.
+    listed = subprocess.run(
+        ["bash", str(LOCAL_BUILD_SH), "engine", "list", "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert listed.returncode == 0, listed.stderr
+    list_doc = json.loads(listed.stdout)
+    assert list_doc["recipes"]["llama-vulkan"]["active_build"] == "b12855"
+    assert list_doc["recipes"]["llama-vulkan"]["active_image_id"] == DIGEST_2
+    assert list_doc["recipes"]["llama-vulkan"]["active_present"] is True
+
+    # serve_compose.sh gate resolves image directly from engines.lock.json.
+    gate_env = dict(
+        env,
+        A770B_SERVE="compose",
+        A770B_SERVED_BACKEND="vulkan",
+        A770B_COMPOSE_FILE=str(ROOT / "compose" / "a770-vulkan.yaml"),
+        A770B_COMPOSE_ENV_FILE="/nonexistent",
+        A770B_PROFILES_FILE="",
+        A770B_CARD="",
+    )
+    gate = subprocess.run(
+        ["bash", str(SERVE_COMPOSE_SH), "gate"],
+        env=gate_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert gate.returncode == 0, gate.stderr
+    assert gate.stdout.strip() == DIGEST_2
+    assert any(c[:1] == ["pull"] for c in _docker_calls(log_path))

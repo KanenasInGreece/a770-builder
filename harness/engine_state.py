@@ -13,6 +13,7 @@ import copy
 import errno
 import fcntl
 import json
+import math
 import os
 import re
 import sys
@@ -41,6 +42,8 @@ VALID_BACKENDS = {"vulkan", "sycl", "vllm", "sglang", "strata"}
 VALID_CHANNELS = {"latest", "tested", "byo"}
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 RECIPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+BUILD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 DEFAULT_LOCK_TIMEOUT_S = 30.0
 _LOCK_RETRY_SLEEP_S = 0.02
 _PROPAGATED_SOURCES = {"env", "lock", "row", "legacy"}
@@ -234,6 +237,55 @@ def validate_engines_doc(doc: Any) -> list[str]:
                 errors.append(
                     f"{where}.host_requirements: must be a list of non-empty strings"
                 )
+        if "estimated_size_gb" in rec:
+            size_gb = rec["estimated_size_gb"]
+            if (
+                isinstance(size_gb, bool)
+                or not isinstance(size_gb, (int, float))
+                or not math.isfinite(size_gb)
+                or size_gb <= 0
+            ):
+                errors.append(
+                    f"{where}.estimated_size_gb: must be a finite positive number"
+                )
+        if "tested_builds" in rec:
+            tb = rec["tested_builds"]
+            if not isinstance(tb, dict):
+                errors.append(f"{where}.tested_builds: must be an object")
+            else:
+                for bid, bmeta in tb.items():
+                    b_where = f"{where}.tested_builds.{bid}"
+                    if not isinstance(bid, str) or not BUILD_ID_RE.fullmatch(bid):
+                        errors.append(
+                            f"{b_where}: build id must match {BUILD_ID_RE.pattern}"
+                        )
+                    if not isinstance(bmeta, dict):
+                        errors.append(f"{b_where}: must be an object")
+                        continue
+                    if "commit" in bmeta:
+                        cm = bmeta["commit"]
+                        if not isinstance(cm, str) or not COMMIT_RE.fullmatch(cm):
+                            errors.append(
+                                f"{b_where}.commit: must match {COMMIT_RE.pattern}"
+                            )
+                    if "tag" in bmeta:
+                        tg = bmeta["tag"]
+                        if not isinstance(tg, str) or not tg.strip():
+                            errors.append(f"{b_where}.tag: must be a non-empty string")
+                    if "base_digest" in bmeta:
+                        bd = bmeta["base_digest"]
+                        if not isinstance(bd, str) or not SHA256_RE.fullmatch(bd):
+                            errors.append(
+                                f"{b_where}.base_digest: must match ^sha256:[0-9a-f]{{64}}$"
+                            )
+        if "default_tested" in rec:
+            dt = rec["default_tested"]
+            if not isinstance(dt, str) or not dt.strip():
+                errors.append(f"{where}.default_tested: must be a non-empty string")
+            elif isinstance(rec.get("tested_builds"), dict) and dt not in rec["tested_builds"]:
+                errors.append(
+                    f"{where}.default_tested: {dt!r} is not in tested_builds"
+                )
     return errors
 
 
@@ -310,6 +362,14 @@ def _validate_lock_builds(
             bd = build["base_digest"]
             if not isinstance(bd, str) or not SHA256_RE.fullmatch(bd):
                 errors.append(f"{b_where}.base_digest: must match ^sha256:[0-9a-f]{{64}}$")
+        if "commit" in build:
+            cm = build["commit"]
+            if not isinstance(cm, str) or not COMMIT_RE.fullmatch(cm):
+                errors.append(f"{b_where}.commit: must match {COMMIT_RE.pattern}")
+        if "local_tag" in build:
+            lt = build["local_tag"]
+            if not isinstance(lt, str) or not lt.strip():
+                errors.append(f"{b_where}.local_tag: must be a non-empty string")
         if need_image_id or "image_id" in build:
             img_id = build.get("image_id")
             if not isinstance(img_id, str) or not SHA256_RE.fullmatch(img_id):
