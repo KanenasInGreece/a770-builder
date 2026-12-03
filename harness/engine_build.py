@@ -1216,11 +1216,16 @@ _OFFLOAD_SOURCE_FILES = (
     "kernels/n107-qsa/qsa_xpu_overlay.py",
 )
 _OFFLOAD_SOURCE_DIRS = ("kernels/n107-hc", "kernels/n107-qsa")
+# build_*.sh live under xpu/scripts: the image runs them after `cd xpu`, and
+# each script does `cd "$(dirname "$0")/.."` so csrc/ and exl3xpu/ sit beside it.
+# core/ and xpu/ pyproject.toml are what `pip install -e core -e xpu` installs.
 _TRELLIS_SOURCE_FILES = (
-    "scripts/build_ext.sh",
-    "scripts/build_moe.sh",
-    "scripts/build_ngram_nvme.sh",
+    "xpu/scripts/build_ext.sh",
+    "xpu/scripts/build_moe.sh",
+    "xpu/scripts/build_ngram_nvme.sh",
     "xpu/exl3xpu/qsa_xpu.py",
+    "core/pyproject.toml",
+    "xpu/pyproject.toml",
 )
 
 
@@ -1392,47 +1397,82 @@ def _drop_git_metadata(src_dir: Path) -> None:
         git_dir.unlink()
 
 
-def _refuse_symlink_chain(path: Path, label: str) -> None:
-    """Refuse `path` or an existing ancestor that is a symlink.
+def _lexical_abs(path: Path) -> Path:
+    """Absolute form of `path` that does not resolve symlinks."""
+    return Path(os.path.abspath(os.fspath(path)))
 
-    Creating parents with mkdir would follow a symlinked data directory and
-    publish the install outside the path the operator named.
+
+def _refuse_symlink_chain(path: Path, data_dir: Path, label: str) -> None:
+    """Refuse a symlink on any component from `data_dir` down to `path`.
+
+    Existing directories are checked too. Stopping at the first real directory
+    would miss a symlinked data directory above an engine tree that is already
+    there. A symlink above the data directory is the operator's layout and is
+    not examined, so the install stays inside the directory they named.
     """
-    current = path
+    root = _lexical_abs(data_dir)
+    target = _lexical_abs(path)
+    if target != root and root not in target.parents:
+        raise EngineBuildError(
+            f"{label} {path} is outside the data directory {data_dir}"
+        )
+    current = root
     while True:
         if current.is_symlink():
             raise EngineBuildError(
                 f"refusing symlinked {label} ({current}); "
                 "a redirected path would publish outside the data directory"
             )
-        if current.exists() or current.parent == current:
-            break
-        current = current.parent
+        if current == target:
+            return
+        current = current / target.relative_to(current).parts[0]
 
 
-def _mkdir_no_follow(path: Path, label: str) -> None:
-    _refuse_symlink_chain(path, label)
+def _mkdir_no_follow(path: Path, data_dir: Path, label: str) -> None:
+    """Create `path` without following a symlink at or below `data_dir`.
+
+    Parents above the data directory are the operator's layout, including a
+    symlink, so the data directory itself can be a real directory there.
+    """
+    root = _lexical_abs(data_dir)
+    target = _lexical_abs(path)
+    under = target == root or root in target.parents
+    if under:
+        _refuse_symlink_chain(path, data_dir, label)
     if path.exists():
-        if not path.is_dir():
-            raise EngineBuildError(f"{label} exists and is not a directory: {path}")
+        if path.is_symlink() and not under:
+            if not path.is_dir():
+                raise EngineBuildError(
+                    f"{label} exists and is not a directory: {path}"
+                )
+            return
+        if path.is_symlink() or not path.is_dir():
+            raise EngineBuildError(
+                f"{label} exists and is not a directory: {path}"
+            )
         return
     parent = path.parent
     if parent != path:
-        _mkdir_no_follow(parent, f"parent of {label}")
+        _mkdir_no_follow(parent, data_dir, f"parent of {label}")
     path.mkdir()
 
 
-def _promote_staged_dir(stage: Path, final: Path) -> None:
-    """Replace `final` with `stage` only after staging has finished."""
+def _promote_staged_dir(stage: Path, final: Path, label: str) -> Path | None:
+    """Move `final` aside and put `stage` in its place, keeping the old tree.
+
+    The caller deletes the previous directory only after the new tree is
+    recorded. Until then a failed venv, probe, or lock write can put it back,
+    so a half-built install does not replace a working one.
+    """
     if final.is_symlink():
-        raise EngineBuildError(f"refusing symlinked overlay directory {final}")
+        raise EngineBuildError(f"refusing symlinked {label} {final}")
     if final.exists() and not final.is_dir():
-        raise EngineBuildError(f"overlay path is not a directory: {final}")
+        raise EngineBuildError(f"{label} is not a directory: {final}")
     old: Path | None = None
     if final.exists():
         old = final.parent / f".old-{os.getpid()}-{final.name}"
         if old.is_symlink() or (old.exists() and not old.is_dir()):
-            raise EngineBuildError(f"refusing unexpected path {old}")
+            raise EngineBuildError(f"refusing unexpected previous {label} {old}")
         if old.exists():
             shutil.rmtree(old)
         os.rename(final, old)
@@ -1442,8 +1482,36 @@ def _promote_staged_dir(stage: Path, final: Path) -> None:
         if old is not None and old.exists() and not final.exists():
             os.rename(old, final)
         raise
-    if old is not None and old.exists() and not old.is_symlink():
-        shutil.rmtree(old)
+    return old
+
+
+def _restore_replaced_dir(final: Path, previous: Path | None) -> None:
+    """Delete the half-built `final` and rename `previous` back onto it.
+
+    `previous` stays untouched until this runs, including on interrupt, so
+    the earlier install returns exactly as it was.
+    """
+    if final.is_symlink() or (final.exists() and not final.is_dir()):
+        raise EngineBuildError(
+            f"refusing to restore {final}: the new path is not a directory"
+        )
+    if final.exists():
+        shutil.rmtree(final)
+    if previous is None:
+        return
+    if previous.is_symlink() or not previous.is_dir():
+        raise EngineBuildError(f"refusing unexpected previous install {previous}")
+    os.rename(previous, final)
+
+
+def _discard_replaced_dir(previous: Path | None) -> None:
+    """Remove the previous directory after the new tree has been recorded."""
+    if previous is None:
+        return
+    if previous.is_symlink():
+        raise EngineBuildError(f"refusing symlinked previous install {previous}")
+    if previous.exists():
+        shutil.rmtree(previous)
 
 
 def _run_docker_build(
@@ -1489,7 +1557,9 @@ def _sglang_dockerfile(pinned_from: str) -> str:
 
     The trees are copied and the build does not fetch. `--sycl-target` is
     N108_TARGETS for build_sycl.sh only, moe-a8/build.sh keeps spir64, and
-    Compose sets the environment, so this file has no entrypoint.
+    Compose sets the environment, so this file has no entrypoint. CPU-only
+    torch loads then run the trellis libraries plus `_moe_a8.so` and
+    `qsa_row_sycl.so`, so an ABI mismatch fails the image build.
     """
     if not PINNED_REF_RE.fullmatch(pinned_from):
         raise EngineBuildError(f"sglang base is not digest-pinned: {pinned_from!r}")
@@ -1526,12 +1596,24 @@ def _sglang_dockerfile(pinned_from: str) -> str:
             "ENV EXL3_LIB=/opt/trellis-serve/xpu/exl3xpu/_C_sgl.so \\",
             "    EXL3_MOE_LIB=/opt/trellis-serve/xpu/exl3xpu/_moe_sgl.so \\",
             "    TORCHINDUCTOR_COMPILE_THREADS=1",
+            "RUN python3 -c \"import os, torch, importlib.util as u; \\",
+            "torch.ops.load_library(os.environ['EXL3_LIB']); \\",
+            "torch.ops.load_library(os.environ['EXL3_MOE_LIB']); \\",
+            "p='/opt/trellis-serve/xpu/exl3xpu/exl3xpu_ngram_nvme.so'; \\",
+            "s=u.spec_from_file_location('exl3xpu_ngram_nvme', p); \\",
+            "s.loader.exec_module(u.module_from_spec(s)); \\",
+            "print('exl3xpu libraries load')\"",
             "RUN bash /opt/qwen-b70/kernels/moe-a8/build.sh \\",
             " && test -s /opt/qwen-b70/kernels/moe-a8/_moe_a8.so",
             "ARG SYCL_TARGET=spir64",
             "RUN N108_TARGETS=\"${SYCL_TARGET}\" \\",
             "      bash /opt/qwen-b70/kernels/n107-qsa/csrc/build_sycl.sh \\",
             " && test -s /opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so",
+            "RUN python3 -c \"import torch; \\",
+            "torch.ops.load_library('/opt/qwen-b70/kernels/moe-a8/_moe_a8.so'); \\",
+            "torch.ops.load_library("
+            "'/opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so'); \\",
+            "print('qwen-b70 libraries load')\"",
             "RUN P=/opt/trellis-serve/xpu/exl3xpu \\",
             " && cp /opt/qwen-b70/plugin/sglang_plugin.tier.py $P/sglang_plugin.py \\",
             " && cp /opt/qwen-b70/plugin/exl3xpu/nvtier.py $P/nvtier.py \\",
@@ -1641,12 +1723,15 @@ def _plan_vllm_exl3(
             recipe=recipe,
             channel="latest",
             target="latest",
-            action="resolve HEAD and base digest, then source build",
+            action=(
+                "resolve HEAD, then source build from the Dockerfile's "
+                "pinned final FROM"
+            ),
             upstream_ref=repo,
             commit=None,
             requested_build_id=None,
             data_dir=data_dir,
-            base_ref=f"{base_image}:{base_tag}",
+            base_ref=_VLLM_EXL3_FROM_PLAN,
             dockerfile=dockerfile,
             fallback_tag=base_tag,
         )
@@ -1666,7 +1751,7 @@ def _plan_vllm_exl3(
             commit=build_arg,
             requested_build_id=build_id,
             data_dir=data_dir,
-            base_ref=pinned_base,
+            base_ref=_VLLM_EXL3_FROM_PLAN,
             dockerfile=dockerfile,
             fallback_tag=base_tag,
         )
@@ -1806,6 +1891,56 @@ def _print_built(
     )
 
 
+# Shown for --build latest and --build <commit>: the digest is read from the
+# cloned Dockerfile's final FROM, which may not be the catalog pin.
+_VLLM_EXL3_FROM_PLAN = (
+    "final external FROM in the cloned Dockerfile "
+    "(an already-pinned FROM is not rewritten)"
+)
+
+
+def _final_stage_base_digest(dockerfile_text: str) -> str:
+    """Digest of the external image the final stage is built FROM.
+
+    A named stage is followed back to its external FROM. This reads the
+    Dockerfile docker build receives, so an already-pinned FROM is kept.
+    """
+    stages: dict[str, str] = {}
+    last_ref: str | None = None
+    for is_instr, chunk in _split_dockerfile_blocks(dockerfile_text):
+        if not is_instr:
+            continue
+        logical = _join_instruction(chunk)
+        if not logical.lstrip().upper().startswith("FROM"):
+            continue
+        match = _FROM_LINE_RE.match(logical)
+        if not match:
+            raise EngineBuildError(f"malformed FROM instruction: {logical!r}")
+        ref = match.group(3)
+        tail = match.group(4)
+        last_ref = ref
+        if tail.strip():
+            tail_match = _FROM_TAIL_AS_RE.match(tail)
+            if not tail_match:
+                raise EngineBuildError(f"malformed FROM AS clause: {logical!r}")
+            stages[tail_match.group(1).lower()] = ref
+    if last_ref is None:
+        raise EngineBuildError("dockerfile has no FROM for the final stage")
+    seen: set[str] = set()
+    ref = last_ref
+    while ref.lower() in stages:
+        key = ref.lower()
+        if key in seen:
+            raise EngineBuildError(f"dockerfile stage cycle at {ref!r}")
+        seen.add(key)
+        ref = stages[key]
+    if ref.lower() == "scratch" or not PINNED_REF_RE.fullmatch(ref):
+        raise EngineBuildError(
+            f"final stage base is not a pinned external image: {ref!r}"
+        )
+    return ref.split("@", 1)[1]
+
+
 def _build_vllm_exl3(
     *,
     plan: BuildPlan,
@@ -1822,15 +1957,13 @@ def _build_vllm_exl3(
     base_tag = _need_str(upstream, "base_tag", "upstream")
     dockerfile = _need_str(upstream, "dockerfile", "upstream")
     git_exe = _git_exe(env)
+    # Catalog digest only rewrites a FROM that is still a tag. latest does not
+    # look up the registry tag: the lock records the final stage's own FROM.
+    catalog_digest = _need_str(upstream, "base_digest", "upstream")
     if plan.channel == "latest":
-        pinned = resolve_manifest_digest(
-            f"{base_image}:{base_tag}", docker_bin=docker_exe
-        )
-        base_digest = pinned.split("@", 1)[1]
         commit = _git_ls_remote_head(git_exe, plan.upstream_ref, env)
         build_id = f"{base_tag}-{commit[:7]}"
     else:
-        base_digest = _need_str(upstream, "base_digest", "upstream")
         commit = plan.commit or ""
         build_id = plan.requested_build_id or ""
     if not COMMIT_RE.fullmatch(commit):
@@ -1847,13 +1980,21 @@ def _build_vllm_exl3(
         df_path = _dockerfile_in_tree(src_dir, dockerfile)
         df_text = df_path.read_text(encoding="utf-8")
         _drop_git_metadata(src_dir)
+        resolve_fn = _base_resolve_fn(
+            base_image, base_tag, catalog_digest, docker_exe
+        )
+        # Record the final stage's pinned FROM. An already-pinned line is
+        # left unchanged, so a registry lookup of the tag would store a
+        # digest the image was not built from.
+        pinned_text = pin_dockerfile_bases(df_text, resolve_fn)
+        base_digest = _final_stage_base_digest(pinned_text)
         image_id = _run_docker_build(
             docker_exe,
             env,
-            dockerfile_text=df_text,
+            dockerfile_text=pinned_text,
             context=src_dir,
             raw_tag=raw_tag,
-            resolve_fn=_base_resolve_fn(base_image, base_tag, base_digest, docker_exe),
+            resolve_fn=resolve_fn,
         )
     final_id, ca_refreshed, version = _finish_probed_image(
         docker_exe=docker_exe,
@@ -1905,9 +2046,9 @@ def _stage_sglang_overlay(
     parent = data_dir / "engines" / "sglang"
     final = parent / build_id
     stage = parent / f".tmp-{os.getpid()}-{build_id}"
-    _mkdir_no_follow(parent, "engines/sglang")
-    _refuse_symlink_chain(final, "overlay directory")
-    _refuse_symlink_chain(stage, "overlay stage")
+    _mkdir_no_follow(parent, data_dir, "engines/sglang")
+    _refuse_symlink_chain(final, data_dir, "overlay directory")
+    _refuse_symlink_chain(stage, data_dir, "overlay stage")
     if stage.exists():
         if stage.is_symlink() or not stage.is_dir():
             raise EngineBuildError(f"refusing unexpected overlay stage {stage}")
@@ -1954,8 +2095,9 @@ def _stage_sglang_overlay(
         tmp_env = stage / ".overlay.env.tmp"
         tmp_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
         os.replace(tmp_env, stage / "overlay.env")
-        _promote_staged_dir(stage, final)
+        previous = _promote_staged_dir(stage, final, "overlay directory")
         promoted = True
+        _discard_replaced_dir(previous)
     finally:
         if cid:
             _run([docker_exe, "rm", "-f", cid])
@@ -1976,21 +2118,22 @@ def _build_sglang(
     env: Mapping[str, str],
 ) -> int:
     upstream = rec["upstream"]
+    # Before any clone or image build, including when engines/sglang already
+    # exists. A symlink from the data directory down would publish the overlay
+    # outside the directory the operator named.
+    _refuse_symlink_chain(
+        data_dir / "engines" / "sglang", data_dir, "overlay directory"
+    )
     base_image = _need_str(upstream, "base_image", "upstream")
     base_tag = _need_str(upstream, "base_tag", "upstream")
     sycl_target = plan.sycl_target or _validated_sycl_target(None, env)
     git_exe = _git_exe(env)
     if plan.channel == "latest":
-        pinned = resolve_manifest_digest(
-            f"{base_image}:{base_tag}", docker_bin=docker_exe
-        )
-        base_digest = pinned.split("@", 1)[1]
         plugin_commit = _git_ls_remote_head(git_exe, plan.upstream_ref, env)
         offload_repo = plan.offload_repo or ""
         offload_commit = _git_ls_remote_head(git_exe, offload_repo, env)
         build_id = f"{base_tag}-{plugin_commit[:7]}"
     else:
-        base_digest = _need_str(upstream, "base_digest", "upstream")
         plugin_commit = plan.commit or ""
         offload_commit = plan.offload_commit or ""
         offload_repo = plan.offload_repo or ""
@@ -2001,6 +2144,20 @@ def _build_sglang(
         )
     if not BUILD_ID_RE.fullmatch(build_id):
         raise EngineBuildError(f"invalid sglang build id {build_id!r}")
+    _refuse_symlink_chain(
+        data_dir / "engines" / "sglang" / build_id,
+        data_dir,
+        "overlay directory",
+    )
+    # The manifest lookup is a download, so it waits until the destination
+    # path has been refused or accepted.
+    if plan.channel == "latest":
+        pinned = resolve_manifest_digest(
+            f"{base_image}:{base_tag}", docker_bin=docker_exe
+        )
+        base_digest = pinned.split("@", 1)[1]
+    else:
+        base_digest = _need_str(upstream, "base_digest", "upstream")
     raw_tag = f"{rec['local_tag_prefix']}:tmp-{os.getpid()}-raw"
     local_tag = f"{rec['local_tag_prefix']}:{build_id}"
     pinned_from = f"{base_image}@{base_digest}"
@@ -2395,18 +2552,49 @@ def _check_tar_member(root: Path, member: tarfile.TarInfo) -> None:
     raise EngineBuildError(f"refusing special tar member {member.name!r}")
 
 
+def _refuse_member_through_symlink(
+    root: Path,
+    member_path: Path,
+    member_name: str,
+    earlier_symlinks: set[Path],
+) -> None:
+    """Refuse `member_path` when an ancestor is a symlink member seen earlier.
+
+    Without `filter="data"`, extraction follows that symlink, so a later
+    member can be written outside `root` even when its name stays inside.
+    """
+    parent = member_path.parent
+    while parent != root:
+        if parent in earlier_symlinks:
+            rel = parent.relative_to(root)
+            raise EngineBuildError(
+                f"refusing tar member {member_name!r} under earlier symlink {rel}"
+            )
+        if root not in parent.parents:
+            break
+        parent = parent.parent
+
+
 def _extract_engine_archive(archive: Path, dest: Path) -> None:
     """Extract `archive` into `dest` after every member has been checked.
 
-    `filter="data"` is passed when this Python has it, so special files and
-    links that leave `dest` are refused again at extraction time.
+    A member under an earlier symlink is refused before either extract path.
+    `filter="data"` is also passed when this Python has it, so links that
+    leave `dest` are refused again at extraction time.
     """
     dest.mkdir()
     try:
         with tarfile.open(archive, "r:gz") as handle:
             members = handle.getmembers()
+            earlier_symlinks: set[Path] = set()
             for member in members:
+                member_path = _tar_destination(dest, member.name)
+                _refuse_member_through_symlink(
+                    dest, member_path, member.name, earlier_symlinks
+                )
                 _check_tar_member(dest, member)
+                if member.issym():
+                    earlier_symlinks.add(member_path)
             if "filter" in inspect.signature(handle.extractall).parameters:
                 handle.extractall(dest, members=members, filter="data")
             else:
@@ -2620,8 +2808,9 @@ def _build_strata(
 ) -> int:
     """Install the pinned checkout and archive, then record the host paths.
 
-    Both digests are checked before promotion, the venv is created only at the
-    final path, and a failure removes the stage so nothing is recorded.
+    Both digests are checked before promotion. The previous directory stays
+    until the lock write returns; any failure or interrupt removes the
+    half-built tree and puts that directory back.
     """
     upstream = rec["upstream"]
     version = _need_str(upstream, "version", "upstream")
@@ -2636,19 +2825,23 @@ def _build_strata(
         raise EngineBuildError(
             f"upstream.engine_sha256 must match {engine_state.HEX64_RE.pattern}"
         )
-    git_exe = _git_exe(env)
     parent = data_dir / "engines" / "strata"
     final = parent / version
     stage = parent / f".tmp-{os.getpid()}-{version}"
-    _mkdir_no_follow(parent, "engines/strata")
-    _refuse_symlink_chain(final, "strata install directory")
-    _refuse_symlink_chain(stage, "strata stage")
+    # Before the clone and the archive download, including when an install
+    # directory is already present under a symlinked data directory.
+    _refuse_symlink_chain(final, data_dir, "strata install directory")
+    _refuse_symlink_chain(stage, data_dir, "strata stage")
+    _mkdir_no_follow(parent, data_dir, "engines/strata")
+    git_exe = _git_exe(env)
     if stage.exists():
         if stage.is_symlink() or not stage.is_dir():
             raise EngineBuildError(f"refusing unexpected strata stage {stage}")
         shutil.rmtree(stage)
     stage.mkdir()
-    promoted = False
+    previous: Path | None = None
+    placed = False
+    recorded = False
     try:
         checkout = stage / "src"
         head_sha = _clone_pinned_commit(
@@ -2677,8 +2870,8 @@ def _build_strata(
             raise EngineBuildError(
                 f"engine binary sha256 {actual_engine} != expected {expected_engine}"
             )
-        _promote_staged_dir(stage, final)
-        promoted = True
+        previous = _promote_staged_dir(stage, final, "strata install directory")
+        placed = True
         venv_dir = final / "venv"
         python_bin = _install_strata_requirements(
             final / "src", venv_dir, env
@@ -2703,9 +2896,15 @@ def _build_strata(
             python_bin=str(python_bin),
             engine_bin=str(engine_bin),
         )
+        recorded = True
+        _discard_replaced_dir(previous)
+    except BaseException:
+        if placed and not recorded:
+            _restore_replaced_dir(final, previous)
+        raise
     finally:
         if (
-            not promoted
+            not placed
             and stage.exists()
             and stage.is_dir()
             and not stage.is_symlink()
@@ -2720,6 +2919,10 @@ def _build_strata(
     print(
         "The host still needs the Level Zero packages libze1 and "
         "libze-intel-gpu1."
+    )
+    print(
+        "The venv python links to the interpreter that ran this install "
+        f"({sys.executable})."
     )
     print(f"✓ installed strata {version} ({head_sha})")
     return 0

@@ -1929,7 +1929,13 @@ def test_vllm_exl3_pinned_from_is_unchanged_and_build_records_version(tmp_path: 
 
 
 def test_vllm_exl3_byo_commit_latest_and_probe_failure(tmp_path: Path):
-    bare, sha = _create_bare_repo(tmp_path, "exl3", {"docker/Dockerfile": EXL3_FROM + "RUN true\n"})
+    # The file pins a digest that is neither the catalog pin nor the fake
+    # registry digest, so recording either of those would be a digest the
+    # image was not built from.
+    other_from = f"FROM intel/llm-scaler-vllm:0.26.0-b2@{DIGEST_5}\n"
+    bare, sha = _create_bare_repo(
+        tmp_path, "exl3", {"docker/Dockerfile": other_from + "RUN true\n"}
+    )
     engines = _write_catalog(
         tmp_path,
         lambda cat: cat["recipes"]["vllm-exl3"]["upstream"].update({"git_url": f"file://{bare}"}),
@@ -1941,6 +1947,17 @@ def test_vllm_exl3_byo_commit_latest_and_probe_failure(tmp_path: Path):
     )
     env = _clean_env(tmp_path, bin_dir)
     env["A770B_ENGINES_FILE"] = str(engines)
+
+    planned_latest = _run_engine(env, "build", "vllm-exl3", "--build", "latest", "--plan")
+    assert planned_latest.returncode == 0, planned_latest.stderr
+    assert "pinned final FROM" in planned_latest.stdout
+    assert "already-pinned FROM is not rewritten" in planned_latest.stdout
+    assert "resolve HEAD and base digest" not in planned_latest.stdout
+    assert "base_image:      final external FROM" in planned_latest.stdout
+    planned_commit = _run_engine(env, "build", "vllm-exl3", "--build", sha, "--plan")
+    assert planned_commit.returncode == 0, planned_commit.stderr
+    assert "already-pinned FROM is not rewritten" in planned_commit.stdout
+    assert "base_image:      final external FROM" in planned_commit.stdout
 
     failed = _run_engine(env, "build", "vllm-exl3", "--build", sha, "--yes")
     assert failed.returncode == 2, failed.stdout + failed.stderr
@@ -1964,7 +1981,11 @@ def test_vllm_exl3_byo_commit_latest_and_probe_failure(tmp_path: Path):
     assert lock["recipes"]["vllm-exl3"]["active_build"] == build_id
     assert lock["recipes"]["vllm-exl3"]["builds"][build_id]["channel"] == "byo"
     assert lock["recipes"]["vllm-exl3"]["builds"][build_id]["commit"] == sha
-    assert "intel/llm-scaler-vllm:0.26.0-b2@sha256:52218ad" in captured.read_text(encoding="utf-8")
+    assert lock["recipes"]["vllm-exl3"]["builds"][build_id]["base_digest"] == DIGEST_5
+    built_df = captured.read_text(encoding="utf-8")
+    assert f"intel/llm-scaler-vllm:0.26.0-b2@{DIGEST_5}" in built_df
+    assert VLLM_TESTED_DIGEST not in built_df
+    assert DIGEST_1 not in built_df
 
     latest = _run_engine(env, "build", "vllm-exl3", "--build", "latest", "--yes")
     assert latest.returncode == 0, latest.stdout + latest.stderr
@@ -1972,7 +1993,7 @@ def test_vllm_exl3_byo_commit_latest_and_probe_failure(tmp_path: Path):
     lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
     assert lock is not None
     assert lock["recipes"]["vllm-exl3"]["builds"][latest_id]["channel"] == "latest"
-    assert lock["recipes"]["vllm-exl3"]["builds"][latest_id]["base_digest"] == DIGEST_1
+    assert lock["recipes"]["vllm-exl3"]["builds"][latest_id]["base_digest"] == DIGEST_5
 
 
 def _sglang_trees(tmp_path: Path) -> tuple[Path, str, Path, str]:
@@ -1989,10 +2010,12 @@ def _sglang_trees(tmp_path: Path) -> tuple[Path, str, Path, str]:
         f"{off}/kernels/n107-hc/hc_xpu.py": "hc\n",
     }
     trellis_files = {
-        "scripts/build_ext.sh": "#!/bin/sh\nexit 0\n",
-        "scripts/build_moe.sh": "#!/bin/sh\nexit 0\n",
-        "scripts/build_ngram_nvme.sh": "#!/bin/sh\nexit 0\n",
+        "xpu/scripts/build_ext.sh": "#!/bin/sh\nexit 0\n",
+        "xpu/scripts/build_moe.sh": "#!/bin/sh\nexit 0\n",
+        "xpu/scripts/build_ngram_nvme.sh": "#!/bin/sh\nexit 0\n",
         "xpu/exl3xpu/qsa_xpu.py": "stock\n",
+        "core/pyproject.toml": "[project]\nname = 'core'\n",
+        "xpu/pyproject.toml": "[project]\nname = 'xpu'\n",
     }
     trellis, trellis_sha = _create_bare_repo(tmp_path, "trellis", trellis_files)
     qwen, qwen_sha = _create_bare_repo(tmp_path, "qwen", qwen_files)
@@ -2063,8 +2086,16 @@ def test_sglang_build_stages_overlay_and_keeps_byo_precedence(tmp_path: Path):
         "plugin/sglang_plugin.tier.py",
         "plugin/exl3xpu/moe_offload.py",
         "SHELL",
+        "torch.ops.load_library(os.environ['EXL3_LIB'])",
+        "torch.ops.load_library(os.environ['EXL3_MOE_LIB'])",
+        "exl3xpu_ngram_nvme.so",
+        "torch.ops.load_library('/opt/qwen-b70/kernels/moe-a8/_moe_a8.so')",
+        "torch.ops.load_library('/opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so')",
+        "exl3xpu libraries load",
+        "qwen-b70 libraries load",
     ):
         assert needle in text, needle
+    assert "_moe_a8x.so" not in text
     assert "git fetch" not in text
     assert "ENTRYPOINT" not in text
     assert "ai.omarchy" not in text
@@ -2170,22 +2201,167 @@ def test_sglang_refuses_symlinked_data_dir(tmp_path: Path):
             }
         ),
     )
-    bin_dir, _, _, _ = _setup_fake_docker(
+    bin_dir, log_path, _, _ = _setup_fake_docker(
         tmp_path,
         source_build_cfg={"image_id": DIGEST_3, "sglang_version": "0.5.20"},
     )
     env = _clean_env(tmp_path, bin_dir)
     env["A770B_ENGINES_FILE"] = str(engines)
     real = tmp_path / "real-data"
-    real.mkdir()
+    existing = real / "engines" / "sglang" / "already"
+    existing.mkdir(parents=True)
+    (existing / "keep").write_text("stay\n", encoding="utf-8")
     link = tmp_path / "link-data"
     link.symlink_to(real)
     env["A770B_DATA"] = str(link)
     res = _run_engine(env, "build", "sglang", "--yes")
     assert res.returncode == 2, res.stdout + res.stderr
     assert "symlinked" in res.stderr
-    assert not (real / "engines" / "sglang").exists()
+    assert (existing / "keep").read_text(encoding="utf-8") == "stay\n"
     assert not (real / "engines.lock.json").exists()
+    assert _docker_calls(log_path) == []
+
+
+def test_sglang_refuses_symlinked_engines_dir(tmp_path: Path):
+    trellis, trellis_sha, qwen, qwen_sha = _sglang_trees(tmp_path)
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["sglang"]["upstream"].update(
+            {
+                "plugin_repo": f"file://{trellis}",
+                "plugin_commit": trellis_sha,
+                "offload_repo": f"file://{qwen}",
+                "offload_commit": qwen_sha,
+            }
+        ),
+    )
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        source_build_cfg={"image_id": DIGEST_3, "sglang_version": "0.5.20"},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+    data = Path(env["A770B_DATA"])
+    data.mkdir()
+    outside = tmp_path / "outside-engines"
+    existing = outside / "sglang" / "already"
+    existing.mkdir(parents=True)
+    (existing / "keep").write_text("stay\n", encoding="utf-8")
+    (data / "engines").symlink_to(outside)
+    res = _run_engine(env, "build", "sglang", "--yes")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "symlinked" in res.stderr
+    assert (existing / "keep").read_text(encoding="utf-8") == "stay\n"
+    assert not (data / "engines.lock.json").exists()
+    assert _docker_calls(log_path) == []
+
+
+def test_sglang_accepts_symlink_above_data_dir(tmp_path: Path):
+    trellis, trellis_sha, qwen, qwen_sha = _sglang_trees(tmp_path)
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["sglang"]["upstream"].update(
+            {
+                "plugin_repo": f"file://{trellis}",
+                "plugin_commit": trellis_sha,
+                "offload_repo": f"file://{qwen}",
+                "offload_commit": qwen_sha,
+            }
+        ),
+    )
+    bin_dir, _, _, _ = _setup_fake_docker(
+        tmp_path,
+        source_build_cfg={"image_id": DIGEST_3, "sglang_version": "0.5.20"},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+    real_parent = tmp_path / "real-parent"
+    real_parent.mkdir()
+    via = tmp_path / "via-link"
+    via.symlink_to(real_parent)
+    data = via / "data"
+    data.mkdir()
+    env["A770B_DATA"] = str(data)
+    built = _run_engine(env, "build", "sglang", "--yes")
+    assert built.returncode == 0, built.stdout + built.stderr
+    overlay_parent = data / "engines" / "sglang"
+    assert overlay_parent.is_dir()
+    assert not overlay_parent.is_symlink()
+    assert not data.is_symlink()
+
+
+def test_strata_refuses_symlink_before_clone(tmp_path: Path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = _clean_env(tmp_path, bin_dir)
+    real = tmp_path / "real-data"
+    existing = real / "engines" / "strata" / "v0.2.23"
+    existing.mkdir(parents=True)
+    (existing / "keep").write_text("stay\n", encoding="utf-8")
+    link = tmp_path / "link-data"
+    link.symlink_to(real)
+    env["A770B_DATA"] = str(link)
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["strata"]["upstream"].update(
+            {
+                "repo": "file:///missing-strata-repo.git",
+                "engine_asset_url": "https://127.0.0.1/not-downloaded.tar.gz",
+            }
+        ),
+    )
+    env["A770B_ENGINES_FILE"] = str(engines)
+    res = _run_engine(env, "build", "strata", "--yes")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "symlinked" in res.stderr
+    assert (existing / "keep").read_text(encoding="utf-8") == "stay\n"
+    assert not (real / "engines.lock.json").exists()
+    assert list(real.rglob(".tmp-*")) == []
+
+    data = tmp_path / "plain-data"
+    data.mkdir()
+    outside = tmp_path / "outside-strata"
+    (outside / "strata" / "v0.2.23").mkdir(parents=True)
+    (outside / "strata" / "v0.2.23" / "keep").write_text("stay\n", encoding="utf-8")
+    (data / "engines").symlink_to(outside)
+    env["A770B_DATA"] = str(data)
+    linked_engines = _run_engine(env, "build", "strata", "--yes")
+    assert linked_engines.returncode == 2, linked_engines.stdout + linked_engines.stderr
+    assert "symlinked" in linked_engines.stderr
+    assert (outside / "strata" / "v0.2.23" / "keep").read_text(encoding="utf-8") == "stay\n"
+    assert not (data / "engines.lock.json").exists()
+
+
+def test_publish_symlink_above_data_dir_is_allowed(tmp_path: Path):
+    real_parent = tmp_path / "real-parent"
+    real_parent.mkdir()
+    via = tmp_path / "via-link"
+    via.symlink_to(real_parent)
+    data = via / "data"
+    data.mkdir()
+    target = data / "engines" / "sglang" / "build-id"
+    engine_build._refuse_symlink_chain(target, data, "overlay directory")
+    engine_build._refuse_symlink_chain(
+        data / "engines" / "strata" / "v0.2.23", data, "strata install directory"
+    )
+
+
+def test_final_stage_base_digest_follows_the_stage_that_is_built():
+    pinned = f"intel/llm-scaler-vllm:0.26.0-b2@{DIGEST_5}"
+    single = f"FROM {pinned}\n"
+    assert engine_build._final_stage_base_digest(single) == DIGEST_5
+    followed = f"FROM {pinned} AS build\nFROM build\n"
+    assert engine_build._final_stage_base_digest(followed) == DIGEST_5
+    last_stage = (
+        f"FROM alpine@{DIGEST_1} AS tools\n"
+        f"FROM {pinned}\n"
+    )
+    assert engine_build._final_stage_base_digest(last_stage) == DIGEST_5
+
+    def _refuse(ref: str) -> str:
+        raise AssertionError(ref)
+
+    assert engine_build.pin_dockerfile_bases(single, _refuse) == single
 
 
 def test_host_checkout_list_does_not_call_docker(tmp_path: Path):
@@ -2271,6 +2447,75 @@ def _gz_tar(members: list[tuple[str, str, bytes | str]]) -> bytes:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _hide_tar_data_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report extractall as having no `filter` parameter."""
+    real_signature = engine_build.inspect.signature
+
+    def _signature(obj, *args, **kwargs):
+        sig = real_signature(obj, *args, **kwargs)
+        if getattr(obj, "__name__", "") == "extractall" and "filter" in sig.parameters:
+            params = [item for item in sig.parameters.values() if item.name != "filter"]
+            return sig.replace(parameters=params)
+        return sig
+
+    monkeypatch.setattr(engine_build.inspect, "signature", _signature)
+
+
+def _assert_symlink_chain_archive_refused(tmp_path: Path) -> None:
+    archive = tmp_path / "chain.tar.gz"
+    archive.write_bytes(
+        _gz_tar(
+            [
+                ("sub/d", "symlink", ".."),
+                ("sub/d/e", "symlink", ".."),
+            ]
+        )
+    )
+    dest = tmp_path / "out"
+    with pytest.raises(engine_build.EngineBuildError, match="earlier symlink"):
+        engine_build._extract_engine_archive(archive, dest)
+    assert list(tmp_path.rglob("e")) == []
+
+
+def test_archive_refuses_member_under_earlier_symlink(tmp_path: Path):
+    assert "filter" in engine_build.inspect.signature(
+        tarfile.TarFile.extractall
+    ).parameters
+    _assert_symlink_chain_archive_refused(tmp_path)
+
+
+def test_archive_without_data_filter_refuses_member_under_earlier_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _hide_tar_data_filter(monkeypatch)
+    calls: list[dict] = []
+    real_extract = tarfile.TarFile.extractall
+
+    def _spy(self, *args, **kwargs):
+        calls.append(dict(kwargs))
+        return real_extract(self, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", _spy)
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    _assert_symlink_chain_archive_refused(bad)
+    safe = tmp_path / "safe.tar.gz"
+    safe.write_bytes(
+        _gz_tar(
+            [
+                ("rel/libsibling.so", "file", b"lib"),
+                ("rel/libalias.so", "symlink", "libsibling.so"),
+            ]
+        )
+    )
+    dest = tmp_path / "safe-out"
+    engine_build._extract_engine_archive(safe, dest)
+    alias = dest / "rel" / "libalias.so"
+    assert alias.is_symlink()
+    assert os.readlink(alias) == "libsibling.so"
+    assert calls and "filter" not in calls[-1]
 
 
 def test_strata_pinned_host_install_without_docker(tmp_path: Path):
@@ -2366,6 +2611,7 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
             "printf 'PYTHONDONTWRITEBYTECODE=%s\\n' "
             "\"${PYTHONDONTWRITEBYTECODE:-}\" >> "
             f"{str(uv_log)!r}\n"
+            "if [ \"${UV_FAIL:-}\" = 1 ]; then exit 1; fi\n"
             "exit 0\n",
         )
         env = _clean_env(tmp_path, bin_dir)
@@ -2452,11 +2698,26 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
         assert "engine binary sha256" in binary_fail.stderr
 
         _catalog("/good.tar.gz", _sha256(good), engine_sha)
+        env["UV_FAIL"] = "1"
+        uv_log.write_text("", encoding="utf-8")
+        fresh_fail = _run_engine(env, "build", "strata", "--yes")
+        assert fresh_fail.returncode == 2, fresh_fail.stdout + fresh_fail.stderr
+        assert "requirements install failed" in fresh_fail.stderr
+        assert str(install / "venv" / "bin" / "python") in uv_log.read_text(encoding="utf-8")
+        assert not install.exists()
+        assert not (data / "engines.lock.json").exists()
+        assert list(data.rglob(".tmp-*")) == []
+        assert list(data.rglob(".old-*")) == []
+        env.pop("UV_FAIL")
+        uv_log.write_text("", encoding="utf-8")
+
         built = _run_engine(env, "build", "strata", "--build", commit, "--yes")
         assert built.returncode == 0, built.stdout + built.stderr
         assert "A770B_STRATA_ROOT" in built.stdout
         assert "A770B_STRATA_PYTHON" in built.stdout
         assert "A770B_STRATA_ENGINE_SHA256" in built.stdout
+        assert "links to the interpreter" in built.stdout
+        assert sys.executable in built.stdout
         assert "libze1" in built.stdout
         assert "libze-intel-gpu1" in built.stdout
         checkout = install / "src"
@@ -2528,6 +2789,27 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
         assert lock is not None
         assert lock["recipes"]["strata"]["builds"]["v0.2.23"]["built_at"] == built_at
 
+        lock_bytes = (data / "engines.lock.json").read_bytes()
+        marker = install / "KEEP"
+        marker.write_text("keep\n", encoding="utf-8")
+        env["UV_FAIL"] = "1"
+        binary.write_bytes(engine_bytes + b"x")
+        uv_log.write_text("", encoding="utf-8")
+        reinstall_fail = _run_engine(env, "update", "strata", "--yes")
+        assert reinstall_fail.returncode == 2, reinstall_fail.stdout + reinstall_fail.stderr
+        assert "requirements install failed" in reinstall_fail.stderr
+        assert str(install / "venv" / "bin" / "python") in uv_log.read_text(encoding="utf-8")
+        assert marker.read_text(encoding="utf-8") == "keep\n"
+        assert binary.read_bytes() == engine_bytes + b"x"
+        assert (data / "engines.lock.json").read_bytes() == lock_bytes
+        assert python_bin.is_file() and os.access(python_bin, os.X_OK)
+        assert list(data.rglob(".tmp-*")) == []
+        assert list(data.rglob(".old-*")) == []
+        env.pop("UV_FAIL")
+        binary.write_bytes(engine_bytes)
+        marker.unlink()
+
+        hits_after = hits["n"]
         binary.write_bytes(engine_bytes + b"tampered\n")
         repaired = _run_engine(env, "update", "strata", "--yes")
         assert repaired.returncode == 0, repaired.stdout + repaired.stderr
