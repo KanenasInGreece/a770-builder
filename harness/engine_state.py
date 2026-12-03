@@ -47,6 +47,8 @@ BUILD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 # Docker tag grammar for tested_builds.tag and upstream.base_tag.
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+# Device code passed to one kernel build. Not a card id; the caller chooses it.
+SYCL_TARGET_RE = re.compile(r"^[A-Za-z0-9_,.-]+$")
 DEFAULT_LOCK_TIMEOUT_S = 30.0
 _LOCK_RETRY_SLEEP_S = 0.02
 _PROPAGATED_SOURCES = {"env", "lock", "row", "legacy"}
@@ -171,6 +173,13 @@ def engines_file_path(
         return Path(from_env)
     root = project_root or environ.get("A770B_PROJECT") or REPO_ROOT
     return Path(root) / "config" / "engines.json"
+
+
+def _lock_abs_path(value: Any) -> bool:
+    """True for a non-empty absolute path with no NUL or unpaired surrogate."""
+    if not isinstance(value, str) or not value or not os.path.isabs(value):
+        return False
+    return not any(ch == "\0" or "\ud800" <= ch <= "\udfff" for ch in value)
 
 
 def _relative_repo_path(value: Any) -> bool:
@@ -427,6 +436,38 @@ def _validate_lock_builds(
             cm = build["commit"]
             if not isinstance(cm, str) or not COMMIT_RE.fullmatch(cm):
                 errors.append(f"{b_where}.commit: must match {COMMIT_RE.pattern}")
+        if "engine_version" in build:
+            ev = build["engine_version"]
+            if not isinstance(ev, str) or not ev.strip():
+                errors.append(f"{b_where}.engine_version: must be a non-empty string")
+        if "offload_commit" in build:
+            oc = build["offload_commit"]
+            if not isinstance(oc, str) or not COMMIT_RE.fullmatch(oc):
+                errors.append(
+                    f"{b_where}.offload_commit: must match {COMMIT_RE.pattern}"
+                )
+        if "sycl_target" in build:
+            st = build["sycl_target"]
+            if not isinstance(st, str) or not SYCL_TARGET_RE.fullmatch(st):
+                errors.append(
+                    f"{b_where}.sycl_target: must match {SYCL_TARGET_RE.pattern}"
+                )
+        for path_key in ("overlay_dir", "checkout_dir", "python_bin", "engine_bin"):
+            if path_key not in build:
+                continue
+            if not _lock_abs_path(build[path_key]):
+                errors.append(
+                    f"{b_where}.{path_key}: must be a non-empty absolute path "
+                    "without NUL or surrogates"
+                )
+        for hex_key in ("engine_sha256", "engine_asset_sha256"):
+            if hex_key not in build:
+                continue
+            hv = build[hex_key]
+            if not isinstance(hv, str) or not HEX64_RE.fullmatch(hv):
+                errors.append(
+                    f"{b_where}.{hex_key}: must match {HEX64_RE.pattern}"
+                )
         if "local_tag" in build:
             lt = build["local_tag"]
             if not isinstance(lt, str) or not lt.strip():

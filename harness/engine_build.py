@@ -2,16 +2,16 @@
 """Build, pull, verify, and list local engine images for supported recipes.
 
 Implements `local-build.sh engine list|build|update` for `llama-vulkan`, `llama-sycl`,
-and stock `vllm`, enforcing digest-only pulls, pinned-base source builds, offline
-version extraction, and `serve_compose.sh gate` CA trust checks before updating
-`$A770B_DATA/engines.lock.json`.
+stock `vllm`, `vllm-exl3`, and `sglang`. Pulls are digest-only, source builds pin
+external bases, and `serve_compose.sh gate` runs before `$A770B_DATA/engines.lock.json`
+changes. `strata` stays bring-your-own until its host install is wired.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -35,7 +35,13 @@ if str(HARNESS) not in sys.path:
 
 import engine_state  # noqa: E402
 
-SUPPORTED_BUILD_RECIPES = {"llama-vulkan", "llama-sycl", "vllm"}
+SUPPORTED_BUILD_RECIPES = {
+    "llama-vulkan",
+    "llama-sycl",
+    "vllm",
+    "vllm-exl3",
+    "sglang",
+}
 BUILD_ID_RE = engine_state.BUILD_ID_RE
 COMMIT_RE = engine_state.COMMIT_RE
 SHA256_RE = engine_state.SHA256_RE
@@ -122,6 +128,10 @@ class BuildPlan:
     estimated_size_gb: int | float | None
     local_tag_prefix: str
     lock_path: Path
+    base_ref: str | None = None
+    offload_commit: str | None = None
+    offload_repo: str | None = None
+    sycl_target: str | None = None
 
 
 def _project_root(
@@ -1016,6 +1026,87 @@ def _source_repo_url(upstream: Mapping[str, Any]) -> str:
     return _repo_url(repo)
 
 
+def _clone_pinned_commit(
+    git_exe: str,
+    repo_url: str,
+    commit: str,
+    src_dir: Path,
+    env: Mapping[str, str],
+) -> str:
+    """Clone `repo_url` and detach `commit`. Return the full lowercase HEAD.
+
+    A missing commit is fetched with `--depth 1` and checked out from FETCH_HEAD.
+    HEAD must start with the requested commit so a moved branch cannot substitute.
+    """
+    clone_res = _run(
+        [
+            git_exe,
+            *GIT_SAFE_FLAGS,
+            "clone",
+            "--no-checkout",
+            "--filter=blob:none",
+            "--",
+            repo_url,
+            str(src_dir),
+        ],
+        env=env,
+    )
+    if clone_res.returncode != 0:
+        detail = (clone_res.stderr or clone_res.stdout).strip()
+        raise EngineBuildError(f"git clone {repo_url} failed: {detail}")
+
+    co_res = _run(
+        [git_exe, *GIT_SAFE_FLAGS, "-C", str(src_dir), "checkout", "--detach", commit],
+        env=env,
+    )
+    if co_res.returncode != 0:
+        fetch_res = _run(
+            [
+                git_exe,
+                *GIT_SAFE_FLAGS,
+                "-C",
+                str(src_dir),
+                "fetch",
+                "--depth",
+                "1",
+                "origin",
+                commit,
+            ],
+            env=env,
+        )
+        if fetch_res.returncode != 0:
+            detail = (fetch_res.stderr or fetch_res.stdout).strip()
+            raise EngineBuildError(f"git fetch origin {commit} failed: {detail}")
+        co_retry = _run(
+            [
+                git_exe,
+                *GIT_SAFE_FLAGS,
+                "-C",
+                str(src_dir),
+                "checkout",
+                "--detach",
+                "FETCH_HEAD",
+            ],
+            env=env,
+        )
+        if co_retry.returncode != 0:
+            detail = (co_retry.stderr or co_retry.stdout).strip()
+            raise EngineBuildError(f"git checkout --detach {commit} failed: {detail}")
+
+    rev_res = _run(
+        [git_exe, *GIT_SAFE_FLAGS, "-C", str(src_dir), "rev-parse", "HEAD"],
+        env=env,
+    )
+    if rev_res.returncode != 0:
+        raise EngineBuildError("git rev-parse HEAD failed after checkout")
+    head_sha = rev_res.stdout.strip().lower()
+    if not head_sha.startswith(commit.lower()):
+        raise EngineBuildError(
+            f"checked-out HEAD {head_sha!r} does not match requested commit {commit!r}"
+        )
+    return head_sha
+
+
 def _build_from_pinned_commit(
     *,
     recipe: str,
@@ -1037,76 +1128,7 @@ def _build_from_pinned_commit(
     with tempfile.TemporaryDirectory(prefix="a770b-engine-src-") as tmpdir:
         tmp_path = Path(tmpdir)
         src_dir = tmp_path / "src"
-        clone_res = _run(
-            [
-                git_exe,
-                *GIT_SAFE_FLAGS,
-                "clone",
-                "--no-checkout",
-                "--filter=blob:none",
-                "--",
-                repo_url,
-                str(src_dir),
-            ],
-            env=env,
-        )
-        if clone_res.returncode != 0:
-            detail = (clone_res.stderr or clone_res.stdout).strip()
-            raise EngineBuildError(f"git clone {repo_url} failed: {detail}")
-
-        co_res = _run(
-            [git_exe, *GIT_SAFE_FLAGS, "-C", str(src_dir), "checkout", "--detach", commit],
-            env=env,
-        )
-        if co_res.returncode != 0:
-            fetch_res = _run(
-                [
-                    git_exe,
-                    *GIT_SAFE_FLAGS,
-                    "-C",
-                    str(src_dir),
-                    "fetch",
-                    "--depth",
-                    "1",
-                    "origin",
-                    commit,
-                ],
-                env=env,
-            )
-            if fetch_res.returncode != 0:
-                detail = (fetch_res.stderr or fetch_res.stdout).strip()
-                raise EngineBuildError(
-                    f"git fetch origin {commit} failed: {detail}"
-                )
-            co_retry = _run(
-                [
-                    git_exe,
-                    *GIT_SAFE_FLAGS,
-                    "-C",
-                    str(src_dir),
-                    "checkout",
-                    "--detach",
-                    "FETCH_HEAD",
-                ],
-                env=env,
-            )
-            if co_retry.returncode != 0:
-                detail = (co_retry.stderr or co_retry.stdout).strip()
-                raise EngineBuildError(
-                    f"git checkout --detach {commit} failed: {detail}"
-                )
-
-        rev_res = _run(
-            [git_exe, *GIT_SAFE_FLAGS, "-C", str(src_dir), "rev-parse", "HEAD"],
-            env=env,
-        )
-        if rev_res.returncode != 0:
-            raise EngineBuildError("git rev-parse HEAD failed after checkout")
-        head_sha = rev_res.stdout.strip().lower()
-        if not head_sha.startswith(commit.lower()):
-            raise EngineBuildError(
-                f"checked-out HEAD {head_sha!r} does not match requested commit {commit!r}"
-            )
+        head_sha = _clone_pinned_commit(git_exe, repo_url, commit, src_dir, env)
 
         df_path = (src_dir / df_rel).resolve()
         src_resolved = src_dir.resolve()
@@ -1142,6 +1164,1028 @@ def _build_from_pinned_commit(
         return candidate_id, raw_tag, head_sha
 
 
+# Upstream qwen-serve lays the offload sources in this subdirectory. The name is
+# theirs; this recipe does not treat it as a card id.
+_QWEN_OFFLOAD_REL = "qwen3.8-flash-next/b70-offload"
+_ONEAPI_PROBE_PREFIX = (
+    "if [ -f /opt/intel/oneapi/setvars.sh ]; then "
+    "source /opt/intel/oneapi/setvars.sh --force >/dev/null || exit 1; "
+    "fi; "
+)
+_VLLM_EXL3_PROBE = (
+    _ONEAPI_PROBE_PREFIX
+    + "exec python3 -c \"import vllm, exl3xpu; "
+    + "print(getattr(vllm, '__version__', ''))\""
+)
+_SGLANG_PROBE = (
+    _ONEAPI_PROBE_PREFIX
+    + "exec python3 -c \"import sglang; print(getattr(sglang, '__version__', ''))\""
+)
+# Host files compose/b70-sglang.yaml bind-mounts. The .so entries are build outputs.
+_SGLANG_OVERLAY: tuple[tuple[str, str, bool], ...] = (
+    ("A770B_SGLANG_PLUGIN", "sglang_plugin.py", False),
+    ("A770B_SGLANG_NVTIER", "nvtier.py", False),
+    ("A770B_SGLANG_MOE_PY", "moe_offload.py", False),
+    ("A770B_SGLANG_MOE_SO", "_moe_a8.so", False),
+    ("A770B_SGLANG_QSA_SO", "qsa_row_sycl.so", False),
+    ("A770B_SGLANG_HC", "n107-hc", True),
+    ("A770B_SGLANG_N107QSA", "n107-qsa", True),
+    ("A770B_SGLANG_QSA_BASE", "qsa_xpu_base.py", False),
+    ("A770B_SGLANG_QSA_OVERLAY", "qsa_xpu.py", False),
+)
+_OFFLOAD_SOURCE_FILES = (
+    "plugin/sglang_plugin.tier.py",
+    "plugin/exl3xpu/nvtier.py",
+    "plugin/exl3xpu/moe_offload.py",
+    "plugin/exl3xpu/exact_miss.py",
+    "kernels/moe-a8/build.sh",
+    "kernels/n107-qsa/csrc/build_sycl.sh",
+    "kernels/n107-qsa/qsa_xpu_base.py",
+    "kernels/n107-qsa/qsa_xpu_overlay.py",
+)
+_OFFLOAD_SOURCE_DIRS = ("kernels/n107-hc", "kernels/n107-qsa")
+_TRELLIS_SOURCE_FILES = (
+    "scripts/build_ext.sh",
+    "scripts/build_moe.sh",
+    "scripts/build_ngram_nvme.sh",
+    "xpu/exl3xpu/qsa_xpu.py",
+)
+
+
+def _need_str(mapping: Mapping[str, Any], key: str, where: str) -> str:
+    val = mapping.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise EngineBuildError(f"{where}.{key} is missing or empty")
+    return val
+
+
+def _commit_matches(found: Any, expected: Any) -> bool:
+    """True when two commit strings are equal or one is a prefix of the other."""
+    if not isinstance(found, str) or not isinstance(expected, str):
+        return False
+    got, want = found.lower(), expected.lower()
+    if not got or not want:
+        return False
+    return got.startswith(want) or want.startswith(got)
+
+
+def _validated_sycl_target(explicit: str | None, env: Mapping[str, str]) -> str:
+    """Return the SYCL target for the sparse-attention kernel only.
+
+    moe-a8/build.sh pins spir64 itself. This value is N108_TARGETS for
+    kernels/n107-qsa/csrc/build_sycl.sh and must not name a card.
+    """
+    if explicit is not None:
+        raw = explicit
+    else:
+        raw = env.get("A770B_SGLANG_SYCL_TARGET") or "spir64"
+    if not isinstance(raw, str) or not engine_state.SYCL_TARGET_RE.fullmatch(raw):
+        raise EngineBuildError(
+            f"invalid SYCL target {raw!r} "
+            f"(must match {engine_state.SYCL_TARGET_RE.pattern}; default spir64). "
+            "It is passed only as N108_TARGETS to "
+            "kernels/n107-qsa/csrc/build_sycl.sh"
+        )
+    return raw
+
+
+def _apply_sycl_target(
+    recipe: str,
+    plan: BuildPlan,
+    explicit: str | None,
+    env: Mapping[str, str],
+) -> BuildPlan:
+    if recipe != "sglang":
+        return plan
+    return replace(plan, sycl_target=_validated_sycl_target(explicit, env))
+
+
+def _git_exe(env: Mapping[str, str]) -> str:
+    git_exe = _resolve_executable("git", env)
+    if git_exe is None:
+        raise EngineBuildError(
+            "git executable is required for pinned-commit source builds"
+        )
+    return git_exe
+
+
+def _git_ls_remote_head(git_exe: str, repo_url: str, env: Mapping[str, str]) -> str:
+    res = _run(
+        [git_exe, *GIT_SAFE_FLAGS, "ls-remote", repo_url, "HEAD"],
+        env=env,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip()
+        raise EngineBuildError(f"git ls-remote {repo_url} HEAD failed: {detail}")
+    lines = [ln for ln in res.stdout.splitlines() if ln.strip()]
+    if not lines:
+        raise EngineBuildError(f"git ls-remote {repo_url} HEAD returned no commit")
+    sha = lines[0].split()[0].strip().lower()
+    if not COMMIT_RE.fullmatch(sha):
+        raise EngineBuildError(f"git ls-remote HEAD is not a commit: {sha!r}")
+    return sha
+
+
+def _mapped_base_ref(
+    ref: str,
+    base_image: str,
+    base_tag: str,
+    pinned_ref: str,
+) -> str | None:
+    """Map the catalog base tag, or the bare name, onto the pinned digest."""
+    if ref == f"{base_image}:{base_tag}" or ref == base_image:
+        return pinned_ref
+    return None
+
+
+def _base_resolve_fn(
+    base_image: str,
+    base_tag: str,
+    pinned_digest: str,
+    docker_exe: str,
+) -> Callable[[str], str]:
+    if not isinstance(pinned_digest, str) or not pinned_digest.startswith("sha256:"):
+        raise EngineBuildError(
+            f"base digest must be sha256:<64-hex>, got {pinned_digest!r}"
+        )
+    pinned_ref = f"{base_image}@{pinned_digest}"
+    if not PINNED_REF_RE.fullmatch(pinned_ref):
+        raise EngineBuildError(f"invalid pinned base {pinned_ref!r}")
+
+    def resolve(ref: str) -> str:
+        mapped = _mapped_base_ref(ref, base_image, base_tag, pinned_ref)
+        if mapped is not None:
+            return mapped
+        return resolve_manifest_digest(ref, docker_bin=docker_exe)
+
+    return resolve
+
+
+def _probe_python(docker_exe: str, image_id: str, script: str, label: str) -> str | None:
+    res = _run(
+        [
+            docker_exe,
+            "run",
+            "--rm",
+            "--network=none",
+            "--pull=never",
+            "--entrypoint",
+            "/bin/bash",
+            image_id,
+            "-c",
+            script,
+        ]
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip()
+        raise EngineBuildError(
+            f"offline version probe failed for {label} ({image_id}): {detail}"
+        )
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    return lines[-1] if lines else None
+
+
+def _require_rel_paths(
+    root: Path,
+    label: str,
+    files: tuple[str, ...],
+    dirs: tuple[str, ...] = (),
+) -> None:
+    for rel in files:
+        if not (root / rel).is_file():
+            raise EngineBuildError(f"{label} is missing {rel}")
+    for rel in dirs:
+        if not (root / rel).is_dir():
+            raise EngineBuildError(f"{label} is missing directory {rel}")
+
+
+def _dockerfile_in_tree(src_dir: Path, df_rel: str) -> Path:
+    df_path = (src_dir / df_rel).resolve()
+    src_resolved = src_dir.resolve()
+    if df_path != src_resolved and src_resolved not in df_path.parents:
+        raise EngineBuildError(f"dockerfile path escapes source tree: {df_rel!r}")
+    if not df_path.is_file():
+        raise EngineBuildError(f"dockerfile not found in source tree: {df_rel!r}")
+    return df_path
+
+
+def _drop_git_metadata(src_dir: Path) -> None:
+    """Remove `.git` after the commit check so the image build cannot fetch."""
+    git_dir = src_dir / ".git"
+    if git_dir.is_symlink():
+        raise EngineBuildError(f"refusing symlinked git metadata {git_dir}")
+    if git_dir.is_dir():
+        shutil.rmtree(git_dir)
+    elif git_dir.exists():
+        git_dir.unlink()
+
+
+def _refuse_symlink_chain(path: Path, label: str) -> None:
+    """Refuse `path` or an existing ancestor that is a symlink.
+
+    Creating parents with mkdir would follow a symlinked data directory and
+    publish the install outside the path the operator named.
+    """
+    current = path
+    while True:
+        if current.is_symlink():
+            raise EngineBuildError(
+                f"refusing symlinked {label} ({current}); "
+                "a redirected path would publish outside the data directory"
+            )
+        if current.exists() or current.parent == current:
+            break
+        current = current.parent
+
+
+def _mkdir_no_follow(path: Path, label: str) -> None:
+    _refuse_symlink_chain(path, label)
+    if path.exists():
+        if not path.is_dir():
+            raise EngineBuildError(f"{label} exists and is not a directory: {path}")
+        return
+    parent = path.parent
+    if parent != path:
+        _mkdir_no_follow(parent, f"parent of {label}")
+    path.mkdir()
+
+
+def _promote_staged_dir(stage: Path, final: Path) -> None:
+    """Replace `final` with `stage` only after staging has finished."""
+    if final.is_symlink():
+        raise EngineBuildError(f"refusing symlinked overlay directory {final}")
+    if final.exists() and not final.is_dir():
+        raise EngineBuildError(f"overlay path is not a directory: {final}")
+    old: Path | None = None
+    if final.exists():
+        old = final.parent / f".old-{os.getpid()}-{final.name}"
+        if old.is_symlink() or (old.exists() and not old.is_dir()):
+            raise EngineBuildError(f"refusing unexpected path {old}")
+        if old.exists():
+            shutil.rmtree(old)
+        os.rename(final, old)
+    try:
+        os.rename(stage, final)
+    except Exception:
+        if old is not None and old.exists() and not final.exists():
+            os.rename(old, final)
+        raise
+    if old is not None and old.exists() and not old.is_symlink():
+        shutil.rmtree(old)
+
+
+def _run_docker_build(
+    docker_exe: str,
+    env: Mapping[str, str],
+    *,
+    dockerfile_text: str,
+    context: Path,
+    raw_tag: str,
+    resolve_fn: Callable[[str], str],
+    build_args: list[str] | None = None,
+) -> str:
+    """Pin external bases, build `raw_tag`, and return its image id."""
+    pinned_text, _stages = pin_dockerfile_bases_with_stages(
+        dockerfile_text, resolve_fn
+    )
+    fd, name = tempfile.mkstemp(prefix="a770b-pinned-", suffix=".Dockerfile")
+    os.close(fd)
+    pinned_df = Path(name)
+    try:
+        pinned_df.write_text(pinned_text, encoding="utf-8")
+        cmd = [docker_exe, "build", "-f", str(pinned_df)]
+        for arg in build_args or []:
+            cmd.extend(["--build-arg", arg])
+        cmd.extend(["-t", raw_tag, str(context)])
+        build_res = _run(cmd, env=env)
+        if build_res.returncode != 0:
+            detail = (build_res.stderr or build_res.stdout).strip()
+            raise EngineBuildError(f"docker build failed: {detail}")
+    finally:
+        pinned_df.unlink(missing_ok=True)
+    image_id = _inspect_image_id(docker_exe, raw_tag)
+    if not image_id:
+        _run([docker_exe, "rmi", raw_tag])
+        raise EngineBuildError(
+            f"source build {raw_tag} did not inspect to a valid sha256 image id"
+        )
+    return image_id
+
+
+def _sglang_dockerfile(pinned_from: str) -> str:
+    """One image: trellis-serve on the digest-pinned base, then the offload kernels.
+
+    The trees are copied. The build does not fetch. `--sycl-target` becomes
+    N108_TARGETS for build_sycl.sh only; moe-a8/build.sh keeps its own spir64.
+    Compose sets the process environment, so this file has no entrypoint.
+    """
+    if not PINNED_REF_RE.fullmatch(pinned_from):
+        raise EngineBuildError(f"sglang base is not digest-pinned: {pinned_from!r}")
+    offload = _QWEN_OFFLOAD_REL
+    return "\n".join(
+        (
+            f"FROM {pinned_from}",
+            'SHELL ["/bin/bash", "-o", "pipefail", "-c"]',
+            "COPY trellis-serve /opt/trellis-serve",
+            f"COPY qwen-serve/{offload} /opt/qwen-b70",
+            "RUN apt-get update \\",
+            " && apt-get install -y --no-install-recommends libavutil58 libavcodec60 \\",
+            "      libavformat60 libavdevice60 libavfilter9 libswscale7 libswresample4 \\",
+            " && rm -rf /var/lib/apt/lists/* \\",
+            " && python3 -c \"import torchcodec.decoders; print('torchcodec loads FFmpeg')\"",
+            "RUN pip install --no-deps onednn==2026.0.0 onednn-devel==2026.0.0",
+            "RUN cd /opt/trellis-serve/xpu \\",
+            " && X=/opt/trellis-serve/xpu/exl3xpu \\",
+            " && EXL3_DNNL_DIR=\"$(python3 -c 'import sys; print(sys.prefix)')\" \\",
+            "      EXL3_OUT=$X/_C_sgl.so bash scripts/build_ext.sh \\",
+            " && EXL3_MOE_OUT=$X/_moe_sgl.so bash scripts/build_moe.sh \\",
+            " && sed -i 's/-march=native/-march=x86-64-v3 -mclflushopt/' \\",
+            "      scripts/build_ngram_nvme.sh \\",
+            " && bash scripts/build_ngram_nvme.sh \\",
+            " && test -s $X/_C_sgl.so && test -s $X/_moe_sgl.so \\",
+            " && test -s $X/exl3xpu_ngram_nvme.so \\",
+            " && (readelf -d $X/_C_sgl.so | grep -q 'libdnnl.so' \\",
+            "      || { echo \"_C_sgl.so built without oneDNN\"; exit 1; })",
+            "RUN cd /opt/trellis-serve \\",
+            " && pip install --no-deps --no-build-isolation -e core -e xpu \\",
+            " && python3 -c \"from importlib.metadata import entry_points as e; \\",
+            "assert any(x.name == 'exl3xpu' for x in e(group='sglang.srt.plugins')); \\",
+            "print('exl3xpu sglang plugin registered')\"",
+            "ENV EXL3_LIB=/opt/trellis-serve/xpu/exl3xpu/_C_sgl.so \\",
+            "    EXL3_MOE_LIB=/opt/trellis-serve/xpu/exl3xpu/_moe_sgl.so \\",
+            "    TORCHINDUCTOR_COMPILE_THREADS=1",
+            "RUN bash /opt/qwen-b70/kernels/moe-a8/build.sh \\",
+            " && test -s /opt/qwen-b70/kernels/moe-a8/_moe_a8.so",
+            "ARG SYCL_TARGET=spir64",
+            "RUN N108_TARGETS=\"${SYCL_TARGET}\" \\",
+            "      bash /opt/qwen-b70/kernels/n107-qsa/csrc/build_sycl.sh \\",
+            " && test -s /opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so",
+            "RUN P=/opt/trellis-serve/xpu/exl3xpu \\",
+            " && cp /opt/qwen-b70/plugin/sglang_plugin.tier.py $P/sglang_plugin.py \\",
+            " && cp /opt/qwen-b70/plugin/exl3xpu/nvtier.py $P/nvtier.py \\",
+            " && cp /opt/qwen-b70/plugin/exl3xpu/exact_miss.py $P/exact_miss.py \\",
+            " && cp $P/qsa_xpu.py $P/qsa_xpu_stock.py \\",
+            " && cp /opt/qwen-b70/kernels/n107-qsa/qsa_xpu_base.py $P/qsa_xpu_base.py \\",
+            " && cp /opt/qwen-b70/kernels/n107-qsa/qsa_xpu_overlay.py $P/qsa_xpu.py",
+            "RUN mkdir -p /opt/sglang-overlay/n107-hc /opt/sglang-overlay/n107-qsa \\",
+            " && cp /opt/qwen-b70/plugin/sglang_plugin.tier.py \\",
+            "      /opt/sglang-overlay/sglang_plugin.py \\",
+            " && cp /opt/qwen-b70/plugin/exl3xpu/nvtier.py /opt/sglang-overlay/nvtier.py \\",
+            " && cp /opt/qwen-b70/plugin/exl3xpu/moe_offload.py \\",
+            "      /opt/sglang-overlay/moe_offload.py \\",
+            " && cp /opt/qwen-b70/kernels/moe-a8/_moe_a8.so /opt/sglang-overlay/_moe_a8.so \\",
+            " && cp /opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so \\",
+            "      /opt/sglang-overlay/qsa_row_sycl.so \\",
+            " && cp -a /opt/qwen-b70/kernels/n107-hc/. /opt/sglang-overlay/n107-hc/ \\",
+            " && cp -a /opt/qwen-b70/kernels/n107-qsa/. /opt/sglang-overlay/n107-qsa/ \\",
+            " && cp /opt/qwen-b70/kernels/n107-qsa/qsa_xpu_base.py \\",
+            "      /opt/sglang-overlay/qsa_xpu_base.py \\",
+            " && cp /opt/qwen-b70/kernels/n107-qsa/qsa_xpu_overlay.py \\",
+            "      /opt/sglang-overlay/qsa_xpu.py",
+            "",
+        )
+    )
+
+
+def _plan_common(
+    rec: Mapping[str, Any],
+    *,
+    subcommand: str,
+    recipe: str,
+    channel: str,
+    target: str,
+    action: str,
+    upstream_ref: str,
+    commit: str | None,
+    requested_build_id: str | None,
+    data_dir: Path,
+    base_ref: str | None = None,
+    dockerfile: str | None = None,
+    offload_commit: str | None = None,
+    offload_repo: str | None = None,
+    fallback_tag: str | None = None,
+) -> BuildPlan:
+    return BuildPlan(
+        subcommand=subcommand,
+        recipe=recipe,
+        channel=channel,
+        target=target,
+        action=action,
+        upstream_ref=upstream_ref,
+        commit=commit,
+        dockerfile=dockerfile,
+        requested_build_id=requested_build_id,
+        fallback_tag=fallback_tag,
+        estimated_size_gb=rec.get("estimated_size_gb"),
+        local_tag_prefix=rec["local_tag_prefix"],
+        lock_path=data_dir / "engines.lock.json",
+        base_ref=base_ref,
+        offload_commit=offload_commit,
+        offload_repo=offload_repo,
+    )
+
+
+def _plan_vllm_exl3(
+    recipe: str,
+    rec: Mapping[str, Any],
+    *,
+    build_arg: str | None,
+    data_dir: Path,
+    subcommand: str,
+) -> BuildPlan:
+    upstream = rec["upstream"]
+    base_image = _need_str(upstream, "base_image", "upstream")
+    base_tag = _need_str(upstream, "base_tag", "upstream")
+    base_digest = _need_str(upstream, "base_digest", "upstream")
+    tested_commit = _need_str(upstream, "commit", "upstream")
+    dockerfile = _need_str(upstream, "dockerfile", "upstream")
+    default_tested = _need_str(rec, "default_tested", recipe)
+    repo = _source_repo_url(upstream)
+    pinned_base = f"{base_image}@{base_digest}"
+    tested_action = "source build from pinned commit"
+    if subcommand == "update":
+        tested_action += " (no-op when the active build matches these pins)"
+
+    if build_arg is None or build_arg in ("tested", default_tested):
+        return _plan_common(
+            rec,
+            subcommand=subcommand,
+            recipe=recipe,
+            channel="tested",
+            target=default_tested,
+            action=tested_action,
+            upstream_ref=repo,
+            commit=tested_commit,
+            requested_build_id=default_tested,
+            data_dir=data_dir,
+            base_ref=pinned_base,
+            dockerfile=dockerfile,
+            fallback_tag=base_tag,
+        )
+    if build_arg == "latest":
+        return _plan_common(
+            rec,
+            subcommand=subcommand,
+            recipe=recipe,
+            channel="latest",
+            target="latest",
+            action="resolve HEAD and base digest, then source build",
+            upstream_ref=repo,
+            commit=None,
+            requested_build_id=None,
+            data_dir=data_dir,
+            base_ref=f"{base_image}:{base_tag}",
+            dockerfile=dockerfile,
+            fallback_tag=base_tag,
+        )
+    if COMMIT_RE.fullmatch(build_arg):
+        if _commit_matches(build_arg, tested_commit):
+            build_id = default_tested
+        else:
+            build_id = f"{base_tag}-{build_arg[:7].lower()}"
+        return _plan_common(
+            rec,
+            subcommand=subcommand,
+            recipe=recipe,
+            channel="byo",
+            target=build_id,
+            action="source build from pinned commit",
+            upstream_ref=repo,
+            commit=build_arg,
+            requested_build_id=build_id,
+            data_dir=data_dir,
+            base_ref=pinned_base,
+            dockerfile=dockerfile,
+            fallback_tag=base_tag,
+        )
+    raise EngineBuildError(
+        f"invalid --build {build_arg!r} for {recipe} "
+        f"(use tested, latest, {default_tested}, or a commit)"
+    )
+
+
+def _plan_sglang(
+    recipe: str,
+    rec: Mapping[str, Any],
+    *,
+    build_arg: str | None,
+    data_dir: Path,
+    subcommand: str,
+) -> BuildPlan:
+    upstream = rec["upstream"]
+    base_image = _need_str(upstream, "base_image", "upstream")
+    base_tag = _need_str(upstream, "base_tag", "upstream")
+    base_digest = _need_str(upstream, "base_digest", "upstream")
+    plugin_commit = _need_str(upstream, "plugin_commit", "upstream")
+    offload_commit = _need_str(upstream, "offload_commit", "upstream")
+    default_tested = _need_str(rec, "default_tested", recipe)
+    plugin_repo = _repo_url(_need_str(upstream, "plugin_repo", "upstream"))
+    offload_repo = _repo_url(_need_str(upstream, "offload_repo", "upstream"))
+    pinned_base = f"{base_image}@{base_digest}"
+    tested_action = "source build from pinned commit"
+    if subcommand == "update":
+        tested_action += " (no-op when the active build matches these pins)"
+
+    if build_arg is None or build_arg in ("tested", default_tested):
+        return _plan_common(
+            rec,
+            subcommand=subcommand,
+            recipe=recipe,
+            channel="tested",
+            target=default_tested,
+            action=tested_action,
+            upstream_ref=plugin_repo,
+            commit=plugin_commit,
+            requested_build_id=default_tested,
+            data_dir=data_dir,
+            base_ref=pinned_base,
+            offload_commit=offload_commit,
+            offload_repo=offload_repo,
+            fallback_tag=base_tag,
+        )
+    if build_arg == "latest":
+        return _plan_common(
+            rec,
+            subcommand=subcommand,
+            recipe=recipe,
+            channel="latest",
+            target="latest",
+            action="resolve HEAD and base digest, then source build",
+            upstream_ref=plugin_repo,
+            commit=None,
+            requested_build_id=None,
+            data_dir=data_dir,
+            base_ref=f"{base_image}:{base_tag}",
+            offload_repo=offload_repo,
+            fallback_tag=base_tag,
+        )
+    if COMMIT_RE.fullmatch(build_arg):
+        build_id = f"{base_tag}-{build_arg[:7].lower()}"
+        return _plan_common(
+            rec,
+            subcommand=subcommand,
+            recipe=recipe,
+            channel="byo",
+            target=build_id,
+            action="source build from pinned commit",
+            upstream_ref=plugin_repo,
+            commit=build_arg,
+            requested_build_id=build_id,
+            data_dir=data_dir,
+            base_ref=pinned_base,
+            offload_commit=offload_commit,
+            offload_repo=offload_repo,
+            fallback_tag=base_tag,
+        )
+    raise EngineBuildError(
+        f"invalid --build {build_arg!r} for {recipe} "
+        f"(use tested, latest, {default_tested}, or a commit)"
+    )
+
+
+def _finish_probed_image(
+    *,
+    docker_exe: str,
+    raw_tag: str,
+    image_id: str,
+    probe: str,
+    label: str,
+    project_root: Path,
+    data_dir: Path,
+    docker_bin: str,
+    backend: str,
+    image_var: str,
+    local_tag: str,
+    env: Mapping[str, str],
+) -> tuple[str, bool, str | None]:
+    """Probe offline, then CA-gate. A failed probe removes `raw_tag`."""
+    try:
+        version = _probe_python(docker_exe, image_id, probe, label)
+    except Exception:
+        _run([docker_exe, "rmi", raw_tag])
+        raise
+    final_id, ca_refreshed = _run_ca_gate_and_refresh(
+        project_root=project_root,
+        data_dir=data_dir,
+        docker_bin=docker_bin,
+        docker_exe=docker_exe,
+        backend=backend,
+        image_var=image_var,
+        candidate_id=image_id,
+        base_ref=raw_tag,
+        local_tag=local_tag,
+        raw_tag=raw_tag,
+        env=env,
+    )
+    return final_id, ca_refreshed, version
+
+
+def _print_built(
+    plan: BuildPlan,
+    build_id: str,
+    final_id: str,
+    ca_refreshed: bool,
+    local_tag: str,
+) -> None:
+    verb = "updated" if plan.subcommand == "update" else "built"
+    print(
+        f"✓ {verb} {plan.recipe} {build_id} ({final_id}, "
+        f"ca_refreshed={str(ca_refreshed).lower()}, tag={local_tag})"
+    )
+
+
+def _build_vllm_exl3(
+    *,
+    plan: BuildPlan,
+    rec: Mapping[str, Any],
+    recipes: Mapping[str, dict[str, Any]],
+    project_root: Path,
+    data_dir: Path,
+    docker_bin: str,
+    docker_exe: str,
+    env: Mapping[str, str],
+) -> int:
+    upstream = rec["upstream"]
+    base_image = _need_str(upstream, "base_image", "upstream")
+    base_tag = _need_str(upstream, "base_tag", "upstream")
+    dockerfile = _need_str(upstream, "dockerfile", "upstream")
+    git_exe = _git_exe(env)
+    if plan.channel == "latest":
+        pinned = resolve_manifest_digest(
+            f"{base_image}:{base_tag}", docker_bin=docker_exe
+        )
+        base_digest = pinned.split("@", 1)[1]
+        commit = _git_ls_remote_head(git_exe, plan.upstream_ref, env)
+        build_id = f"{base_tag}-{commit[:7]}"
+    else:
+        base_digest = _need_str(upstream, "base_digest", "upstream")
+        commit = plan.commit or ""
+        build_id = plan.requested_build_id or ""
+    if not COMMIT_RE.fullmatch(commit):
+        raise EngineBuildError(f"invalid vllm-exl3 commit {commit!r}")
+    if not BUILD_ID_RE.fullmatch(build_id):
+        raise EngineBuildError(f"invalid vllm-exl3 build id {build_id!r}")
+    raw_tag = f"{rec['local_tag_prefix']}:tmp-{os.getpid()}-raw"
+    local_tag = f"{rec['local_tag_prefix']}:{build_id}"
+    with tempfile.TemporaryDirectory(prefix="a770b-engine-src-") as tmpdir:
+        src_dir = Path(tmpdir) / "src"
+        head_sha = _clone_pinned_commit(
+            git_exe, plan.upstream_ref, commit, src_dir, env
+        )
+        df_path = _dockerfile_in_tree(src_dir, dockerfile)
+        df_text = df_path.read_text(encoding="utf-8")
+        _drop_git_metadata(src_dir)
+        image_id = _run_docker_build(
+            docker_exe,
+            env,
+            dockerfile_text=df_text,
+            context=src_dir,
+            raw_tag=raw_tag,
+            resolve_fn=_base_resolve_fn(base_image, base_tag, base_digest, docker_exe),
+        )
+    final_id, ca_refreshed, version = _finish_probed_image(
+        docker_exe=docker_exe,
+        raw_tag=raw_tag,
+        image_id=image_id,
+        probe=_VLLM_EXL3_PROBE,
+        label="vllm-exl3",
+        project_root=project_root,
+        data_dir=data_dir,
+        docker_bin=docker_bin,
+        backend=rec["backend"],
+        image_var=rec["image_var"],
+        local_tag=local_tag,
+        env=env,
+    )
+    _record_lock_build(
+        data_dir=data_dir,
+        recipes=recipes,
+        recipe=plan.recipe,
+        build_id=build_id,
+        channel=plan.channel,
+        image_id=final_id,
+        ca_refreshed=ca_refreshed,
+        local_tag=local_tag,
+        base_digest=base_digest,
+        commit=head_sha,
+        engine_version=version,
+    )
+    _print_built(plan, build_id, final_id, ca_refreshed, local_tag)
+    print(
+        "BYO remains accepted: A770B_VLLM_IMAGE overrides this build "
+        "(env beats engines.lock.json)."
+    )
+    return 0
+
+
+def _stage_sglang_overlay(
+    *,
+    docker_exe: str,
+    data_dir: Path,
+    image_id: str,
+    build_id: str,
+) -> str:
+    """Copy `/opt/sglang-overlay` out of `image_id` and publish it under the data dir."""
+    parent = data_dir / "engines" / "sglang"
+    final = parent / build_id
+    stage = parent / f".tmp-{os.getpid()}-{build_id}"
+    _mkdir_no_follow(parent, "engines/sglang")
+    _refuse_symlink_chain(final, "overlay directory")
+    _refuse_symlink_chain(stage, "overlay stage")
+    if stage.exists():
+        if stage.is_symlink() or not stage.is_dir():
+            raise EngineBuildError(f"refusing unexpected overlay stage {stage}")
+        shutil.rmtree(stage)
+    stage.mkdir()
+    promoted = False
+    cid = ""
+    try:
+        created = _run([docker_exe, "create", image_id])
+        cid = created.stdout.strip()
+        if (
+            created.returncode != 0
+            or not cid
+            or cid.startswith("-")
+            or any(ch.isspace() for ch in cid)
+        ):
+            detail = (created.stderr or created.stdout).strip()
+            raise EngineBuildError(f"docker create {image_id} failed: {detail}")
+        copied = _run(
+            [docker_exe, "cp", f"{cid}:/opt/sglang-overlay/.", str(stage)]
+        )
+        if copied.returncode != 0:
+            detail = (copied.stderr or copied.stdout).strip()
+            raise EngineBuildError(f"docker cp overlay failed: {detail}")
+        for _var, rel, is_dir in _SGLANG_OVERLAY:
+            path = stage / rel
+            if is_dir and not path.is_dir():
+                raise EngineBuildError(f"overlay missing directory {rel}")
+            if not is_dir and not path.is_file():
+                raise EngineBuildError(f"overlay missing file {rel}")
+        lines = [
+            f"{var}={engine_state._sh_single_quote(str(final / rel))}"
+            for var, rel, _is_dir in _SGLANG_OVERLAY
+        ]
+        tmp_env = stage / ".overlay.env.tmp"
+        tmp_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(tmp_env, stage / "overlay.env")
+        _promote_staged_dir(stage, final)
+        promoted = True
+    finally:
+        if cid:
+            _run([docker_exe, "rm", "-f", cid])
+        if not promoted and stage.exists() and stage.is_dir() and not stage.is_symlink():
+            shutil.rmtree(stage)
+    return str(final)
+
+
+def _build_sglang(
+    *,
+    plan: BuildPlan,
+    rec: Mapping[str, Any],
+    recipes: Mapping[str, dict[str, Any]],
+    project_root: Path,
+    data_dir: Path,
+    docker_bin: str,
+    docker_exe: str,
+    env: Mapping[str, str],
+) -> int:
+    upstream = rec["upstream"]
+    base_image = _need_str(upstream, "base_image", "upstream")
+    base_tag = _need_str(upstream, "base_tag", "upstream")
+    sycl_target = plan.sycl_target or _validated_sycl_target(None, env)
+    git_exe = _git_exe(env)
+    if plan.channel == "latest":
+        pinned = resolve_manifest_digest(
+            f"{base_image}:{base_tag}", docker_bin=docker_exe
+        )
+        base_digest = pinned.split("@", 1)[1]
+        plugin_commit = _git_ls_remote_head(git_exe, plan.upstream_ref, env)
+        offload_repo = plan.offload_repo or ""
+        offload_commit = _git_ls_remote_head(git_exe, offload_repo, env)
+        build_id = f"{base_tag}-{plugin_commit[:7]}"
+    else:
+        base_digest = _need_str(upstream, "base_digest", "upstream")
+        plugin_commit = plan.commit or ""
+        offload_commit = plan.offload_commit or ""
+        offload_repo = plan.offload_repo or ""
+        build_id = plan.requested_build_id or ""
+    if not COMMIT_RE.fullmatch(plugin_commit) or not COMMIT_RE.fullmatch(offload_commit):
+        raise EngineBuildError(
+            f"invalid sglang commits plugin={plugin_commit!r} offload={offload_commit!r}"
+        )
+    if not BUILD_ID_RE.fullmatch(build_id):
+        raise EngineBuildError(f"invalid sglang build id {build_id!r}")
+    raw_tag = f"{rec['local_tag_prefix']}:tmp-{os.getpid()}-raw"
+    local_tag = f"{rec['local_tag_prefix']}:{build_id}"
+    pinned_from = f"{base_image}@{base_digest}"
+    with tempfile.TemporaryDirectory(prefix="a770b-engine-src-") as tmpdir:
+        root = Path(tmpdir)
+        trellis = root / "trellis-serve"
+        qwen = root / "qwen-serve"
+        plugin_head = _clone_pinned_commit(
+            git_exe, plan.upstream_ref, plugin_commit, trellis, env
+        )
+        offload_head = _clone_pinned_commit(
+            git_exe, offload_repo, offload_commit, qwen, env
+        )
+        offload_root = qwen / _QWEN_OFFLOAD_REL
+        if not offload_root.is_dir():
+            raise EngineBuildError(
+                f"qwen-serve checkout is missing {_QWEN_OFFLOAD_REL}"
+            )
+        _require_rel_paths(trellis, "trellis-serve", _TRELLIS_SOURCE_FILES)
+        _require_rel_paths(
+            offload_root,
+            _QWEN_OFFLOAD_REL,
+            _OFFLOAD_SOURCE_FILES,
+            _OFFLOAD_SOURCE_DIRS,
+        )
+        _drop_git_metadata(trellis)
+        _drop_git_metadata(qwen)
+        image_id = _run_docker_build(
+            docker_exe,
+            env,
+            dockerfile_text=_sglang_dockerfile(pinned_from),
+            context=root,
+            raw_tag=raw_tag,
+            resolve_fn=_base_resolve_fn(base_image, base_tag, base_digest, docker_exe),
+            build_args=[f"SYCL_TARGET={sycl_target}"],
+        )
+    final_id, ca_refreshed, version = _finish_probed_image(
+        docker_exe=docker_exe,
+        raw_tag=raw_tag,
+        image_id=image_id,
+        probe=_SGLANG_PROBE,
+        label="sglang",
+        project_root=project_root,
+        data_dir=data_dir,
+        docker_bin=docker_bin,
+        backend=rec["backend"],
+        image_var=rec["image_var"],
+        local_tag=local_tag,
+        env=env,
+    )
+    overlay_dir = _stage_sglang_overlay(
+        docker_exe=docker_exe,
+        data_dir=data_dir,
+        image_id=final_id,
+        build_id=build_id,
+    )
+    _record_lock_build(
+        data_dir=data_dir,
+        recipes=recipes,
+        recipe=plan.recipe,
+        build_id=build_id,
+        channel=plan.channel,
+        image_id=final_id,
+        ca_refreshed=ca_refreshed,
+        local_tag=local_tag,
+        base_digest=base_digest,
+        commit=plugin_head,
+        engine_version=version,
+        offload_commit=offload_head,
+        sycl_target=sycl_target,
+        overlay_dir=overlay_dir,
+    )
+    _print_built(plan, build_id, final_id, ca_refreshed, local_tag)
+    print(f"Host overlay: {overlay_dir}")
+    print(
+        "overlay.env lists the nine A770B_SGLANG_* bindings. Nothing reads "
+        "overlay.env automatically; copy those lines into the SGLang env file. "
+        "overlay.env does not set A770B_SGLANG_PACK or A770B_SGLANG_TCACHE "
+        "(those paths are user data)."
+    )
+    print(
+        "BYO remains accepted: A770B_SGLANG_IMAGE overrides this build "
+        "(env beats engines.lock.json)."
+    )
+    return 0
+
+
+def _active_build(
+    lock_doc: dict[str, Any] | None,
+    recipe: str,
+) -> dict[str, Any] | None:
+    if not lock_doc:
+        return None
+    entry = (lock_doc.get("recipes") or {}).get(recipe) or {}
+    active = entry.get("active_build")
+    builds = entry.get("builds") or {}
+    if not isinstance(active, str) or active not in builds:
+        return None
+    meta = builds[active]
+    return meta if isinstance(meta, dict) else None
+
+
+def _update_vllm_exl3(
+    *,
+    plan: BuildPlan,
+    rec: Mapping[str, Any],
+    recipes: Mapping[str, dict[str, Any]],
+    project_root: Path,
+    data_dir: Path,
+    docker_bin: str,
+    docker_exe: str,
+    env: Mapping[str, str],
+    lock_doc: dict[str, Any] | None,
+) -> int:
+    upstream = rec["upstream"]
+    current = _active_build(lock_doc, plan.recipe)
+    want_digest = upstream.get("base_digest")
+    want_commit = upstream.get("commit")
+    if current is not None:
+        image_id = current.get("image_id")
+        if (
+            current.get("base_digest") == want_digest
+            and _commit_matches(current.get("commit"), want_commit)
+            and isinstance(image_id, str)
+            and _inspect_image_id(docker_exe, image_id) is not None
+        ):
+            active = (lock_doc or {}).get("recipes", {}).get(plan.recipe, {}).get(
+                "active_build"
+            )
+            print(f"✓ vllm-exl3 is already up to date ({active}, {want_digest})")
+            return 0
+    return _build_vllm_exl3(
+        plan=plan,
+        rec=rec,
+        recipes=recipes,
+        project_root=project_root,
+        data_dir=data_dir,
+        docker_bin=docker_bin,
+        docker_exe=docker_exe,
+        env=env,
+    )
+
+
+def _update_sglang(
+    *,
+    plan: BuildPlan,
+    rec: Mapping[str, Any],
+    recipes: Mapping[str, dict[str, Any]],
+    project_root: Path,
+    data_dir: Path,
+    docker_bin: str,
+    docker_exe: str,
+    env: Mapping[str, str],
+    lock_doc: dict[str, Any] | None,
+) -> int:
+    upstream = rec["upstream"]
+    current = _active_build(lock_doc, plan.recipe)
+    want_digest = upstream.get("base_digest")
+    overlay = current.get("overlay_dir") if current else None
+    image_id = current.get("image_id") if current else None
+    if (
+        current is not None
+        and current.get("base_digest") == want_digest
+        and _commit_matches(current.get("commit"), upstream.get("plugin_commit"))
+        and _commit_matches(current.get("offload_commit"), upstream.get("offload_commit"))
+        and current.get("sycl_target") == plan.sycl_target
+        and isinstance(overlay, str)
+        and Path(overlay).is_dir()
+        and isinstance(image_id, str)
+        and _inspect_image_id(docker_exe, image_id) is not None
+    ):
+        active = (lock_doc or {}).get("recipes", {}).get(plan.recipe, {}).get(
+            "active_build"
+        )
+        print(f"✓ sglang is already up to date ({active}, {want_digest})")
+        return 0
+    return _build_sglang(
+        plan=plan,
+        rec=rec,
+        recipes=recipes,
+        project_root=project_root,
+        data_dir=data_dir,
+        docker_bin=docker_bin,
+        docker_exe=docker_exe,
+        env=env,
+    )
+
+
+def _host_checkout_present(bdata: Mapping[str, Any]) -> bool:
+    """True when a host install has its server, Python, and engine binary."""
+    checkout = bdata.get("checkout_dir")
+    python_bin = bdata.get("python_bin")
+    engine_bin = bdata.get("engine_bin")
+    if not all(
+        isinstance(value, str) and os.path.isabs(value)
+        for value in (checkout, python_bin, engine_bin)
+    ):
+        return False
+    server = Path(checkout) / "terminal" / "serve" / "server.py"
+    py_path = Path(python_bin)
+    engine_path = Path(engine_bin)
+    return (
+        server.is_file()
+        and py_path.is_file()
+        and os.access(py_path, os.X_OK)
+        and engine_path.is_file()
+        and os.access(engine_path, os.X_OK)
+    )
+
+
 def _require_supported_recipe(
     recipe: str,
     recipes: Mapping[str, dict[str, Any]],
@@ -1167,6 +2211,15 @@ def _resolve_build_plan(
     build_arg: str | None,
     data_dir: Path,
 ) -> BuildPlan:
+    if recipe == "vllm-exl3":
+        return _plan_vllm_exl3(
+            recipe, rec, build_arg=build_arg, data_dir=data_dir, subcommand="build"
+        )
+    if recipe == "sglang":
+        return _plan_sglang(
+            recipe, rec, build_arg=build_arg, data_dir=data_dir, subcommand="build"
+        )
+
     upstream = rec["upstream"]
     lock_path = data_dir / "engines.lock.json"
     local_tag_prefix = rec["local_tag_prefix"]
@@ -1341,6 +2394,14 @@ def _resolve_update_plan(
     *,
     data_dir: Path,
 ) -> BuildPlan:
+    if recipe == "vllm-exl3":
+        return _plan_vllm_exl3(
+            recipe, rec, build_arg="tested", data_dir=data_dir, subcommand="update"
+        )
+    if recipe == "sglang":
+        return _plan_sglang(
+            recipe, rec, build_arg="tested", data_dir=data_dir, subcommand="update"
+        )
     upstream = rec["upstream"]
     tag = upstream["tag"]
     return BuildPlan(
@@ -1378,8 +2439,40 @@ def format_plan(plan: BuildPlan) -> str:
                 f"  dockerfile:      {plan.dockerfile} "
                 "(external bases pinned to @sha256:)"
             )
+    elif plan.action.startswith("resolve HEAD"):
+        lines.append(f"  upstream_repo:   {plan.upstream_ref}")
+        lines.append("  commit:          git ls-remote HEAD, resolved when --yes runs")
+        if plan.dockerfile:
+            lines.append(
+                f"  dockerfile:      {plan.dockerfile} "
+                "(external bases pinned to @sha256:)"
+            )
+        if plan.offload_repo:
+            lines.append(f"  offload_repo:    {plan.offload_repo}")
+            lines.append(
+                "  offload_commit:  git ls-remote HEAD, resolved when --yes runs"
+            )
     else:
         lines.append(f"  upstream:        {plan.upstream_ref}")
+    if plan.base_ref:
+        lines.append(f"  base_image:      {plan.base_ref}")
+    if (
+        plan.offload_commit
+        and plan.offload_repo
+        and not plan.action.startswith("resolve HEAD")
+    ):
+        lines.append(f"  offload_repo:    {plan.offload_repo}")
+        lines.append(f"  offload_commit:  {plan.offload_commit}")
+    if plan.recipe == "sglang":
+        lines.append(
+            "  dockerfile:      generated; copies the verified trees and does not git fetch"
+        )
+    if plan.sycl_target:
+        lines.append(f"  sycl_target:     {plan.sycl_target}")
+        lines.append(
+            "  sycl_scope:      N108_TARGETS for kernels/n107-qsa/csrc/build_sycl.sh "
+            "only; kernels/moe-a8/build.sh stays spir64"
+        )
     lines.extend(
         [
             f"  estimated_size:  {size_str}",
@@ -1405,6 +2498,9 @@ def _record_lock_build(
     base_digest: str | None = None,
     commit: str | None = None,
     engine_version: str | None = None,
+    offload_commit: str | None = None,
+    sycl_target: str | None = None,
+    overlay_dir: str | None = None,
 ) -> dict[str, Any]:
     built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entry: dict[str, Any] = {
@@ -1420,6 +2516,12 @@ def _record_lock_build(
         entry["commit"] = commit
     if engine_version:
         entry["engine_version"] = engine_version
+    if offload_commit:
+        entry["offload_commit"] = offload_commit
+    if sycl_target:
+        entry["sycl_target"] = sycl_target
+    if overlay_dir:
+        entry["overlay_dir"] = overlay_dir
 
     def _mutate(doc: dict[str, Any]) -> dict[str, Any]:
         rec_map = doc.setdefault("recipes", {})
@@ -1469,15 +2571,27 @@ def list_engines(
         active_build = lock_entry.get("active_build")
         raw_builds = lock_entry.get("builds") or {}
         builds_out: dict[str, Any] = {}
+        is_host = rec.get("build_mode") == "host_checkout"
         for bid, bdata in raw_builds.items():
             bcopy = dict(bdata)
-            bcopy["present"] = _is_present(bdata.get("image_id"))
+            if is_host:
+                bcopy["present"] = _host_checkout_present(bdata)
+            else:
+                bcopy["present"] = _is_present(bdata.get("image_id"))
             builds_out[bid] = bcopy
         active_image_id = (
             (raw_builds.get(active_build) or {}).get("image_id")
             if active_build
             else None
         )
+        if is_host:
+            active_present = (
+                _host_checkout_present(raw_builds.get(active_build) or {})
+                if active_build
+                else None
+            )
+        else:
+            active_present = _is_present(active_image_id)
         legacy_env_name = _LEGACY_ENV_FILES.get(name)
         legacy_pin = ""
         image_var = rec.get("image_var")
@@ -1493,11 +2607,12 @@ def list_engines(
             "estimated_size_gb": rec.get("estimated_size_gb"),
             "bring_your_own": rec["bring_your_own"],
             "build_supported": name in SUPPORTED_BUILD_RECIPES,
+            "build_mode": rec.get("build_mode"),
             "image_var": image_var,
             "local_tag_prefix": rec.get("local_tag_prefix"),
             "active_build": active_build,
             "active_image_id": active_image_id,
-            "active_present": _is_present(active_image_id),
+            "active_present": active_present,
             "builds": builds_out,
             "legacy_env_file": legacy_env_name,
             "legacy_pin": legacy_pin,
@@ -1550,11 +2665,36 @@ def _format_list_human(summary: Mapping[str, Any]) -> str:
             parts.append(f"tested={','.join(info['tested_builds'])}")
         if info.get("legacy_pin"):
             parts.append(f"legacy_pin={info['legacy_pin']} ({info['legacy_env_file']})")
+        if info.get("build_mode") == "host_checkout" and active:
+            active_meta = (info.get("builds") or {}).get(active) or {}
+            if active_meta.get("commit"):
+                parts.append(f"commit={active_meta['commit']}")
+            sha = active_meta.get("engine_sha256")
+            if isinstance(sha, str) and len(sha) >= 12:
+                parts.append(f"engine_sha256={sha[:12]}")
+            if active_meta.get("checkout_dir"):
+                parts.append(f"checkout_dir={active_meta['checkout_dir']}")
         lines.append("  " + " · ".join(parts))
         for bid, binfo in info.get("builds", {}).items():
             mark = "*" if bid == active else " "
-            ca_str = "ca-refreshed" if binfo.get("ca_refreshed") else "ca-clean"
             pres = binfo.get("present")
+            if info.get("build_mode") == "host_checkout":
+                detail = [str(bid)]
+                if binfo.get("commit"):
+                    detail.append(f"commit={binfo['commit']}")
+                sha = binfo.get("engine_sha256")
+                if isinstance(sha, str) and len(sha) >= 12:
+                    detail.append(f"engine_sha256={sha[:12]}")
+                if binfo.get("checkout_dir"):
+                    detail.append(f"checkout_dir={binfo['checkout_dir']}")
+                pres_txt = (
+                    "present"
+                    if pres is True
+                    else ("missing locally" if pres is False else "unchecked")
+                )
+                lines.append(f"    {mark} {' '.join(detail)} ({pres_txt})")
+                continue
+            ca_str = "ca-refreshed" if binfo.get("ca_refreshed") else "ca-clean"
             pres_txt = "present" if pres is True else ("missing" if pres is False else "unchecked")
             lines.append(
                 f"    {mark} {bid}: {binfo.get('image_id', '')} ({ca_str}, {pres_txt})"
@@ -1661,6 +2801,7 @@ def run_build(
     engines_file: str | Path | None = None,
     docker_bin: str | None = None,
     env: Mapping[str, str] | None = None,
+    sycl_target: str | None = None,
 ) -> int:
     """Plan or execute `engine build <recipe>`."""
     environ = env if env is not None else os.environ
@@ -1671,7 +2812,12 @@ def run_build(
     )
     recipes = catalog["recipes"]
     rec = _require_supported_recipe(recipe, recipes)
-    plan = _resolve_build_plan(recipe, rec, build_arg=build_arg, data_dir=ddir)
+    plan = _apply_sycl_target(
+        recipe,
+        _resolve_build_plan(recipe, rec, build_arg=build_arg, data_dir=ddir),
+        sycl_target,
+        environ,
+    )
     print(format_plan(plan))
 
     if plan_only:
@@ -1693,6 +2839,29 @@ def run_build(
         raise EngineBuildError(f"docker executable not found: {docker_cmd!r}")
 
     engine_state.read_lock(ddir, recipes=recipes, recipe_hint=recipe)
+
+    if recipe == "vllm-exl3":
+        return _build_vllm_exl3(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            project_root=proj,
+            data_dir=ddir,
+            docker_bin=docker_cmd,
+            docker_exe=docker_exe,
+            env=environ,
+        )
+    if recipe == "sglang":
+        return _build_sglang(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            project_root=proj,
+            data_dir=ddir,
+            docker_bin=docker_cmd,
+            docker_exe=docker_exe,
+            env=environ,
+        )
 
     if plan.action == "source build from pinned commit":
         assert plan.commit is not None
@@ -1788,6 +2957,7 @@ def run_update(
     engines_file: str | Path | None = None,
     docker_bin: str | None = None,
     env: Mapping[str, str] | None = None,
+    sycl_target: str | None = None,
 ) -> int:
     """Plan or execute `engine update <recipe>`."""
     environ = env if env is not None else os.environ
@@ -1798,7 +2968,12 @@ def run_update(
     )
     recipes = catalog["recipes"]
     rec = _require_supported_recipe(recipe, recipes)
-    plan = _resolve_update_plan(recipe, rec, data_dir=ddir)
+    plan = _apply_sycl_target(
+        recipe,
+        _resolve_update_plan(recipe, rec, data_dir=ddir),
+        sycl_target,
+        environ,
+    )
     print(format_plan(plan))
 
     if plan_only:
@@ -1817,6 +2992,30 @@ def run_update(
         raise EngineBuildError(f"docker executable not found: {docker_cmd!r}")
 
     lock_doc = engine_state.read_lock(ddir, recipes=recipes, recipe_hint=recipe)
+    if recipe == "vllm-exl3":
+        return _update_vllm_exl3(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            project_root=proj,
+            data_dir=ddir,
+            docker_bin=docker_cmd,
+            docker_exe=docker_exe,
+            env=environ,
+            lock_doc=lock_doc,
+        )
+    if recipe == "sglang":
+        return _update_sglang(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            project_root=proj,
+            data_dir=ddir,
+            docker_bin=docker_cmd,
+            docker_exe=docker_exe,
+            env=environ,
+            lock_doc=lock_doc,
+        )
     pinned_ref = resolve_manifest_digest(plan.upstream_ref, docker_bin=docker_exe)
     digest = pinned_ref.split("@", 1)[1]
 
@@ -1888,11 +3087,27 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     build_p.add_argument("--yes", action="store_true", help="Confirm network/Docker mutations.")
     build_p.add_argument("--plan", action="store_true", help="Print plan offline and exit 0.")
+    build_p.add_argument(
+        "--sycl-target",
+        default=None,
+        help=(
+            "SYCL target for the sglang sparse-attention kernel only "
+            "(default: A770B_SGLANG_SYCL_TARGET or spir64)."
+        ),
+    )
 
     upd_p = sub.add_parser("update", help="Update a supported engine recipe from upstream.")
     upd_p.add_argument("recipe", help="Recipe name from config/engines.json.")
     upd_p.add_argument("--yes", action="store_true", help="Confirm network/Docker mutations.")
     upd_p.add_argument("--plan", action="store_true", help="Print plan offline and exit 0.")
+    upd_p.add_argument(
+        "--sycl-target",
+        default=None,
+        help=(
+            "SYCL target for the sglang sparse-attention kernel only "
+            "(default: A770B_SGLANG_SYCL_TARGET or spir64)."
+        ),
+    )
 
     return parser
 
@@ -1914,12 +3129,14 @@ def main(argv: list[str] | None = None) -> int:
                 build_arg=args.build_target,
                 yes=args.yes,
                 plan_only=args.plan,
+                sycl_target=args.sycl_target,
             )
         if args.subcommand == "update":
             return run_update(
                 args.recipe,
                 yes=args.yes,
                 plan_only=args.plan,
+                sycl_target=args.sycl_target,
             )
         return 2
     except (EngineBuildError, engine_state.EngineStateError) as exc:

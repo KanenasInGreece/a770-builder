@@ -241,6 +241,9 @@ if args and args[0] == "build":
     state["images"][new_id] = {{
         "image_id": new_id,
         "llama_version": cfg.get("llama_version", ""),
+        "vllm_version": cfg.get("vllm_version", ""),
+        "sglang_version": cfg.get("sglang_version", ""),
+        "probe_fail": bool(cfg.get("probe_fail", False)),
         "compromised_ca": bool(cfg.get("compromised_ca", False)),
         "scan_error": bool(cfg.get("scan_error", False)),
         "repo_digests": [],
@@ -292,6 +295,15 @@ if args and args[0] == "run":
         if "/opt/intel/oneapi/setvars.sh" in script and "--version" in script:
             print(meta.get("llama_version", ""))
             sys.exit(0)
+        if "import vllm, exl3xpu" in script or "import sglang" in script:
+            if meta.get("probe_fail"):
+                print("probe failed", file=sys.stderr)
+                sys.exit(1)
+            if "import sglang" in script:
+                print(meta.get("sglang_version", ""))
+            else:
+                print(meta.get("vllm_version", ""))
+            sys.exit(0)
 
     if entrypoint == "python3" and len(tail) >= 2 and tail[0] == "-c":
         out = meta.get("vllm_version", "")
@@ -299,6 +311,42 @@ if args and args[0] == "run":
             print(out)
         sys.exit(0)
 
+    sys.exit(0)
+
+if args and args[0] == "create":
+    ref = ""
+    for a in args[1:]:
+        if not a.startswith("-"):
+            ref = a
+            break
+    img_id, _meta = resolve_local(ref)
+    if not img_id:
+        print(f"Error: No such image: {{ref}}", file=sys.stderr)
+        sys.exit(1)
+    print("cid" + img_id[-12:])
+    sys.exit(0)
+
+if args and args[0] == "cp" and len(args) >= 3:
+    src, dst = args[-2], args[-1]
+    if ":/opt/sglang-overlay" not in src:
+        print(f"cp refused: {{src}}", file=sys.stderr)
+        sys.exit(1)
+    dest = Path(dst)
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "sglang_plugin.py").write_text("plugin\\n", encoding="utf-8")
+    (dest / "nvtier.py").write_text("nv\\n", encoding="utf-8")
+    (dest / "moe_offload.py").write_text("moe\\n", encoding="utf-8")
+    (dest / "_moe_a8.so").write_bytes(b"\\x7fELF")
+    (dest / "qsa_row_sycl.so").write_bytes(b"\\x7fELF")
+    (dest / "n107-hc").mkdir(exist_ok=True)
+    (dest / "n107-hc" / "hc_xpu.py").write_text("hc\\n", encoding="utf-8")
+    (dest / "n107-qsa").mkdir(exist_ok=True)
+    (dest / "n107-qsa" / "qsa_xpu_overlay.py").write_text("ov\\n", encoding="utf-8")
+    (dest / "qsa_xpu_base.py").write_text("base\\n", encoding="utf-8")
+    (dest / "qsa_xpu.py").write_text("overlay\\n", encoding="utf-8")
+    sys.exit(0)
+
+if args and args[0] == "rm":
     sys.exit(0)
 
 print(f"unsupported fake docker args: {{args}}", file=sys.stderr)
@@ -360,10 +408,9 @@ def test_1_engine_list_strictly_offline_and_fail_closed(tmp_path: Path):
         "sglang",
         "strata",
     }
-    for name in ("llama-vulkan", "llama-sycl", "vllm"):
+    for name in ("llama-vulkan", "llama-sycl", "vllm", "vllm-exl3", "sglang"):
         assert doc["recipes"][name]["build_supported"] is True
-    for name in ("vllm-exl3", "sglang", "strata"):
-        assert doc["recipes"][name]["build_supported"] is False
+    assert doc["recipes"]["strata"]["build_supported"] is False
 
     # Populate valid lock + legacy compose env pin in isolated project copy.
     proj = tmp_path / "proj"
@@ -448,7 +495,15 @@ def test_2_plan_and_yes_gate_are_strictly_offline_and_non_mutating(tmp_path: Pat
     env = _clean_env(tmp_path, bin_dir)
     data_dir = Path(env["A770B_DATA"])
 
-    for sub in (["build", "llama-vulkan"], ["update", "llama-vulkan"]):
+    cases = (
+        (["build", "llama-vulkan"], "llama-vulkan", "~4 GB", "a770-builder/llama-vulkan"),
+        (["update", "llama-vulkan"], "llama-vulkan", "~4 GB", "a770-builder/llama-vulkan"),
+        (["build", "vllm-exl3"], "vllm-exl3", "~33 GB", "a770-builder/vllm-exl3"),
+        (["update", "vllm-exl3"], "vllm-exl3", "~33 GB", "a770-builder/vllm-exl3"),
+        (["build", "sglang"], "sglang", "~35 GB", "a770-builder/sglang"),
+        (["update", "sglang"], "sglang", "~35 GB", "a770-builder/sglang"),
+    )
+    for sub, name, size, prefix in cases:
         plan_res = subprocess.run(
             [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), *sub, "--plan"],
             env=env,
@@ -457,11 +512,11 @@ def test_2_plan_and_yes_gate_are_strictly_offline_and_non_mutating(tmp_path: Pat
             check=False,
         )
         assert plan_res.returncode == 0, plan_res.stderr
-        assert "llama-vulkan" in plan_res.stdout
-        assert "~4 GB" in plan_res.stdout
+        assert name in plan_res.stdout
+        assert size in plan_res.stdout
         assert "GiB" not in plan_res.stdout
         assert "refresh-ca.Dockerfile" in plan_res.stdout
-        assert "a770-builder/llama-vulkan" in plan_res.stdout
+        assert prefix in plan_res.stdout
         assert not data_dir.exists()
         assert _docker_calls(log_path) == []
 
@@ -473,7 +528,7 @@ def test_2_plan_and_yes_gate_are_strictly_offline_and_non_mutating(tmp_path: Pat
             check=False,
         )
         assert refused.returncode == 2
-        assert "⛔ refusing to pull or build llama-vulkan without --yes" in refused.stderr
+        assert f"⛔ refusing to pull or build {name} without --yes" in refused.stderr
         assert "--yes" in refused.stderr
         assert not data_dir.exists()
         assert _docker_calls(log_path) == []
@@ -994,7 +1049,7 @@ def test_10_engine_update_upgrades_and_preserves_prior_builds(tmp_path: Path):
     assert entry["builds"]["b12900"]["image_id"] == DIGEST_3
 
 
-@pytest.mark.parametrize("recipe", ["vllm-exl3", "sglang", "strata", "unknown-engine"])
+@pytest.mark.parametrize("recipe", ["strata", "unknown-engine"])
 @pytest.mark.parametrize("subcmd", ["build", "update"])
 def test_11_deferred_byo_and_unknown_recipes_fail_closed(tmp_path: Path, recipe: str, subcmd: str):
     bin_dir, log_path, _, _ = _setup_fake_docker(tmp_path)
@@ -1698,4 +1753,478 @@ def test_git_schemes_refused_before_clone(tmp_path: Path):
     assert res.returncode == 2, res.stdout + res.stderr
     assert "ssh://" in res.stderr
     assert not git_log.exists()
+    assert _docker_calls(log_path) == []
+
+
+EXL3_FROM = (
+    "FROM intel/llm-scaler-vllm:0.26.0-b2"
+    "@sha256:52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b\n"
+)
+_OFFLOAD_REL = "qwen3.8-flash-next/b70-offload"
+
+
+def _git_identity() -> dict[str, str]:
+    return {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+
+def _create_bare_repo(tmp_path: Path, name: str, files: dict[str, str]) -> tuple[Path, str]:
+    work = tmp_path / f"{name}-work"
+    bare = tmp_path / f"{name}.git"
+    work.mkdir()
+    git_env = _git_identity()
+    subprocess.run(
+        ["git", "init", "-b", "main", str(work)],
+        check=True,
+        env=git_env,
+        capture_output=True,
+    )
+    for rel, text in files.items():
+        path = work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "-C", str(work), "add", "."], check=True, env=git_env, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(work), "commit", "-m", "init"],
+        check=True,
+        env=git_env,
+        capture_output=True,
+    )
+    sha = subprocess.check_output(
+        ["git", "-C", str(work), "rev-parse", "HEAD"], text=True
+    ).strip()
+    subprocess.run(
+        ["git", "clone", "--bare", str(work), str(bare)],
+        check=True,
+        capture_output=True,
+    )
+    return bare, sha
+
+
+def _write_catalog(tmp_path: Path, mutate) -> Path:
+    catalog = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    mutate(catalog)
+    path = tmp_path / "engines.json"
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+    return path
+
+
+def _run_engine(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-B", str(ROOT / "harness" / "engine_build.py"), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_vllm_exl3_pinned_from_is_unchanged_and_build_records_version(tmp_path: Path):
+    seen: list[str] = []
+
+    def _refuse(ref: str) -> str:
+        seen.append(ref)
+        raise AssertionError(ref)
+
+    assert engine_build.pin_dockerfile_bases(EXL3_FROM, _refuse) == EXL3_FROM
+    assert seen == []
+    pinned_base = "intel/llm-scaler-vllm@" + VLLM_TESTED_DIGEST
+    assert (
+        engine_build._mapped_base_ref(
+            "intel/llm-scaler-vllm:0.26.0-b2",
+            "intel/llm-scaler-vllm",
+            "0.26.0-b2",
+            pinned_base,
+        )
+        == pinned_base
+    )
+    assert (
+        engine_build._mapped_base_ref(
+            "intel/llm-scaler-vllm",
+            "intel/llm-scaler-vllm",
+            "0.26.0-b2",
+            pinned_base,
+        )
+        == pinned_base
+    )
+
+    bare, sha = _create_bare_repo(tmp_path, "exl3", {"docker/Dockerfile": EXL3_FROM})
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["vllm-exl3"]["upstream"].update(
+            {"git_url": f"file://{bare}", "commit": sha}
+        ),
+    )
+    bin_dir, log_path, _, captured = _setup_fake_docker(
+        tmp_path,
+        source_build_cfg={
+            "image_id": DIGEST_3,
+            "vllm_version": "0.11.1",
+            "compromised_ca": True,
+        },
+        refresh_cfg={"image_id": DIGEST_4, "compromised_ca": False},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+    res = _run_engine(env, "build", "vllm-exl3", "--yes")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert captured.read_text(encoding="utf-8") == EXL3_FROM
+    calls = _docker_calls(log_path)
+    assert any("import vllm, exl3xpu" in " ".join(call) for call in calls)
+    assert any(arg.endswith("-ca") and ":tmp-" in arg for call in calls for arg in call)
+    recipes = engine_state.known_recipes(engines)
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    entry = lock["recipes"]["vllm-exl3"]
+    assert entry["active_build"] == "0.26.0-b2-15ded2f"
+    built = entry["builds"]["0.26.0-b2-15ded2f"]
+    assert built["channel"] == "tested"
+    assert built["engine_version"] == "0.11.1"
+    assert built["commit"] == sha
+    assert built["base_digest"] == VLLM_TESTED_DIGEST
+    assert built["ca_refreshed"] is True
+    assert built["image_id"] == DIGEST_4
+    assert "A770B_VLLM_IMAGE" in res.stdout
+
+    byo = engine_state.resolve_image(
+        "vllm",
+        data_dir=env["A770B_DATA"],
+        row_recipe="vllm-exl3",
+        env={"A770B_VLLM_IMAGE": "example.invalid/vllm:byo"},
+        engines_file=engines,
+    )
+    assert byo["source"] == "env"
+    assert byo["image"] == "example.invalid/vllm:byo"
+    locked = engine_state.resolve_image(
+        "vllm",
+        data_dir=env["A770B_DATA"],
+        row_recipe="vllm-exl3",
+        env={},
+        engines_file=engines,
+    )
+    assert locked["source"] == "lock"
+    assert locked["image"] == DIGEST_4
+
+    log_path.write_text("", encoding="utf-8")
+    updated = _run_engine(env, "update", "vllm-exl3", "--yes")
+    assert updated.returncode == 0, updated.stdout + updated.stderr
+    assert "✓ vllm-exl3 is already up to date" in updated.stdout
+    assert not any(call[:1] == ["build"] for call in _docker_calls(log_path))
+
+
+def test_vllm_exl3_byo_commit_latest_and_probe_failure(tmp_path: Path):
+    bare, sha = _create_bare_repo(tmp_path, "exl3", {"docker/Dockerfile": EXL3_FROM + "RUN true\n"})
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["vllm-exl3"]["upstream"].update({"git_url": f"file://{bare}"}),
+    )
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={"intel/llm-scaler-vllm:0.26.0-b2": DIGEST_1},
+        source_build_cfg={"image_id": DIGEST_3, "vllm_version": "0.26.0", "probe_fail": True},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+
+    failed = _run_engine(env, "build", "vllm-exl3", "--build", sha, "--yes")
+    assert failed.returncode == 2, failed.stdout + failed.stderr
+    assert "probe failed" in failed.stderr
+    assert any(call[:1] == ["rmi"] and call[-1].endswith("-raw") for call in _docker_calls(log_path))
+    assert not (Path(env["A770B_DATA"]) / "engines.lock.json").exists()
+
+    bin_dir, log_path, _, captured = _setup_fake_docker(
+        tmp_path,
+        manifests={"intel/llm-scaler-vllm:0.26.0-b2": DIGEST_1},
+        source_build_cfg={"image_id": DIGEST_3, "vllm_version": "0.26.0"},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+    byo = _run_engine(env, "build", "vllm-exl3", "--build", sha, "--yes")
+    assert byo.returncode == 0, byo.stdout + byo.stderr
+    build_id = f"0.26.0-b2-{sha[:7].lower()}"
+    recipes = engine_state.known_recipes(engines)
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    assert lock["recipes"]["vllm-exl3"]["active_build"] == build_id
+    assert lock["recipes"]["vllm-exl3"]["builds"][build_id]["channel"] == "byo"
+    assert lock["recipes"]["vllm-exl3"]["builds"][build_id]["commit"] == sha
+    assert "intel/llm-scaler-vllm:0.26.0-b2@sha256:52218ad" in captured.read_text(encoding="utf-8")
+
+    latest = _run_engine(env, "build", "vllm-exl3", "--build", "latest", "--yes")
+    assert latest.returncode == 0, latest.stdout + latest.stderr
+    latest_id = f"0.26.0-b2-{sha[:7].lower()}"
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    assert lock["recipes"]["vllm-exl3"]["builds"][latest_id]["channel"] == "latest"
+    assert lock["recipes"]["vllm-exl3"]["builds"][latest_id]["base_digest"] == DIGEST_1
+
+
+def _sglang_trees(tmp_path: Path) -> tuple[Path, str, Path, str]:
+    off = _OFFLOAD_REL
+    qwen_files = {
+        f"{off}/plugin/sglang_plugin.tier.py": "plugin\n",
+        f"{off}/plugin/exl3xpu/nvtier.py": "nv\n",
+        f"{off}/plugin/exl3xpu/moe_offload.py": "moe\n",
+        f"{off}/plugin/exl3xpu/exact_miss.py": "miss\n",
+        f"{off}/kernels/moe-a8/build.sh": "#!/bin/sh\nexit 0\n",
+        f"{off}/kernels/n107-qsa/csrc/build_sycl.sh": "#!/bin/sh\nexit 0\n",
+        f"{off}/kernels/n107-qsa/qsa_xpu_base.py": "base\n",
+        f"{off}/kernels/n107-qsa/qsa_xpu_overlay.py": "overlay\n",
+        f"{off}/kernels/n107-hc/hc_xpu.py": "hc\n",
+    }
+    trellis_files = {
+        "scripts/build_ext.sh": "#!/bin/sh\nexit 0\n",
+        "scripts/build_moe.sh": "#!/bin/sh\nexit 0\n",
+        "scripts/build_ngram_nvme.sh": "#!/bin/sh\nexit 0\n",
+        "xpu/exl3xpu/qsa_xpu.py": "stock\n",
+    }
+    trellis, trellis_sha = _create_bare_repo(tmp_path, "trellis", trellis_files)
+    qwen, qwen_sha = _create_bare_repo(tmp_path, "qwen", qwen_files)
+    return trellis, trellis_sha, qwen, qwen_sha
+
+
+def test_sglang_build_stages_overlay_and_keeps_byo_precedence(tmp_path: Path):
+    trellis, trellis_sha, qwen, qwen_sha = _sglang_trees(tmp_path)
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["sglang"]["upstream"].update(
+            {
+                "plugin_repo": f"file://{trellis}",
+                "plugin_commit": trellis_sha,
+                "offload_repo": f"file://{qwen}",
+                "offload_commit": qwen_sha,
+            }
+        ),
+    )
+    bin_dir, log_path, _, captured = _setup_fake_docker(
+        tmp_path,
+        source_build_cfg={
+            "image_id": DIGEST_3,
+            "sglang_version": "0.5.20",
+            "compromised_ca": True,
+        },
+        refresh_cfg={"image_id": DIGEST_4, "compromised_ca": False},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+
+    refused = _run_engine(env, "build", "sglang", "--sycl-target", "bad target", "--plan")
+    assert refused.returncode == 2
+    assert _docker_calls(log_path) == []
+    assert not Path(env["A770B_DATA"]).exists()
+
+    planned = _run_engine(env, "build", "sglang", "--plan")
+    assert planned.returncode == 0, planned.stderr
+    assert "sycl_target:     spir64" in planned.stdout
+    assert "build_sycl.sh only" in planned.stdout
+    assert "moe-a8/build.sh stays spir64" in planned.stdout
+    assert "does not git fetch" in planned.stdout
+    assert "~35 GB" in planned.stdout
+
+    built = _run_engine(env, "build", "sglang", "--sycl-target", "spir64", "--yes")
+    assert built.returncode == 0, built.stdout + built.stderr
+    text = captured.read_text(encoding="utf-8")
+    for needle in (
+        "FROM lmsysorg/sglang@sha256:e4e10d66de374e6e8cc88136e8dbfc3182787070df8a48e581fb007cc7a51c36",
+        "COPY trellis-serve /opt/trellis-serve",
+        f"COPY qwen-serve/{_OFFLOAD_REL} /opt/qwen-b70",
+        "libavutil58",
+        "onednn==2026.0.0",
+        "EXL3_OUT=$X/_C_sgl.so",
+        "EXL3_MOE_OUT=$X/_moe_sgl.so",
+        "-march=native",
+        "libdnnl.so",
+        "-e core -e xpu",
+        "sglang.srt.plugins",
+        "EXL3_LIB=/opt/trellis-serve/xpu/exl3xpu/_C_sgl.so",
+        "TORCHINDUCTOR_COMPILE_THREADS=1",
+        "kernels/moe-a8/build.sh",
+        'N108_TARGETS="${SYCL_TARGET}"',
+        "kernels/n107-qsa/csrc/build_sycl.sh",
+        "exact_miss.py",
+        "qsa_xpu_overlay.py",
+        "/opt/sglang-overlay/qsa_xpu.py",
+        "plugin/sglang_plugin.tier.py",
+        "plugin/exl3xpu/moe_offload.py",
+        "SHELL",
+    ):
+        assert needle in text, needle
+    assert "git fetch" not in text
+    assert "ENTRYPOINT" not in text
+    assert "ai.omarchy" not in text
+    assert "A770B_SGLANG_PACK" not in text
+    for line in text.splitlines():
+        if "moe-a8/build.sh" in line:
+            assert "N108_TARGETS" not in line
+
+    calls = _docker_calls(log_path)
+    assert any("SYCL_TARGET=spir64" in " ".join(call) for call in calls)
+    assert any(call[:1] == ["create"] for call in calls)
+    assert any(
+        call[:1] == ["cp"] and any(":/opt/sglang-overlay/." in arg for arg in call)
+        for call in calls
+    )
+    assert any(call[:2] == ["rm", "-f"] for call in calls)
+    assert "import sglang" in " ".join(" ".join(call) for call in calls)
+    assert "A770B_SGLANG_PACK" in built.stdout
+    assert "copy those lines" in built.stdout
+    assert "A770B_SGLANG_IMAGE" in built.stdout
+
+    recipes = engine_state.known_recipes(engines)
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    entry = lock["recipes"]["sglang"]
+    assert entry["active_build"] == "v0.5.20-xpu-72fd2d4"
+    meta = entry["builds"]["v0.5.20-xpu-72fd2d4"]
+    assert meta["commit"] == trellis_sha
+    assert meta["offload_commit"] == qwen_sha
+    assert meta["sycl_target"] == "spir64"
+    assert meta["engine_version"] == "0.5.20"
+    assert meta["ca_refreshed"] is True
+    assert meta["image_id"] == DIGEST_4
+    overlay = Path(meta["overlay_dir"])
+    env_text = (overlay / "overlay.env").read_text(encoding="utf-8")
+    assert "A770B_SGLANG_PACK" not in env_text
+    assert "A770B_SGLANG_TCACHE" not in env_text
+    for var, rel in (
+        ("A770B_SGLANG_PLUGIN", "sglang_plugin.py"),
+        ("A770B_SGLANG_NVTIER", "nvtier.py"),
+        ("A770B_SGLANG_MOE_PY", "moe_offload.py"),
+        ("A770B_SGLANG_MOE_SO", "_moe_a8.so"),
+        ("A770B_SGLANG_QSA_SO", "qsa_row_sycl.so"),
+        ("A770B_SGLANG_HC", "n107-hc"),
+        ("A770B_SGLANG_N107QSA", "n107-qsa"),
+        ("A770B_SGLANG_QSA_BASE", "qsa_xpu_base.py"),
+        ("A770B_SGLANG_QSA_OVERLAY", "qsa_xpu.py"),
+    ):
+        assert var in env_text
+        assert str(overlay / rel) in env_text
+        assert (overlay / rel).exists()
+    (overlay / "MARKER").write_text("old\n", encoding="utf-8")
+
+    byo = engine_state.resolve_image(
+        "sglang",
+        data_dir=env["A770B_DATA"],
+        row_recipe="sglang",
+        env={"A770B_SGLANG_IMAGE": "example.invalid/sglang:byo"},
+        engines_file=engines,
+    )
+    assert byo["source"] == "env"
+    assert byo["image"] == "example.invalid/sglang:byo"
+    locked = engine_state.resolve_image(
+        "sglang",
+        data_dir=env["A770B_DATA"],
+        row_recipe="sglang",
+        env={},
+        engines_file=engines,
+    )
+    assert locked["source"] == "lock"
+    assert locked["image"] == DIGEST_4
+
+    log_path.write_text("", encoding="utf-8")
+    same = _run_engine(env, "update", "sglang", "--sycl-target", "spir64", "--yes")
+    assert same.returncode == 0, same.stdout + same.stderr
+    assert "✓ sglang is already up to date" in same.stdout
+    assert not any(call[:1] == ["build"] for call in _docker_calls(log_path))
+
+    again = _run_engine(env, "build", "sglang", "--sycl-target", "spir64-alt", "--yes")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert not (overlay / "MARKER").exists()
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    assert lock["recipes"]["sglang"]["builds"]["v0.5.20-xpu-72fd2d4"]["sycl_target"] == "spir64-alt"
+
+
+def test_sglang_refuses_symlinked_data_dir(tmp_path: Path):
+    trellis, trellis_sha, qwen, qwen_sha = _sglang_trees(tmp_path)
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["sglang"]["upstream"].update(
+            {
+                "plugin_repo": f"file://{trellis}",
+                "plugin_commit": trellis_sha,
+                "offload_repo": f"file://{qwen}",
+                "offload_commit": qwen_sha,
+            }
+        ),
+    )
+    bin_dir, _, _, _ = _setup_fake_docker(
+        tmp_path,
+        source_build_cfg={"image_id": DIGEST_3, "sglang_version": "0.5.20"},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+    real = tmp_path / "real-data"
+    real.mkdir()
+    link = tmp_path / "link-data"
+    link.symlink_to(real)
+    env["A770B_DATA"] = str(link)
+    res = _run_engine(env, "build", "sglang", "--yes")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert "symlinked" in res.stderr
+    assert not (real / "engines" / "sglang").exists()
+    assert not (real / "engines.lock.json").exists()
+
+
+def test_host_checkout_list_does_not_call_docker(tmp_path: Path):
+    bin_dir, log_path, _, _ = _setup_fake_docker(tmp_path)
+    env = _clean_env(tmp_path, bin_dir)
+    data = Path(env["A770B_DATA"])
+    checkout = tmp_path / "src"
+    (checkout / "terminal" / "serve").mkdir(parents=True)
+    (checkout / "terminal" / "serve" / "server.py").write_text("print('ok')\n", encoding="utf-8")
+    python_bin = tmp_path / "python"
+    engine_bin = tmp_path / "strata"
+    _write_exec(python_bin, "#!/bin/sh\nexit 0\n")
+    _write_exec(engine_bin, "#!/bin/sh\nexit 0\n")
+    sha = "e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519"
+    recipes = engine_state.known_recipes()
+    engine_state.update_lock(
+        data,
+        lambda doc: {
+            **doc,
+            "recipes": {
+                "strata": {
+                    "active_build": "v0.2.23",
+                    "builds": {
+                        "v0.2.23": {
+                            "channel": "tested",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": False,
+                            "commit": "4560d03793482ef367294cfbd86a4df8d5679e72",
+                            "engine_sha256": sha,
+                            "checkout_dir": str(checkout),
+                            "python_bin": str(python_bin),
+                            "engine_bin": str(engine_bin),
+                        }
+                    },
+                }
+            },
+        },
+        recipes=recipes,
+    )
+    log_path.write_text("", encoding="utf-8")
+    listed = _run_engine(env, "list", "--json")
+    assert listed.returncode == 0, listed.stderr
+    doc = json.loads(listed.stdout)
+    strata = doc["recipes"]["strata"]
+    assert strata["build_supported"] is False
+    assert strata["active_present"] is True
+    assert _docker_calls(log_path) == []
+    human = _run_engine(env, "list")
+    assert human.returncode == 0, human.stderr
+    assert "present" in human.stdout
+    assert sha[:12] in human.stdout
+    assert str(checkout) in human.stdout
+    assert _docker_calls(log_path) == []
+
+    (checkout / "terminal" / "serve" / "server.py").unlink()
+    missing = _run_engine(env, "list")
+    assert missing.returncode == 0, missing.stderr
+    assert "missing locally" in missing.stdout
     assert _docker_calls(log_path) == []
