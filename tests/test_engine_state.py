@@ -410,8 +410,18 @@ def test_engines_catalog_validates_and_pins_all_six_recipes():
 
     strata = recipes["strata"]
     assert strata["pinned"] is True
+    assert strata["default_tested"] == "v0.2.23"
     assert strata["upstream"]["version"] == "v0.2.23"
     assert strata["upstream"]["commit"] == "4560d03793482ef367294cfbd86a4df8d5679e72"
+    assert (
+        strata["upstream"]["engine_sha256"]
+        == "e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519"
+    )
+    assert recipes["vllm-exl3"]["default_tested"] == "0.26.0-b2-15ded2f"
+    assert recipes["vllm-exl3"]["upstream"]["dockerfile"] == "docker/Dockerfile"
+    assert recipes["sglang"]["default_tested"] == "v0.5.20-xpu-72fd2d4"
+    for name in recipes:
+        assert recipes[name]["bring_your_own"] is True
 
 
 def test_update_lock_atomic_permissions_backups_symlinks_and_flock_timeout(tmp_path):
@@ -1930,6 +1940,71 @@ def test_engines_catalog_optional_metadata_validation():
     doc["recipes"]["llama-sycl"]["tested_builds"]["b11870"]["base_digest"] = "sha256:bad"
     assert any("tested_builds.b11870.base_digest" in e for e in engine_state.validate_engines_doc(doc))
 
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["tested_builds"]["b11870"]["tag"] = "bad tag"
+    assert any("tested_builds.b11870.tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["tested_builds"]["b11870"]["tag"] = "-leading-dash"
+    assert any("tested_builds.b11870.tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    # vllm has no tested_builds, so default_tested must equal upstream.tag.
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm"]["default_tested"] = "0.11.1"
+    assert any("upstream.tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm"]["default_tested"] = doc["recipes"]["vllm"]["upstream"]["tag"]
+    assert engine_state.validate_engines_doc(doc) == []
+
+    # strata is host_checkout with no tested_builds: default_tested must equal version.
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["default_tested"] = "v9.9.9"
+    assert any("upstream.version" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["default_tested"] = "v0.2.23"
+    assert engine_state.validate_engines_doc(doc) == []
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm"]["upstream"]["base_digest"] = "sha256:abcd"
+    assert any("upstream.base_digest" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["sglang"]["upstream"]["prebuilt_digest"] = "not-a-digest"
+    assert any("upstream.prebuilt_digest" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["sglang"]["upstream"]["plugin_commit"] = "zzzz"
+    assert any("upstream.plugin_commit" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["sglang"]["upstream"]["offload_commit"] = "12"
+    assert any("upstream.offload_commit" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["upstream"]["commit"] = "not-hex"
+    assert any("upstream.commit" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["upstream"]["engine_asset_sha256"] = "abcd"
+    assert any("upstream.engine_asset_sha256" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["upstream"]["engine_sha256"] = "A" * 64
+    assert any("upstream.engine_sha256" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm-exl3"]["upstream"]["base_tag"] = "bad tag"
+    assert any("upstream.base_tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    for bad_df in ("../escape.Dockerfile", "/etc/passwd", "foo/../../etc/passwd", ""):
+        doc = json.loads(json.dumps(base))
+        doc["recipes"]["llama-vulkan"]["upstream"]["dockerfile"] = bad_df
+        assert any(
+            "upstream.dockerfile" in e for e in engine_state.validate_engines_doc(doc)
+        ), bad_df
+
 
 def test_lock_build_optional_commit_and_local_tag_validation(tmp_path):
     recipes = engine_state.known_recipes()
@@ -1965,4 +2040,93 @@ def test_lock_build_optional_commit_and_local_tag_validation(tmp_path):
         doc = json.loads(json.dumps(valid_doc))
         doc["recipes"]["llama-vulkan"]["builds"]["b12855"]["local_tag"] = bad_tag
         assert any("local_tag" in e for e in engine_state.validate_lock_doc(doc, recipes=recipes)), bad_tag
+
+
+def test_lock_optional_fields_for_patched_recipes():
+    """New lock fields stay optional, and bad values fail closed."""
+    recipes = engine_state.known_recipes()
+    sha = "a" * 64
+    sglang_build = {
+        "channel": "tested",
+        "built_at": "2026-12-01T00:00:00Z",
+        "ca_refreshed": False,
+        "image_id": DIGEST_A,
+        "base_digest": DIGEST_B,
+        "commit": "72fd2d4ca8e8de3fce03ab09e3ed1692957c2f8c",
+        "offload_commit": "730d8101d0ff7d53d7d6a3b980c3bae0c3b84181",
+        "sycl_target": "spir64",
+        "overlay_dir": "/var/lib/engines/sglang/v0.5.20-xpu-72fd2d4",
+        "engine_version": "0.5.20",
+        "local_tag": "a770-builder/sglang:v0.5.20-xpu-72fd2d4",
+    }
+    strata_build = {
+        "channel": "tested",
+        "built_at": "2026-12-01T00:00:00Z",
+        "ca_refreshed": False,
+        "commit": "4560d03793482ef367294cfbd86a4df8d5679e72",
+        "engine_version": "0.1.69",
+        "engine_sha256": sha,
+        "engine_asset_sha256": "b" * 64,
+        "checkout_dir": "/var/lib/engines/strata/v0.2.23/src",
+        "python_bin": "/var/lib/engines/strata/v0.2.23/venv/bin/python",
+        "engine_bin": "/var/lib/engines/strata/v0.2.23/engine/strata",
+    }
+    doc = {
+        "schema": 1,
+        "recipes": {
+            "sglang": {"active_build": "v0.5.20-xpu-72fd2d4", "builds": {"v0.5.20-xpu-72fd2d4": sglang_build}},
+            "strata": {"active_build": "v0.2.23", "builds": {"v0.2.23": strata_build}},
+        },
+        "accepted_engines": {},
+        "checks": {},
+    }
+    assert engine_state.validate_lock_doc(doc, recipes=recipes) == []
+
+    # Existing builds that omit the new keys still validate.
+    bare = {
+        "schema": 1,
+        "recipes": {
+            "vllm": {
+                "active_build": "0.26.0-b2",
+                "builds": {
+                    "0.26.0-b2": {
+                        "channel": "tested",
+                        "built_at": "2026-12-01T00:00:00Z",
+                        "ca_refreshed": True,
+                        "image_id": DIGEST_A,
+                    }
+                },
+            }
+        },
+        "accepted_engines": {},
+        "checks": {},
+    }
+    assert engine_state.validate_lock_doc(bare, recipes=recipes) == []
+
+    def _sglang_errors(key, value):
+        trial = json.loads(json.dumps(doc))
+        trial["recipes"]["sglang"]["builds"]["v0.5.20-xpu-72fd2d4"][key] = value
+        return engine_state.validate_lock_doc(trial, recipes=recipes)
+
+    for bad in ("", "   ", None, 12):
+        assert any("engine_version" in err for err in _sglang_errors("engine_version", bad))
+    for bad in ("12", "not-hex", "g" * 7, ""):
+        assert any("offload_commit" in err for err in _sglang_errors("offload_commit", bad))
+    for bad in ("", "bad target", "spir64 ", "../x"):
+        assert any("sycl_target" in err for err in _sglang_errors("sycl_target", bad))
+    for key in ("overlay_dir",):
+        for bad in ("relative/overlay", "./overlay", "overlay", "", None):
+            assert any(key in err for err in _sglang_errors(key, bad)), (key, bad)
+
+    def _strata_errors(key, value):
+        trial = json.loads(json.dumps(doc))
+        trial["recipes"]["strata"]["builds"]["v0.2.23"][key] = value
+        return engine_state.validate_lock_doc(trial, recipes=recipes)
+
+    for key in ("checkout_dir", "python_bin", "engine_bin"):
+        for bad in ("relative/bin", "bin", "", None):
+            assert any(key in err for err in _strata_errors(key, bad)), (key, bad)
+    for key in ("engine_sha256", "engine_asset_sha256"):
+        for bad in ("A" * 64, "abcd", "a" * 63, ""):
+            assert any(key in err for err in _strata_errors(key, bad)), (key, bad)
 

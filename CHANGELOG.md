@@ -1,5 +1,205 @@
 # Changelog
 
+## Unreleased
+
+Merged since 0.6.11 and not yet released.
+
+### Engines
+
+- `config/engines.json` names six engine recipes: `llama-vulkan`, `llama-sycl`, `vllm`, `vllm-exl3`, `sglang` and `strata`. Bringing your own engine stays accepted for all of them.
+- `local-build.sh engine list|build|update` shows and builds them. `--plan` prints what would happen. Nothing is pulled, cloned, built or downloaded without `--yes`.
+- llama.cpp and stock vLLM images are pulled by digest, or built from a pinned commit with every external base pinned by digest. `vllm-exl3` and `sglang` are built from pinned commits on pinned base images. Strata is installed at v0.2.23 with its engine archive and binary checked against recorded SHA-256 values.
+- Every built image passes the certificate trust check before it is recorded. A refreshed image takes its final tag only after the second check passes.
+- `$A770B_DATA/engines.lock.json` records installed builds. The image a serve uses is chosen in this order: your exported image variable, the lock, the profile row, the compose env file.
+- The SGLang build also writes the host overlay files and an `overlay.env` listing their paths. Nothing reads that file automatically; copy its lines into your SGLang env file. The expert pack and the compile cache paths stay yours to set.
+
+The SGLang, vLLM-EXL3 and Strata recipes are covered by offline tests. A full build of them from the public sources has not been run for this entry.
+
+### Profiles
+
+- Registry rows accept `artifact` (source repository, revision, file hashes), `engine_tested` and `image_options`. All three are optional and existing rows serve as before.
+- `qualify export` writes `artifact` and `engine_tested` only when the serving evidence confirms them.
+- `image_options` is limited to an allow-list of container environment variables. A value you export yourself wins over the row.
+
+### Fixes
+
+- `status`, `stop` and removal of another checkout's server work without the compose image pins being set.
+- The trust refresh reads certifi from the system Python when an image has no virtualenv.
+
+### Measurements
+
+- Inkling 2 Mini on llama.cpp b12855 is recorded in the registry and documentation.
+- A Qwen3.8 Flash Next Coder IQ1_M trial on Strata with an Arc A770 is recorded. It did not become a profile.
+
+## 0.6.11
+
+**Security fix: values from data files are no longer run by the shell.** In 0.6.10 and earlier, loading the harness with a registry file, a cards file or a `--profiles-file` written by someone else could run commands on your computer, outside the sandbox, through shell characters in a text field. A context window that is not a whole number could do the same. Values now reach the shell literally or are refused. If you load registry files you did not write, update before you do it again. The repository's own registry and card files load exactly as before.
+
+Related changes in the same fix:
+- Extra server words are no longer matched against file names on your computer.
+- Docker Compose no longer interpolates `$` in values the harness writes into its override file, so they cannot pull your environment into the server's arguments. A server kept from an earlier version whose arguments hold `$` is restarted once.
+- Values exported by the caller still win over `builder.env` in a POSIX-mode shell and in a bash built without programmable completion.
+
+No card was remeasured for this release. Update installed copies of the skill.
+
+Checked on a fresh checkout of the merged tree before the version bump, which changes only the version number: 1,829 tests passed, 6 skipped, and both self-tests passed.
+
+## 0.6.10
+
+**New documentation.** The README is now a short description of the project. Profiles, running, profiling, kit tests, measurements, security and a new prerequisites page are in `docs/`, built from `docs/src/` and the registry. The operating guide, the new-host notes, the model ledger and the old table renderers are removed. The skill text and the constitution snippet are rewritten, so refresh installed copies.
+
+**A new `report` command.** It says, without changing anything, which engines and profiles this host can run now.
+
+**Slow runs are no longer failed.** Replies, long prompts, model loads and waits have no time limit unless the caller sets one. This closes the known limit listed for 0.6.9.
+
+**Qualification admission.** A run is admitted when the kit prompt fits the usable window, with no fixed margin. A row's recorded request peak is reported and does not refuse a run.
+
+**Arc A770 video memory** is read from the driver where the monitor reports only a percentage.
+
+**The builder's boundary is tighter.** A tool call outside the seat is refused and the run continues. Symlinks the model made are left out of the patch, and `verify` refuses a patch that creates or retargets one. OpenCode does not start on a seat that holds project configuration. SGLang starts with its server key kept off command lines and out of the container log.
+
+**Profiles measured since 0.6.9**, all on `SUITE-1@2` with 3 of 3 counted coding stages and a 3/3 depth probe on each row's recorded run.
+
+| Profile | Window | VRAM after load | Decode at 8k (llama-benchy) | Reference exercises |
+|---|---|---|---|---|
+| Arc A770, Qwen3.8-27B IQ3_S, SYCL | 122,880 | 13.76 GiB | 13.0 tok/s | passed |
+| Arc A770, Qwen3.8-27B IQ3_S, Vulkan | 196,608 | 14.72 GiB | 6.4 tok/s | passed |
+| Arc Pro B70, Qwen3.8-27B Q6_K-OQ8, SYCL | 122,880 | 25.02 GiB | 22.8 tok/s | passed |
+| Arc Pro B70, Qwen3.8-27B Q6_K-QKV8-MTP, SYCL | 122,880 | 25.35 GiB | 22.5 tok/s | 2 of 3 |
+
+The A770 Vulkan row is slow: its counted stages took 1,092 to 6,361 s. An earlier run of the OQ8 row passed 2 of 3 counted stages, and its entry says so.
+
+Checked on a fresh checkout of the merged tree before the version bump, which changes only the version number: 1,793 tests passed, 6 skipped, and both self-tests passed.
+
+## 0.6.9
+
+**Qualification runs on its own.** `local-build.sh qualify` runs the screen, the speed, window, depth and memory measurements and the kit suite as a detached job that survives its caller, then writes a result and an exportable profile row. It covers llama.cpp, vLLM, SGLang and Strata. Runs are contained so that a memory runaway inside one is stopped. SGLang qualification was not exercised for this release.
+
+**Kit version 2 (`SUITE-1@2`).** Task and reference briefs no longer point at files the builder's seat does not hold, which could end a stage with an empty change. Rows measured on `SUITE-1@1` keep that label and are not compared with `SUITE-1@2` rows. A profile and its export show the kit version.
+
+**Managed Strata moves to v0.2.23.** The harness holds every configured engine argument, requires a stated VRAM reserve, and checks the running engine's command line against the config. A prepared config must now state `--vram-reserve-mib`; see the Arc Pro B70 recipe in `docs/OPERATING.md`.
+
+**Fixes to what a qualification records.** llama.cpp request sizes are read from real server logs. A vLLM or SGLang run can export without a host-buffer figure the engine does not print. An exported row carries only the benchmark's measurement options. A profile's request figures come from the counted stages only.
+
+**Profiles measured again on the Arc Pro B70 (32 GB), `SUITE-1@2`, all at a 122,880-token context.** Counted coding stages passed 3 of 3 on each row's recorded run. The 28.8 GiB cap is checked after load.
+
+| Profile | VRAM after load / peak | Decode during the kit | Reference exercises | Depth probe at 100k |
+|---|---|---|---|---|
+| Qwen3.8-Flash-Next IQ3_S, Strata | 26.98 / 27.21 GiB | 32.1 tok/s | passed | 3/3 |
+| Qwen3.8-27B UD-Q6_K, llama.cpp SYCL, no thinking cap | 24.32 / 24.59 GiB | 22.8 tok/s | passed | 3/3 |
+| Qwen3-Coder-30B int4, vLLM, gpu-memory-utilization 0.90 | 28.76 / 29.58 GiB (peak above the cap) | 19.5 tok/s | 0 of 3 | 2/3 |
+
+Repeat runs did not always pass every stage; the vLLM row states its own record over three runs.
+
+**Known limit.** The smoke, depth and sweep requests still carry time limits, so a slow engine can record a failed or missing check that says nothing about its work.
+
+Checked on a fresh checkout of the released tree: 1,535 tests passed, 6 skipped, and both self-tests passed.
+
+## 0.6.8
+
+Each engine is profiled with its own statistics switches, written down once in a table in the harness. A start applies them, refuses an extra flag that would defeat them (including the underscore spelling vLLM also accepts), and records on the profile row which switches it used and whether each took effect. If llama.cpp's verbosity switch is not confirmed, the four statistics that depend on it are written empty.
+
+The useful window of a profile no longer comes from a decode-speed rule. It is the served context, unless the operator sets a prefill limit with `A770B_ABSORB_MAX_S`, in which case it follows the measured time to first token at the 8k and far-end points of the window sweep. Decode speed is recorded and gates nothing. Profiles made before this release keep their old value and are read as made under the old rule.
+
+The README catalogue now names the depth or context behind every figure: speeds at 8k, the far-end speed at its own measured depth, and memory at the served context.
+
+Measured on a fresh checkout of the release commit: the full test suite passes (1,161 tests) and the harness self-test passes. The committed registry files are unchanged.
+
+## 0.6.7
+
+The reply limit follows the served context. It is half that window, and it is never above 32000. When the half is below 4096 and the window is at least 8192, the limit is 4096. A profile output token or an exported output token still wins. A 32768-token window still sends 16384. A 65536-token window sends 32000.
+
+A profile can now carry the peak request from a kit suite: the largest prompt, the largest completion, how many replies stopped for length, and the prefill and decode rates that suite already printed. A suite that measured none of those does not erase an existing record.
+
+No new server flags.
+
+Checked on a fresh checkout of bcad7d3: 1113 pytest tests passed, and the harness selftest passed.
+
+## 0.6.6
+
+A profile run whose OpenCode directory is not selected installs OpenCode 1.19.6 when PATH is not OpenCode 1, and does not grade the profile for that mismatch. An explicit directory is used as given. Doctor does not download.
+
+The linux x64 release asset checksum is 47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057. The archive has one regular file, named opencode. The extracted binary prints 1.19.6 and its `run --help` lists `--dir`. The linux arm64 asset checksum is 5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac.
+
+A fresh checkout of the change passed 1097 pytest tests and `tests/selftest.sh`.
+
+## 0.6.5
+
+A card run starts only on OpenCode 1.
+
+The qualified release is 1.19.6. `A770B_OPENCODE_BIN` selects that binary's directory. Empty means PATH. The gate refuses a binary that is not 1.x, or whose `run --help` has no standalone `--dir` token. `--directory` and `--dir=` do not count. The refusal names the selector and the qualified release. Bubblewrap's own `--dir` arguments stay.
+
+Argument, profile, and fit checks still refuse first. The gate runs before the card lock and before a server is attached or started, so OpenCode 2 cannot spend a card run. Ladder, sandbox, build, measure, and doctor use the same gate. Doctor reports the miss and continues.
+
+A fresh checkout of the change passed 1082 pytest tests and the harness selftest. No card run was started for this pin.
+
+## 0.6.4
+
+Harness bug fix.
+
+A bare GGUF task rung exported the model, context and KV type and left the card, mode and backend empty. The unmarked keep then accepted a server that had no live identity file, and the rung exited 3 before any stage ran.
+
+The keep now writes that identity or refuses the server. The check that refuses a server with no identity is unchanged. An empty card still fails closed after one reload.
+
+On an Arc A770, the same bare-GGUF stage was run again at context 16384 on llama.cpp SYCL build 12679. The unmarked start left no identity file. The rung then wrote one naming card a770, mode inference, backend sycl and profile candidate, and the serving selection was published as verified. Device plus KV buffers were 14869.56 MiB (14.521 GiB), under the 15.3 GiB cap. The stage was stopped after that check, so the suite is not a kit pass and no registry row was added.
+
+## 0.6.3
+
+A stopped run is no longer graded as a finished result. The capture is kept, the verifier does not run, and the stage is recorded as interrupted with quality unknown. The suite report refuses to publish that run as a profile.
+
+The harness records host RAM, swap, and cgroup limits separately from VRAM. Catalogue prefill and decode speeds are shown to one decimal place. The registry keeps the raw measurement.
+
+Stopping a run ends the leader and the recorded worker group. The watch that does that does not hold the card lock or the seat lock.
+
+## 0.6.2
+
+### Inkling 2 Mini on Arc Pro B70
+
+- Adds `inkling2-mini-iq4nl-vulkan`, using ggml-org IQ4_NL weights and llama.cpp b12602 Vulkan on Arc Pro B70. See the [operating guide](https://github.com/KanenasInGreece/a770-builder/blob/v0.6.2/docs/OPERATING.md) for the pinned artifacts and image recipe.
+- The 65,536-token configuration completed a 62,949-token context sweep at 86 prompt tokens/s and 6.8 generated tokens/s, peaking at 24.22 GiB. The separate 8,192-token throughput run measured 106.0 prompt tokens/s and 11.0 generated tokens/s.
+- Passed all counted coding stages, the design gate and all three reference checks at depth. Qualification applies to this Vulkan build and weight artifact. The evaluated Intel XPU vLLM build did not support Inkling 2 Mini's looped architecture.
+- The harness reserves reasoning headroom for depth checks independently of the speed measurement. The README explains how model, runtime and quantization are selected together for the builder.
+
+## 0.6.1
+
+### Strata on Intel Arc Pro B70
+
+- Added managed Strata serving, health, stop, HTTP benchmarks, and the profiling ladder. The skill uses a prepared config, verifies the selected Level Zero card, and ties the server to its recorded owner. The explicit attachment path remains available.
+- Added the `qwen38-flash-next-iq3s-strata` profile for ISTA-DASLab Qwen3.8-Flash-Next GSQ-RCO IQ3_S on Strata v0.2.17 with SYCL engine 0.1.63. The server used a 32,768-token context, int8 KV, and native suffix drafting at `--spec 2`.
+- The B70 measured 25.64 GiB after load and a 27.70 GiB pinned host mirror. Three 8,192-token benchmarks averaged 1,337 tok/s prefill and 28.7 tok/s decode. The context sweep reached 31,632 input tokens at 33.5 tok/s decode. The depth probe passed 2/3, and the coding kit passed all three counted stages.
+- Speculative decoding is qualified per model artifact, engine build, backend, and card. Published profiles record the settings used for their measurements.
+
+## 0.6.0
+
+Add the measured Intel Qwen3-Coder 30B-A3B INT4 AutoRound profile for one Arc Pro B70 with Intel LLM Scaler 1.5.
+
+- 101,024 tokens served, with the depth probe passing 2/3 near 100K.
+- At a 100,000-token prompt, llama-benchy measured 2,215 tok/s prefill and 19.42 tok/s decode.
+- 26.77 GiB after load and 27.59 GiB sampled peak VRAM.
+- 3/3 counted coding-kit stages and 0/3 public reference exercises.
+- Selects the GPTQ loader for the existing GPTQ-packed tensors through a runtime metadata override.
+
+The B70 model ledger records the pinned checkpoint revision, serving image, and qualification setup.
+
+## 0.5.10
+
+### Changes
+
+- Protect disposable suite seats before replacement and serialize seat and card ownership across suite, ladder, and standalone commands.
+- Bind serving cleanup to the container created by the invocation and keep ownership evidence when Docker cannot confirm cleanup.
+- Keep unavailable telemetry explicit. Associate grader and server evidence with the run that produced it, serialize registry updates, and preserve binary patches.
+- Make release publication retry the same version when the tag or GitHub release is pending.
+
+### Validation
+
+- 792 pytest tests passed.
+- The harness selftest and offline sandboxed kit selftest passed.
+- Shell syntax and Git whitespace checks passed.
+
+### Upgrade note
+
+A suite seat created before this release has no ownership nonce. Use a new seat path for the first run after upgrading, or move an existing seat aside after checking its contents. The harness refuses to replace directories it cannot identify as disposable.
+
 ## 0.5.9
 
 This release drops the compromised emSign ECC Root CA - G3 root from the server images and refuses uv and uvx older than 0.13.4. No card was remeasured and no speed changed.
