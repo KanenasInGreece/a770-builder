@@ -5,6 +5,23 @@
   "notes": "Every number is a measurement on the Arc A770 (llama.cpp Vulkan, -ub 512); docs/src/measurements.md holds their history. capability values are the model card's or the quantiser's own evaluation, named in capability_source. builder.env and the environment override any A770B_<NAME>_* value; the card reports what is served. useful_ctx is the largest depth at which decode stays above four tokens a second, taken from the 8k and far-end points by extending the time per token linearly, capped by the depth probe where one failed. Its rows were measured under the client's default temperature (0), before the profiles carried a sampling line. Rows are compared on their task numbers only within one instrument; the card's comparable_with lists them. engine and checkpoint name the serving stack and the file encoding; a GGUF quant is weights-only (activation_quant none — activations stay in the engine's working precision, which is not 4-bit local math) unless measured otherwise. kernel is omitted until the GPU vs CPU-like path is measured.",
   "profiles": {
     "qwen35-9b-q4km-vulkan": {
+      "artifact": {
+        "repo": "lmstudio-community/Qwen3.5-9B-GGUF",
+        "revision": "1379f25c6b505a3fc737bd7818cb09389cf807c1",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "Qwen3.5-9B-Q4_K_M.gguf",
+            "bytes": 5627044256,
+            "sha256": "cd76ec205963b3b33350093e6904d9de16c4e666fd104e1f632d25c7f15f2a13",
+            "local_path": "Qwen3.5-9B-Q4_K_M.gguf"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "llama-vulkan",
+        "build": "b10805"
+      },
       "task": "code-edit",
       "evidence": "T1 pass (sibling instrument): 11 tests green in 121 s",
       "model": "Qwen3.5-9B-Q4_K_M.gguf",
@@ -54,6 +71,23 @@
       "use_for": "Every ordinary change, tests from a specification, and a read up to about 64k. Reads exactly at 100k but takes eleven minutes to get there. Measured with no sampling line set, at the client's default temperature (0), before this registry carried one -- not the card's own recommended line."
     },
     "gemma4-8b-e4b-q4km-vulkan": {
+      "artifact": {
+        "repo": "lmstudio-community/gemma-4-E4B-it-GGUF",
+        "revision": "99210a71094c6aa8559f764e0cadedd7d89de94d",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "gemma-4-E4B-it-Q4_K_M.gguf",
+            "bytes": 5335291936,
+            "sha256": "0ffb122c8b6921f13cbc34186e052524d0b5803b17f4867b7197a561400b3770",
+            "local_path": "gemma-4-E4B-it-Q4_K_M.gguf"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "llama-vulkan",
+        "build": "b10805"
+      },
       "task": "code-edit",
       "evidence": "T1 partial (sibling instrument): green twice, partial once",
       "model": "gemma-4-E4B-it-Q4_K_M.gguf",
@@ -92,6 +126,23 @@
       "use_for": "The fast reader: a large file read cold in about four and a half minutes at 100k and precise questions about a passage deep in it. Not the profile for edits. Measured with no sampling line set, at the client's default temperature (0), before this registry carried one -- not the card's own recommended line."
     },
     "qwen38-27b-iq3xxs-vulkan": {
+      "artifact": {
+        "repo": "ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF",
+        "revision": "d562806dbafae37109975e970aae91b43e73b440",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "Qwen3.8-27B-GSQ-RCO-IQ3_XXS.gguf",
+            "bytes": 10094357632,
+            "sha256": "fdfcb6a29b11188956dfbfd904223588a6c1b77eb250c3e8a36e1bd269df91f7",
+            "local_path": "Qwen3.8-27B-GSQ-RCO-IQ3_XXS.gguf"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "llama-vulkan",
+        "build": "b10805"
+      },
       "task": "code-edit",
       "evidence": "T1 pass (sibling instrument): 5 tests green in 1,492 s",
       "model": "Qwen3.8-27B-GSQ-RCO-IQ3_XXS.gguf",
