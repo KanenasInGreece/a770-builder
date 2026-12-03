@@ -198,7 +198,7 @@ The row's `checkpoint`, `kernel` and `extra` fields give the pinned revision, th
 
 ### Qwen3.8-27B EXL3 4.00bpw on vLLM, B70 (`qwen38-27b-exl3-4bpw-vllm`)
 
-The pinned Intel vLLM image does not load this quantisation; serve uses the row's own `vllm_image`, which contains the EXL3 plugin. The chat template still emits a think tag with reasoning off, and those tokens are not capped.
+The pinned Intel vLLM image does not load this quantisation; the row names recipe `vllm-exl3`, so an installed `vllm-exl3` build is used ahead of its `vllm_image`, which contains the EXL3 plugin, and an exported `A770B_VLLM_IMAGE` still wins over both. The chat template still emits a think tag with reasoning off, and those tokens are not capped.
 
 ### Qwen3.8-Flash-Next EXL3 on SGLang, B70 (`flashnext`, `flashnext-ram24`)
 
