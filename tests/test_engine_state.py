@@ -1888,3 +1888,81 @@ def test_lock_owned_teardown_and_status_succeed_while_exec_fails_closed(
         assert "COMPOSE_CMD up" not in log_text, (cmd, log_text)
         assert "COMPOSE_CMD run" not in log_text, (cmd, log_text)
         assert "teardown-placeholder" not in log_text, (cmd, log_text)
+
+
+def test_engines_catalog_optional_metadata_validation():
+    base = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    assert engine_state.validate_engines_doc(base) == []
+
+    # default_tested must be non-empty string and present in tested_builds when present.
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["default_tested"] = ""
+    assert any("default_tested" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["default_tested"] = "b99999"
+    assert any("not in tested_builds" in e for e in engine_state.validate_engines_doc(doc))
+
+    # estimated_size_gb rejects bool, <= 0, non-finite, and non-numeric values.
+    for bad_size in (True, False, 0, -1, float("nan"), float("inf"), "4"):
+        doc = json.loads(json.dumps(base))
+        doc["recipes"]["vllm"]["estimated_size_gb"] = bad_size
+        assert any("estimated_size_gb" in e for e in engine_state.validate_engines_doc(doc)), bad_size
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm"]["estimated_size_gb"] = 12.5
+    assert engine_state.validate_engines_doc(doc) == []
+
+    # tested_builds validates build ids, commit hex, non-empty tag, and base_digest.
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["tested_builds"]["-bad"] = {"commit": "86b351fd6"}
+    assert any("tested_builds.-bad" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["tested_builds"]["b10805"]["commit"] = "not-hex"
+    assert any("tested_builds.b10805.commit" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["tested_builds"]["b11870"]["tag"] = "  "
+    assert any("tested_builds.b11870.tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-sycl"]["tested_builds"]["b11870"]["base_digest"] = "sha256:bad"
+    assert any("tested_builds.b11870.base_digest" in e for e in engine_state.validate_engines_doc(doc))
+
+
+def test_lock_build_optional_commit_and_local_tag_validation(tmp_path):
+    recipes = engine_state.known_recipes()
+    valid_doc = {
+        "schema": 1,
+        "recipes": {
+            "llama-vulkan": {
+                "active_build": "b12855",
+                "builds": {
+                    "b12855": {
+                        "channel": "latest",
+                        "built_at": "2026-12-01T00:00:00Z",
+                        "ca_refreshed": False,
+                        "image_id": DIGEST_A,
+                        "base_digest": DIGEST_B,
+                        "commit": "9a278b02b",
+                        "local_tag": "a770-builder/llama-vulkan:b12855",
+                    }
+                },
+            }
+        },
+        "accepted_engines": {},
+        "checks": {},
+    }
+    assert engine_state.validate_lock_doc(valid_doc, recipes=recipes) == []
+
+    for bad_commit in ("", "xyz1234", "abc", "a" * 41, None, 123):
+        doc = json.loads(json.dumps(valid_doc))
+        doc["recipes"]["llama-vulkan"]["builds"]["b12855"]["commit"] = bad_commit
+        assert any("commit" in e for e in engine_state.validate_lock_doc(doc, recipes=recipes)), bad_commit
+
+    for bad_tag in ("", "   ", None, 42):
+        doc = json.loads(json.dumps(valid_doc))
+        doc["recipes"]["llama-vulkan"]["builds"]["b12855"]["local_tag"] = bad_tag
+        assert any("local_tag" in e for e in engine_state.validate_lock_doc(doc, recipes=recipes)), bad_tag
+

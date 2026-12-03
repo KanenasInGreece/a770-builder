@@ -5,6 +5,7 @@
 #   reset [<worktree>]                                          discard everything in the seat that is not committed (ignored files too)
 #   serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
+#   engine list [--json] | build <recipe> [--build tested|latest|<n>] [--yes] [--plan] | update <recipe> [--yes] [--plan]   list, build, or update local engine images
 #   profiles [--name N]   the registry card (config/registry/<card>.<mode>.json) with the served values, for a caller choosing a profile
 #   menu              ready / also / the cold full slice as JSON, for a caller picking a row
 #   doctor            what this machine lacks to run the seat, one line per check; exit 1 when anything is missing
@@ -76,6 +77,8 @@ fi
 [ "${1:-}" != qualify ] || export A770B_DEFER_DATA_DIRS=1
 # report changes nothing: no data directories, and no bytecode cache from the python the loaders run.
 [ "${1:-}" != report ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+# engine defers data directory creation so read-only list/--plan/refused calls create nothing.
+[ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
 . "$A770B_PROJECT/harness/env.sh" || { [ "${1:-}" = "doctor" ] || exit 2; }; . "$A770B_PROJECT/harness/guard.sh"
 # shellcheck disable=SC1091
 . "$A770B_PROJECT/harness/serve_envelope.sh"
@@ -1082,6 +1085,7 @@ case "${1:-}" in
   menu) if [ -n "$A770B_PROFILES" ]; then python3 "$A770B_PROJECT/harness/profiles.py" menu --file "$A770B_PROFILES_FILE" --sidecar "$A770B_DATA/logs/live-backend.json" --pidfile "$A770B_DATA/logs/llamacpp-a770.pid"; else python3 "$A770B_PROJECT/harness/profiles.py" menu --card "${A770B_CARD:-}" --mode "$A770B_CARD_MODE"; fi ;;
   doctor) doctor ;;
   qualify) shift; exec bash "$A770B_PROJECT/harness/qualify.sh" "$@" ;;
+  engine) shift; exec python3 -B "$A770B_PROJECT/harness/engine_build.py" "$@" ;;
   stop)
     # A start still waiting for its model holds the card lock: ask it to end instead of taking the lock.
     if start_wait_stop; then
@@ -1775,6 +1779,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine list [--json] | build <recipe> [--build tested|latest|<n>] [--yes] [--plan] | update <recipe> [--yes] [--plan] | version | check-update" >&2; exit 2 ;;
 esac
 fi
