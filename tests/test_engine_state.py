@@ -1117,27 +1117,196 @@ def test_read_lock_allows_symlinked_data_dir_and_refuses_symlinked_lock_file(tmp
         engine_state.read_lock(dangling_dir, recipes=recipes)
 
 
-def test_resolve_image_rejects_mismatched_row_recipe(tmp_path):
-    with pytest.raises(
-        engine_state.EngineStateError,
-        match="recipe 'llama-vulkan' uses A770B_LLAMA_IMAGE, not A770B_VLLM_IMAGE for backend vllm",
-    ):
-        engine_state.resolve_image(
-            "vllm",
-            data_dir=tmp_path / "empty",
-            row_recipe="llama-vulkan",
-            env={},
-        )
+def _llama_family_lock(data_dir: Path) -> None:
+    """Install an active lock build for each llama.cpp recipe and both vLLM recipes."""
+    recipes = engine_state.known_recipes()
+    engine_state.update_lock(
+        data_dir,
+        lambda doc: {
+            **doc,
+            "recipes": {
+                "llama-vulkan": {
+                    "active_build": "vk",
+                    "builds": {
+                        "vk": {
+                            "channel": "tested",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": True,
+                            "image_id": DIGEST_A,
+                        }
+                    },
+                },
+                "llama-sycl": {
+                    "active_build": "sy",
+                    "builds": {
+                        "sy": {
+                            "channel": "tested",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": True,
+                            "image_id": DIGEST_B,
+                        }
+                    },
+                },
+                "vllm": {
+                    "active_build": "vl",
+                    "builds": {
+                        "vl": {
+                            "channel": "tested",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": True,
+                            "image_id": DIGEST_C,
+                        }
+                    },
+                },
+                "vllm-exl3": {
+                    "active_build": "ex",
+                    "builds": {
+                        "ex": {
+                            "channel": "tested",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": True,
+                            "image_id": DIGEST_D,
+                        }
+                    },
+                },
+            },
+        },
+        recipes=recipes,
+    )
 
-    with pytest.raises(
-        engine_state.EngineStateError,
-        match="recipe 'vllm-exl3' uses A770B_VLLM_IMAGE, not A770B_LLAMA_IMAGE for backend vulkan",
-    ):
-        engine_state.resolve_image(
-            "vulkan",
-            row_recipe="vllm-exl3",
-            env={},
-        )
+
+def test_resolve_image_uses_served_backend_when_row_recipe_differs(tmp_path):
+    data_dir = tmp_path / "data"
+    _llama_family_lock(data_dir)
+    env_file = tmp_path / "llama.env"
+    env_file.write_text(
+        "A770B_LLAMA_IMAGE='example.invalid/llama:legacy'\n", encoding="utf-8"
+    )
+
+    served_sycl = engine_state.resolve_image(
+        "sycl",
+        data_dir=data_dir,
+        row_recipe="llama-vulkan",
+        env={},
+    )
+    assert served_sycl["source"] == "lock"
+    assert served_sycl["image"] == DIGEST_B
+    assert served_sycl["recipe"] == "llama-sycl"
+    assert "llama-vulkan" in served_sycl["notice"]
+    assert "catalog backend vulkan" in served_sycl["notice"]
+    assert "served backend sycl" in served_sycl["notice"]
+
+    served_vulkan = engine_state.resolve_image(
+        "vulkan",
+        data_dir=data_dir,
+        row_recipe="llama-sycl",
+        env={},
+    )
+    assert served_vulkan["source"] == "lock"
+    assert served_vulkan["image"] == DIGEST_A
+    assert served_vulkan["recipe"] == "llama-vulkan"
+    assert "llama-sycl" in served_vulkan["notice"]
+    assert "catalog backend sycl" in served_vulkan["notice"]
+    assert "served backend vulkan" in served_vulkan["notice"]
+
+    matching_sycl = engine_state.resolve_image(
+        "sycl",
+        data_dir=data_dir,
+        row_recipe="llama-sycl",
+        env={},
+    )
+    assert matching_sycl["source"] == "lock"
+    assert matching_sycl["image"] == DIGEST_B
+    assert matching_sycl["recipe"] == "llama-sycl"
+    assert matching_sycl["notice"] == ""
+
+    matching_vulkan = engine_state.resolve_image(
+        "vulkan",
+        data_dir=data_dir,
+        row_recipe="llama-vulkan",
+        env={},
+    )
+    assert matching_vulkan["image"] == DIGEST_A
+    assert matching_vulkan["recipe"] == "llama-vulkan"
+    assert matching_vulkan["notice"] == ""
+
+    matching_exl3 = engine_state.resolve_image(
+        "vllm",
+        data_dir=data_dir,
+        row_recipe="vllm-exl3",
+        row_vllm_image="example.invalid/vllm:exl3-row",
+        env={},
+    )
+    assert matching_exl3["source"] == "lock"
+    assert matching_exl3["image"] == DIGEST_D
+    assert matching_exl3["recipe"] == "vllm-exl3"
+    assert matching_exl3["notice"] == ""
+
+    legacy = engine_state.resolve_image(
+        "sycl",
+        data_dir=tmp_path / "empty-data",
+        compose_env_file=env_file,
+        row_recipe="llama-vulkan",
+        env={},
+    )
+    assert legacy["source"] == "legacy"
+    assert legacy["image"] == "example.invalid/llama:legacy"
+    assert legacy["recipe"] == "llama-sycl"
+    assert "engine build llama-sycl" in legacy["notice"]
+    assert "llama-vulkan" in legacy["notice"]
+    assert "catalog backend vulkan" in legacy["notice"]
+
+    from_env = engine_state.resolve_image(
+        "sycl",
+        data_dir=data_dir,
+        row_recipe="llama-vulkan",
+        env={"A770B_LLAMA_IMAGE": "example.invalid/llama:env"},
+    )
+    assert from_env["source"] == "env"
+    assert from_env["image"] == "example.invalid/llama:env"
+    assert from_env["recipe"] == "llama-sycl"
+    assert "bypassing engine state" in from_env["notice"]
+    assert "llama-vulkan" in from_env["notice"]
+
+    isolated = engine_state.resolve_image(
+        "vllm",
+        data_dir=data_dir,
+        row_recipe="llama-vulkan",
+        row_vllm_image="example.invalid/vllm:row-pinned",
+        env={},
+    )
+    assert isolated["source"] == "row"
+    assert isolated["image"] == "example.invalid/vllm:row-pinned"
+    assert isolated["recipe"] == ""
+    assert "llama-vulkan" in isolated["notice"]
+    assert "catalog backend vulkan" in isolated["notice"]
+    assert "served backend vllm" in isolated["notice"]
+
+
+def test_resolve_image_ignores_row_recipe_for_another_image_var(tmp_path):
+    served_vllm = engine_state.resolve_image(
+        "vllm",
+        data_dir=tmp_path / "empty",
+        row_recipe="llama-vulkan",
+        env={},
+    )
+    assert served_vllm["recipe"] == "vllm"
+    assert served_vllm["image"] == ""
+    assert served_vllm["source"] == ""
+    assert "llama-vulkan" in served_vllm["notice"]
+    assert "catalog backend vulkan" in served_vllm["notice"]
+    assert "served backend vllm" in served_vllm["notice"]
+
+    served_vulkan = engine_state.resolve_image(
+        "vulkan",
+        row_recipe="vllm-exl3",
+        env={},
+    )
+    assert served_vulkan["recipe"] == "llama-vulkan"
+    assert served_vulkan["image"] == ""
+    assert "vllm-exl3" in served_vulkan["notice"]
+    assert "catalog backend vllm" in served_vulkan["notice"]
+    assert "served backend vulkan" in served_vulkan["notice"]
 
 
 def test_strict_json_rejects_duplicate_keys_nul_and_unpaired_surrogates(tmp_path):

@@ -27,6 +27,7 @@ The SGLang, vLLM-EXL3 and Strata recipes are covered by offline tests. A full bu
 
 ### Fixes
 
+- A profile recipe whose catalog backend is not the one being served is not used for the image. The serve uses that backend's own default, a pinned vLLM row still stays off the stock vLLM lock, and the notice names the row recipe and both backends.
 - `status`, `stop` and removal of another checkout's server work without the compose image pins being set.
 - The trust refresh reads certifi from the system Python when an image has no virtualenv.
 
