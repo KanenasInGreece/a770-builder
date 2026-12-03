@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from test_profiles import drop_engine_tested
+
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES_JSON = ROOT / "config" / "registry" / "a770.display.json"
 PROFILES_PY = ROOT / "harness" / "profiles.py"
@@ -46,6 +48,8 @@ def menu_registry(tmp_path: Path) -> tuple[Path, dict]:
     data = load_base()
     long_sycl = copy.deepcopy(data["profiles"]["qwen35-9b-q4km-vulkan"])
     long_sycl["backend"] = "sycl"
+    # A retargeted copy must not keep the shipped recipe.
+    drop_engine_tested(long_sycl)
     long_sycl["ctx"] = SYCL_CTX
     long_sycl["useful_ctx"] = SYCL_USEFUL_CTX
     long_sycl["speed"]["decode_tps"]["8k"] = SYCL_DECODE_8K
@@ -57,6 +61,7 @@ def menu_registry(tmp_path: Path) -> tuple[Path, dict]:
     other["category"] = "moe"
     other["weight_class"] = "4b"
     other["backend"] = "cuda"
+    drop_engine_tested(other)
     data["profiles"]["other"] = other
 
     path = write_json(tmp_path / "p.json", data)

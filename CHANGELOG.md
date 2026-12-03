@@ -23,6 +23,7 @@ The SGLang, vLLM-EXL3 and Strata recipes are covered by offline tests. A full bu
 - `image_options` is limited to an allow-list of container environment variables. A value you export yourself wins over the row.
 - Shipped rows now carry `artifact`: repository, revision, licence, and the hashes of the files that were checked. Every hashed file matched the publisher listing at that revision (an LFS object id, or the publisher git id for a small file), so no row is missing `artifact`. The Inkling row's licence is apache-2.0, the base model's; the GGUF card itself names none. The Flash-Next EXL3 rows use `qwen-community-1.0`. The Strata row's `artifact.prepare` names the pack that turns its two IQ3_S shards into the prepared config the row serves.
 - Those rows also carry `engine_tested`, except `flashnext` and `flashnext-ram24`, which omit it because no engine build was observed. Nothing was remeasured. The three B70 SYCL rows record llama.cpp `b12815` (commit `2a8bf0f`). A serve line `1 (2a8bf0f)` does not confirm that build number; `12815 (2a8bf0f)` does. Re-qualifying those three rows from the image they were measured on leaves `engine_tested` for the operator to fill in. The other llama.cpp rows match the `N (commit)` line their build prints.
+- A copy of a shipped row that is retargeted to another backend or engine must drop or change its `engine_tested`, or the registry check refuses it.
 
 ### Fixes
 

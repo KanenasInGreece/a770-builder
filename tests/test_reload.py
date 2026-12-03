@@ -158,6 +158,8 @@ def _registry_with_sycl(path: Path) -> Path:
     data = json.loads(PROFILES_JSON.read_text(encoding="utf-8"))
     row = copy.deepcopy(data["profiles"]["qwen35-9b-q4km-vulkan"])
     row["backend"] = "sycl"
+    # The copied recipe names vulkan, so a sycl row must not keep it.
+    row.pop("engine_tested", None)
     data["profiles"]["qwen35-9b-q4km-sycl"] = row
     path.write_text(json.dumps(data), encoding="utf-8")
     return path

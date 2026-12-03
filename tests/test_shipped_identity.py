@@ -100,6 +100,26 @@ SHALLOW_REFUSED = [
     "b70.inference.json:qwen38-27b-q6k-qkv8-mtp-sycl b12815 vs 1 (2a8bf0f)",
 ]
 
+# Named rows that must carry an artifact. A later registry row without the
+# optional key stays off this list, so the per-name check does not fail it.
+SHIPPED_ROWS = (
+    ("a770.display.json", "gemma4-8b-e4b-q4km-vulkan"),
+    ("a770.display.json", "qwen35-9b-q4km-vulkan"),
+    ("a770.display.json", "qwen38-27b-iq3xxs-vulkan"),
+    ("a770.inference.json", "qwen35-9b-q4km-vulkan"),
+    ("a770.inference.json", "qwen38-27b-iq3s-sycl"),
+    ("a770.inference.json", "qwen38-27b-iq3s-vulkan"),
+    ("b70.inference.json", "flashnext"),
+    ("b70.inference.json", "flashnext-ram24"),
+    ("b70.inference.json", "inkling2-mini-iq4nl-vulkan"),
+    ("b70.inference.json", "intel-qwen3-coder-30b-a3b-w4a16-vllm"),
+    ("b70.inference.json", "qwen38-27b-exl3-4bpw-vllm"),
+    ("b70.inference.json", "qwen38-27b-q6k-oq8-sycl"),
+    ("b70.inference.json", "qwen38-27b-q6k-qkv8-mtp-sycl"),
+    ("b70.inference.json", "qwen38-27b-udq6k-sycl"),
+    ("b70.inference.json", "qwen38-flash-next-iq3s-strata"),
+)
+
 
 def _shipped():
     rows = []
@@ -150,6 +170,12 @@ def test_directory_artifacts_have_no_local_path_and_strata_names_shards():
         assert all("local_path" not in item for item in artifact["files"])
 
 
+def test_named_rows_carry_an_artifact():
+    shipped = {(fname, name): prof for fname, name, prof in _shipped()}
+    for key in SHIPPED_ROWS:
+        assert "artifact" in shipped[key], f"{key[0]}:{key[1]}"
+
+
 def test_named_rows_match_the_recorded_engine():
     shipped = {(fname, name): prof for fname, name, prof in _shipped()}
     for key, expected in EXPECTED_ENGINE.items():
@@ -163,10 +189,10 @@ def test_named_rows_match_the_recorded_engine():
 def test_serve_build_line_confirms_llama_engine_tested():
     """Known limitation: the printed-build table cannot catch a wrong build.
 
-    The printed-build table mirrors the recorded data and is not evidence, so
-    it cannot catch a wrong build. Re-qualifying the three B70 SYCL rows from
-    the image they were measured on leaves engine_tested for the operator to
-    fill in: the matcher refuses `1 (2a8bf0f)` and accepts `12815 (2a8bf0f)`.
+    The printed-build table mirrors the recorded data and is not evidence.
+    Re-qualifying the three B70 SYCL rows from the image they were measured
+    on leaves engine_tested for the operator to fill in: the matcher refuses
+    `1 (2a8bf0f)` and accepts `12815 (2a8bf0f)`.
     """
     refused = []
     for (fname, name), tested in EXPECTED_ENGINE.items():
