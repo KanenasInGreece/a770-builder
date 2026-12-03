@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tarfile
 import threading
 
 import pytest
@@ -314,11 +316,14 @@ if args and args[0] == "run":
     sys.exit(0)
 
 if args and args[0] == "create":
-    ref = ""
-    for a in args[1:]:
-        if not a.startswith("-"):
-            ref = a
-            break
+    if "--network=none" not in args or "--pull=never" not in args:
+        print("create requires --network=none and --pull=never", file=sys.stderr)
+        sys.exit(1)
+    positional = [a for a in args[1:] if not a.startswith("-")]
+    if len(positional) < 2:
+        print("create requires an image and a command", file=sys.stderr)
+        sys.exit(1)
+    ref = positional[0]
     img_id, _meta = resolve_local(ref)
     if not img_id:
         print(f"Error: No such image: {{ref}}", file=sys.stderr)
@@ -408,9 +413,15 @@ def test_1_engine_list_strictly_offline_and_fail_closed(tmp_path: Path):
         "sglang",
         "strata",
     }
-    for name in ("llama-vulkan", "llama-sycl", "vllm", "vllm-exl3", "sglang"):
+    for name in (
+        "llama-vulkan",
+        "llama-sycl",
+        "vllm",
+        "vllm-exl3",
+        "sglang",
+        "strata",
+    ):
         assert doc["recipes"][name]["build_supported"] is True
-    assert doc["recipes"]["strata"]["build_supported"] is False
 
     # Populate valid lock + legacy compose env pin in isolated project copy.
     proj = tmp_path / "proj"
@@ -1049,7 +1060,7 @@ def test_10_engine_update_upgrades_and_preserves_prior_builds(tmp_path: Path):
     assert entry["builds"]["b12900"]["image_id"] == DIGEST_3
 
 
-@pytest.mark.parametrize("recipe", ["strata", "unknown-engine"])
+@pytest.mark.parametrize("recipe", ["unknown-engine"])
 @pytest.mark.parametrize("subcmd", ["build", "update"])
 def test_11_deferred_byo_and_unknown_recipes_fail_closed(tmp_path: Path, recipe: str, subcmd: str):
     bin_dir, log_path, _, _ = _setup_fake_docker(tmp_path)
@@ -1560,7 +1571,7 @@ def test_corrupt_lock_with_yes_aborts_before_docker_git_or_http(
 
 
 def test_dockerfile_path_escaping_source_tree_is_refused(tmp_path: Path):
-    """A catalog path of `..` is rejected by schema; a committed symlink still escapes."""
+    """Schema rejects a `..` dockerfile path. A committed symlink can still escape."""
     outside = tmp_path / "outside.Dockerfile"
     outside.write_text("FROM scratch\n", encoding="utf-8")
     work = tmp_path / "git-work"
@@ -2064,7 +2075,13 @@ def test_sglang_build_stages_overlay_and_keeps_byo_precedence(tmp_path: Path):
 
     calls = _docker_calls(log_path)
     assert any("SYCL_TARGET=spir64" in " ".join(call) for call in calls)
-    assert any(call[:1] == ["create"] for call in calls)
+    assert any(
+        call[0] == "create"
+        and "--network=none" in call
+        and "--pull=never" in call
+        and "/bin/true" in call
+        for call in calls
+    )
     assert any(
         call[:1] == ["cp"] and any(":/opt/sglang-overlay/." in arg for arg in call)
         for call in calls
@@ -2213,7 +2230,7 @@ def test_host_checkout_list_does_not_call_docker(tmp_path: Path):
     assert listed.returncode == 0, listed.stderr
     doc = json.loads(listed.stdout)
     strata = doc["recipes"]["strata"]
-    assert strata["build_supported"] is False
+    assert strata["build_supported"] is True
     assert strata["active_present"] is True
     assert _docker_calls(log_path) == []
     human = _run_engine(env, "list")
@@ -2228,3 +2245,310 @@ def test_host_checkout_list_does_not_call_docker(tmp_path: Path):
     assert missing.returncode == 0, missing.stderr
     assert "missing locally" in missing.stdout
     assert _docker_calls(log_path) == []
+
+
+def _gz_tar(members: list[tuple[str, str, bytes | str]]) -> bytes:
+    """Pack file or symlink members so a strata test can serve a known archive."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as handle:
+        for name, kind, payload in members:
+            info = tarfile.TarInfo(name)
+            if kind == "file":
+                data = payload if isinstance(payload, bytes) else payload.encode()
+                info.size = len(data)
+                info.mode = 0o755
+                info.type = tarfile.REGTYPE
+                handle.addfile(info, io.BytesIO(data))
+            elif kind == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = str(payload)
+                info.mode = 0o777
+                handle.addfile(info)
+            else:
+                raise AssertionError(kind)
+    return buf.getvalue()
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_strata_pinned_host_install_without_docker(tmp_path: Path):
+    """Install from a local git repo and HTTPS archive, with no Docker on PATH."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl CLI required for local TLS ThreadingHTTPServer test")
+
+    bare, commit = _create_bare_repo(
+        tmp_path,
+        "strata-src",
+        {
+            "terminal/serve/server.py": "print('ok')\n",
+            "terminal/requirements.txt": "# offline fixture\n",
+        },
+    )
+    engine_bytes = b"strata-engine-bytes-v1\n"
+    sibling = b"sibling-lib\n"
+    good = _gz_tar(
+        [
+            ("rel-prefix/libsibling.so", "file", sibling),
+            ("rel-prefix/strata", "file", engine_bytes),
+            ("rel-prefix/libalias.so", "symlink", "libsibling.so"),
+        ]
+    )
+    traversal = _gz_tar(
+        [("../strata-escaped-marker", "file", b"nope\n")]
+    )
+    link_escape = _gz_tar(
+        [
+            ("rel-prefix/strata", "file", engine_bytes),
+            ("rel-prefix/escape", "symlink", "../../strata-link-escaped"),
+        ]
+    )
+    two_bins = _gz_tar(
+        [
+            ("a/strata", "file", b"one\n"),
+            ("b/strata", "file", b"two\n"),
+        ]
+    )
+    blobs = {
+        "/good.tar.gz": good,
+        "/traversal.tar.gz": traversal,
+        "/link-escape.tar.gz": link_escape,
+        "/two.tar.gz": two_bins,
+    }
+    hits = {"n": 0}
+    cert_file = tmp_path / "cert.pem"
+    key_file = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key_file), "-out", str(cert_file), "-days", "1",
+            "-subj", "/CN=127.0.0.1",
+            "-addext", "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):  # noqa: N802
+            hits["n"] += 1
+            body = blobs.get(self.path)
+            if body is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"https://127.0.0.1:{port}"
+        engine_sha = _sha256(engine_bytes)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        uv_log = tmp_path / "uv.log"
+        _write_exec(
+            bin_dir / "uv",
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$@\" >> {str(uv_log)!r}\n"
+            "printf 'PYTHONDONTWRITEBYTECODE=%s\\n' "
+            "\"${PYTHONDONTWRITEBYTECODE:-}\" >> "
+            f"{str(uv_log)!r}\n"
+            "exit 0\n",
+        )
+        env = _clean_env(tmp_path, bin_dir)
+        env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+        env["A770B_DOCKER"] = str(tmp_path / "missing-docker")
+        env["SSL_CERT_FILE"] = str(cert_file)
+        data = Path(env["A770B_DATA"])
+
+        def _catalog(path: str, asset_sha: str, binary_sha: str) -> None:
+            engines = _write_catalog(
+                tmp_path,
+                lambda cat: cat["recipes"]["strata"]["upstream"].update(
+                    {
+                        "repo": f"file://{bare}",
+                        "commit": commit,
+                        "engine_asset_url": f"{base}{path}",
+                        "engine_asset_sha256": asset_sha,
+                        "engine_sha256": binary_sha,
+                    }
+                ),
+            )
+            env["A770B_ENGINES_FILE"] = str(engines)
+
+        _catalog("/good.tar.gz", _sha256(good), engine_sha)
+        install = data / "engines" / "strata" / "v0.2.23"
+        planned = _run_engine(env, "build", "strata", "--plan")
+        assert planned.returncode == 0, planned.stderr
+        for needle in (
+            f"file://{bare}",
+            commit,
+            f"{base}/good.tar.gz",
+            _sha256(good),
+            str(install),
+            f"{install}/venv",
+            "engines.lock.json",
+            "~1 GB",
+            "libze1",
+            "libze-intel-gpu1",
+        ):
+            assert needle in planned.stdout, needle
+        assert "GiB" not in planned.stdout
+        assert "refresh-ca.Dockerfile" not in planned.stdout
+        assert not data.exists()
+        assert hits["n"] == 0
+
+        refused = _run_engine(env, "build", "strata")
+        assert refused.returncode == 2
+        assert "--yes" in refused.stderr
+        assert not data.exists()
+        assert hits["n"] == 0
+
+        for bad in ("latest", "a" * 40):
+            rejected = _run_engine(env, "build", "strata", "--build", bad, "--yes")
+            assert rejected.returncode == 2, rejected.stdout + rejected.stderr
+            assert "pinned to v0.2.23" in rejected.stderr
+            assert commit in rejected.stderr
+            assert "A770B_STRATA_ROOT" in rejected.stderr
+            assert "A770B_STRATA_PYTHON" in rejected.stderr
+            assert "A770B_STRATA_ENGINE_SHA256" in rejected.stderr
+            assert not data.exists()
+        assert hits["n"] == 0
+
+        def _failed(path: str, asset_sha: str, binary_sha: str):
+            before = hits["n"]
+            _catalog(path, asset_sha, binary_sha)
+            result = _run_engine(env, "build", "strata", "--yes")
+            assert result.returncode == 2, result.stdout + result.stderr
+            assert hits["n"] == before + 1
+            assert not install.exists()
+            assert not list(data.rglob(".tmp-*"))
+            assert list(tmp_path.rglob("strata-escaped-marker")) == []
+            assert list(tmp_path.rglob("strata-link-escaped")) == []
+            return result
+
+        asset_fail = _failed("/good.tar.gz", "a" * 64, engine_sha)
+        assert "engine asset sha256" in asset_fail.stderr
+        escaped = _failed("/traversal.tar.gz", _sha256(traversal), engine_sha)
+        assert "escapes" in escaped.stderr
+        linked = _failed("/link-escape.tar.gz", _sha256(link_escape), engine_sha)
+        assert "escapes" in linked.stderr
+        several = _failed("/two.tar.gz", _sha256(two_bins), engine_sha)
+        assert "exactly one" in several.stderr
+        binary_fail = _failed("/good.tar.gz", _sha256(good), "b" * 64)
+        assert "engine binary sha256" in binary_fail.stderr
+
+        _catalog("/good.tar.gz", _sha256(good), engine_sha)
+        built = _run_engine(env, "build", "strata", "--build", commit, "--yes")
+        assert built.returncode == 0, built.stdout + built.stderr
+        assert "A770B_STRATA_ROOT" in built.stdout
+        assert "A770B_STRATA_PYTHON" in built.stdout
+        assert "A770B_STRATA_ENGINE_SHA256" in built.stdout
+        assert "libze1" in built.stdout
+        assert "libze-intel-gpu1" in built.stdout
+        checkout = install / "src"
+        binary = install / "engine" / "rel-prefix" / "strata"
+        sibling_path = binary.parent / "libsibling.so"
+        alias = binary.parent / "libalias.so"
+        python_bin = install / "venv" / "bin" / "python"
+        assert (checkout / "terminal" / "serve" / "server.py").is_file()
+        assert binary.is_file() and not binary.is_symlink()
+        assert binary.stat().st_mode & 0o111
+        assert sibling_path.is_file()
+        assert alias.is_symlink()
+        assert python_bin.is_file() and os.access(python_bin, os.X_OK)
+        assert install / "src" not in python_bin.parents
+        status = subprocess.run(
+            [
+                "git", "-C", str(checkout), "status", "--porcelain",
+                "--untracked-files=normal", "--", "terminal",
+            ],
+            check=True, capture_output=True, text=True,
+        )
+        assert status.stdout == ""
+        head = subprocess.check_output(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True
+        ).strip()
+        assert head == commit
+        uv_text = uv_log.read_text(encoding="utf-8")
+        assert "pip" in uv_text and "install" in uv_text
+        assert str(checkout / "terminal" / "requirements.txt") in uv_text
+        assert "-e" not in uv_text.split()
+        assert "--editable" not in uv_text.split()
+        assert "PYTHONDONTWRITEBYTECODE=1" in uv_text
+
+        recipes = engine_state.known_recipes(env["A770B_ENGINES_FILE"])
+        lock = engine_state.read_lock(data, recipes=recipes)
+        assert lock is not None
+        entry = lock["recipes"]["strata"]
+        assert entry["active_build"] == "v0.2.23"
+        meta = entry["builds"]["v0.2.23"]
+        assert meta["channel"] == "tested"
+        assert meta["ca_refreshed"] is False
+        assert meta["commit"] == commit
+        assert meta["engine_version"] == "0.1.69"
+        assert meta["engine_asset_sha256"] == _sha256(good)
+        assert meta["engine_sha256"] == engine_sha
+        assert meta["checkout_dir"] == str(checkout)
+        assert meta["python_bin"] == str(python_bin)
+        assert meta["engine_bin"] == str(binary)
+        assert "image_id" not in meta
+        built_at = meta["built_at"]
+
+        listed = _run_engine(env, "list", "--json")
+        assert listed.returncode == 0, listed.stderr
+        summary = json.loads(listed.stdout)
+        assert summary["recipes"]["strata"]["build_supported"] is True
+        assert summary["recipes"]["strata"]["active_present"] is True
+        assert summary["docker_available"] is False
+        human = _run_engine(env, "list")
+        assert "present" in human.stdout
+        assert engine_sha[:12] in human.stdout
+        assert str(checkout) in human.stdout
+
+        hits_after = hits["n"]
+        same = _run_engine(env, "update", "strata", "--yes")
+        assert same.returncode == 0, same.stdout + same.stderr
+        assert "✓ strata is already up to date" in same.stdout
+        assert hits["n"] == hits_after
+        lock = engine_state.read_lock(data, recipes=recipes)
+        assert lock is not None
+        assert lock["recipes"]["strata"]["builds"]["v0.2.23"]["built_at"] == built_at
+
+        binary.write_bytes(engine_bytes + b"tampered\n")
+        repaired = _run_engine(env, "update", "strata", "--yes")
+        assert repaired.returncode == 0, repaired.stdout + repaired.stderr
+        assert hits["n"] == hits_after + 1
+        assert binary.read_bytes() == engine_bytes
+        assert _sha256(binary.read_bytes()) == engine_sha
+
+        hits_after = hits["n"]
+        binary.unlink()
+        restored = _run_engine(env, "update", "strata", "--yes")
+        assert restored.returncode == 0, restored.stdout + restored.stderr
+        assert hits["n"] == hits_after + 1
+        assert binary.is_file()
+
+        hits_after = hits["n"]
+        (data / "engines.lock.json").write_text("{corrupt", encoding="utf-8")
+        corrupt = _run_engine(env, "update", "strata", "--yes")
+        assert corrupt.returncode == 2
+        assert "engines.lock.json" in corrupt.stderr
+        assert hits["n"] == hits_after
+        assert binary.is_file()
+    finally:
+        server.shutdown()
+        server.server_close()

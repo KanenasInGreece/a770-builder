@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build, pull, verify, and list local engine images for supported recipes.
+"""Build, pull, verify, and list llama-vulkan, llama-sycl, vllm,
+vllm-exl3, sglang, and a host checkout of strata.
 
-Implements `local-build.sh engine list|build|update` for `llama-vulkan`, `llama-sycl`,
-stock `vllm`, `vllm-exl3`, and `sglang`. Pulls are digest-only, source builds pin
-external bases, and `serve_compose.sh gate` runs before `$A770B_DATA/engines.lock.json`
-changes. `strata` stays bring-your-own until its host install is wired.
+Image pulls are digest-only, source builds pin external bases, the CA gate
+runs before an image recipe changes engines.lock.json, and strata checks
+its checkout and archive on the host without Docker.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
+import hmac
+import inspect
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 from typing import Any
 import urllib.error
@@ -41,6 +44,7 @@ SUPPORTED_BUILD_RECIPES = {
     "vllm",
     "vllm-exl3",
     "sglang",
+    "strata",
 }
 BUILD_ID_RE = engine_state.BUILD_ID_RE
 COMMIT_RE = engine_state.COMMIT_RE
@@ -81,6 +85,10 @@ _MANIFEST_ACCEPT = ", ".join(
 _REGISTRY_TIMEOUT_S = 20.0
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 _MAX_TOKEN_BYTES = 1024 * 1024
+# SHA-256 is updated in 1 MiB reads. The engine archive is refused past 1 GiB
+# so a wrong URL cannot fill the disk before the digest is checked.
+_HASH_CHUNK_BYTES = 1024 * 1024
+_MAX_ENGINE_ASSET_BYTES = 1024 * 1024 * 1024
 _EMSIG_GATE_MARKER = "still trusts the compromised emSign ECC Root CA - G3 root"
 
 _MODERN_VER_RE = re.compile(
@@ -126,12 +134,16 @@ class BuildPlan:
     requested_build_id: str | None
     fallback_tag: str | None
     estimated_size_gb: int | float | None
-    local_tag_prefix: str
+    local_tag_prefix: str | None
     lock_path: Path
     base_ref: str | None = None
     offload_commit: str | None = None
     offload_repo: str | None = None
     sycl_target: str | None = None
+    asset_url: str | None = None
+    asset_sha256: str | None = None
+    install_dir: str | None = None
+    host_note: str | None = None
 
 
 def _project_root(
@@ -1033,10 +1045,10 @@ def _clone_pinned_commit(
     src_dir: Path,
     env: Mapping[str, str],
 ) -> str:
-    """Clone `repo_url` and detach `commit`. Return the full lowercase HEAD.
+    """Clone `repo_url`, detach `commit`, and return the full lowercase HEAD.
 
-    A missing commit is fetched with `--depth 1` and checked out from FETCH_HEAD.
-    HEAD must start with the requested commit so a moved branch cannot substitute.
+    A missing commit is fetched at `--depth 1` from FETCH_HEAD, and HEAD must
+    start with the requested commit so a moved branch cannot substitute.
     """
     clone_res = _run(
         [
@@ -1475,9 +1487,9 @@ def _run_docker_build(
 def _sglang_dockerfile(pinned_from: str) -> str:
     """One image: trellis-serve on the digest-pinned base, then the offload kernels.
 
-    The trees are copied. The build does not fetch. `--sycl-target` becomes
-    N108_TARGETS for build_sycl.sh only; moe-a8/build.sh keeps its own spir64.
-    Compose sets the process environment, so this file has no entrypoint.
+    The trees are copied and the build does not fetch. `--sycl-target` is
+    N108_TARGETS for build_sycl.sh only, moe-a8/build.sh keeps spir64, and
+    Compose sets the environment, so this file has no entrypoint.
     """
     if not PINNED_REF_RE.fullmatch(pinned_from):
         raise EngineBuildError(f"sglang base is not digest-pinned: {pinned_from!r}")
@@ -1885,7 +1897,11 @@ def _stage_sglang_overlay(
     image_id: str,
     build_id: str,
 ) -> str:
-    """Copy `/opt/sglang-overlay` out of `image_id` and publish it under the data dir."""
+    """Copy `/opt/sglang-overlay` out of `image_id` and publish it under the data dir.
+
+    `docker create` passes `--network=none --pull=never` and `/bin/true` so the
+    copy cannot dial out, and an image with no default command still creates.
+    """
     parent = data_dir / "engines" / "sglang"
     final = parent / build_id
     stage = parent / f".tmp-{os.getpid()}-{build_id}"
@@ -1900,7 +1916,16 @@ def _stage_sglang_overlay(
     promoted = False
     cid = ""
     try:
-        created = _run([docker_exe, "create", image_id])
+        created = _run(
+            [
+                docker_exe,
+                "create",
+                "--network=none",
+                "--pull=never",
+                image_id,
+                "/bin/true",
+            ]
+        )
         cid = created.stdout.strip()
         if (
             created.returncode != 0
@@ -2164,6 +2189,576 @@ def _update_sglang(
     )
 
 
+def _host_requirements_note(rec: Mapping[str, Any]) -> str:
+    """Join catalog host requirements, which name the Level Zero packages."""
+    reqs = rec.get("host_requirements")
+    if isinstance(reqs, list):
+        text = "; ".join(item for item in reqs if isinstance(item, str) and item.strip())
+        if text:
+            return text
+    return "Host Intel Level Zero runtime (libze1, libze-intel-gpu1)"
+
+
+def _strata_target_allowed(
+    build_arg: str | None,
+    version: str,
+    commit: str,
+    default_tested: str,
+) -> bool:
+    """True for the pinned release only. `latest` and other commits are not."""
+    if build_arg is None or build_arg in ("tested", version, default_tested):
+        return True
+    return build_arg.lower() == commit.lower()
+
+
+def _plan_strata(
+    recipe: str,
+    rec: Mapping[str, Any],
+    *,
+    build_arg: str | None,
+    data_dir: Path,
+    subcommand: str,
+) -> BuildPlan:
+    """Plan the pinned host checkout. Any other target is refused first.
+
+    Strata has no image, so the plan names the archive and install paths
+    instead of a tag or a CA refresh.
+    """
+    upstream = rec["upstream"]
+    version = _need_str(upstream, "version", "upstream")
+    commit = _need_str(upstream, "commit", "upstream")
+    default_tested = _need_str(rec, "default_tested", recipe)
+    if not _strata_target_allowed(build_arg, version, commit, default_tested):
+        raise EngineBuildError(
+            f"Strata is pinned to {version} ({commit}) for this round; "
+            f"refusing --build {build_arg!r}. Bring your own checkout with "
+            "A770B_STRATA_ROOT, A770B_STRATA_PYTHON, and "
+            "A770B_STRATA_ENGINE_SHA256."
+        )
+    install = data_dir / "engines" / "strata" / version
+    action = "host checkout of pinned commit"
+    if subcommand == "update":
+        action += " (no-op when the active build matches these pins)"
+    return replace(
+        _plan_common(
+            rec,
+            subcommand=subcommand,
+            recipe=recipe,
+            channel="tested",
+            target=version,
+            action=action,
+            upstream_ref=_source_repo_url(upstream),
+            commit=commit,
+            requested_build_id=version,
+            data_dir=data_dir,
+        ),
+        asset_url=_need_str(upstream, "engine_asset_url", "upstream"),
+        asset_sha256=_need_str(upstream, "engine_asset_sha256", "upstream"),
+        install_dir=str(install),
+        host_note=_host_requirements_note(rec),
+    )
+
+
+def _format_strata_plan(plan: BuildPlan, size_str: str) -> str:
+    """Show the host pins. Strata does not pull an image or refresh CA trust."""
+    return "\n".join(
+        [
+            f"Engine {plan.subcommand} plan:",
+            f"  recipe:          {plan.recipe}",
+            f"  channel:         {plan.channel}",
+            f"  target:          {plan.target}",
+            f"  action:          {plan.action}",
+            f"  upstream_repo:   {plan.upstream_ref}",
+            f"  commit:          {plan.commit}",
+            f"  engine_asset:    {plan.asset_url}",
+            f"  engine_asset_sha256: {plan.asset_sha256}",
+            f"  install_dir:     {plan.install_dir}",
+            f"  venv:            {plan.install_dir}/venv",
+            f"  estimated_size:  {size_str}",
+            f"  host_requirements: {plan.host_note}",
+            f"  lock_path:       {plan.lock_path}",
+        ]
+    )
+
+
+def _sha256_file(path: Path) -> str:
+    """Hash a regular file. A symlink is refused so the digest is of that path."""
+    if path.is_symlink() or not path.is_file():
+        raise EngineBuildError(f"refusing to hash non-regular file {path}")
+    hasher = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(_HASH_CHUNK_BYTES), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def _download_https_file(url: str, dest: Path) -> str:
+    """Stream an HTTPS body to `dest` and return its SHA-256.
+
+    The opener rejects a non-HTTPS redirect. The read stops past 1 GiB so the
+    digest check cannot be skipped by a huge response.
+    """
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise EngineBuildError(f"refusing non-HTTPS engine asset {url!r}")
+    opener = _build_https_opener()
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "a770-builder/1"},
+        method="GET",
+    )
+    hasher = hashlib.sha256()
+    total = 0
+    try:
+        with opener.open(req, timeout=_REGISTRY_TIMEOUT_S) as resp:
+            with dest.open("wb") as handle:
+                while True:
+                    chunk = resp.read(_HASH_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > _MAX_ENGINE_ASSET_BYTES:
+                        raise EngineBuildError(
+                            "engine asset exceeded "
+                            f"{_MAX_ENGINE_ASSET_BYTES} byte limit"
+                        )
+                    hasher.update(chunk)
+                    handle.write(chunk)
+    except EngineBuildError:
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise EngineBuildError(f"engine asset download failed: {exc}") from exc
+    return hasher.hexdigest()
+
+
+def _tar_destination(root: Path, name: str) -> Path:
+    """Return `root / name` or refuse an absolute path or a `..` segment."""
+    if not name or "\0" in name:
+        raise EngineBuildError(f"refusing tar member {name!r}")
+    if name.startswith("/") or name.startswith(os.sep):
+        raise EngineBuildError(f"refusing absolute tar member {name!r}")
+    parts: list[str] = []
+    for part in name.replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise EngineBuildError(f"refusing tar member that escapes: {name!r}")
+        parts.append(part)
+    if not parts:
+        raise EngineBuildError(f"refusing tar member {name!r}")
+    dest = root.joinpath(*parts)
+    if dest != root and root not in dest.parents:
+        raise EngineBuildError(f"refusing tar member that escapes: {name!r}")
+    return dest
+
+
+def _link_stays_inside(root: Path, member: tarfile.TarInfo) -> None:
+    """Refuse a symlink or hardlink whose target leaves `root`.
+
+    A relative symlink is resolved from the member's directory, the same way
+    extraction does, so a target that stays inside keeps working.
+    """
+    link = member.linkname or ""
+    if not link or "\0" in link or link.startswith("/") or link.startswith(os.sep):
+        raise EngineBuildError(
+            f"refusing tar link {member.name!r} -> {link!r}"
+        )
+    if member.issym():
+        current = _tar_destination(root, member.name).parent
+    else:
+        current = root
+    for part in link.replace("\\", "/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if current == root or (current != root and root not in current.parents):
+                raise EngineBuildError(
+                    f"refusing tar link that escapes {member.name!r} -> {link!r}"
+                )
+            current = current.parent
+            continue
+        current = current / part
+    if current != root and root not in current.parents:
+        raise EngineBuildError(
+            f"refusing tar link that escapes {member.name!r} -> {link!r}"
+        )
+
+
+def _check_tar_member(root: Path, member: tarfile.TarInfo) -> None:
+    """Refuse a member that is special, absolute, or linked outside `root`."""
+    _tar_destination(root, member.name)
+    if member.issym() or member.islnk():
+        _link_stays_inside(root, member)
+        return
+    if member.isdir() or member.isreg():
+        return
+    raise EngineBuildError(f"refusing special tar member {member.name!r}")
+
+
+def _extract_engine_archive(archive: Path, dest: Path) -> None:
+    """Extract `archive` into `dest` after every member has been checked.
+
+    `filter="data"` is passed when this Python has it, so special files and
+    links that leave `dest` are refused again at extraction time.
+    """
+    dest.mkdir()
+    try:
+        with tarfile.open(archive, "r:gz") as handle:
+            members = handle.getmembers()
+            for member in members:
+                _check_tar_member(dest, member)
+            if "filter" in inspect.signature(handle.extractall).parameters:
+                handle.extractall(dest, members=members, filter="data")
+            else:
+                handle.extractall(dest, members=members)
+    except EngineBuildError:
+        raise
+    except (tarfile.TarError, OSError) as exc:
+        raise EngineBuildError(f"refusing engine archive: {exc}") from exc
+
+
+def _find_engine_binary(root: Path) -> Path:
+    """Return the one regular file named `strata`, leaving its siblings in place.
+
+    The archive prefix is not fixed, so the tree is searched: a symlink named
+    `strata` does not count, and zero or several matches fail closed.
+    """
+    found: list[Path] = []
+    for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
+        if "strata" not in filenames:
+            continue
+        path = Path(dirpath) / "strata"
+        if path.is_symlink() or not path.is_file():
+            continue
+        found.append(path)
+    if len(found) != 1:
+        raise EngineBuildError(
+            f"expected exactly one regular file named strata under {root}, "
+            f"found {len(found)}"
+        )
+    binary = found[0]
+    binary.chmod(binary.stat().st_mode | 0o755)
+    if not os.access(binary, os.X_OK):
+        raise EngineBuildError(f"engine binary is not executable: {binary}")
+    return binary
+
+
+def _require_clean_terminal(
+    git_exe: str,
+    checkout: Path,
+    env: Mapping[str, str],
+) -> None:
+    """Require the clean terminal tree `source_inputs` will later accept.
+
+    `git status -- terminal` must be empty and `terminal/serve/server.py` must
+    be a file, matching the seat's checkout contract.
+    """
+    res = _run(
+        [
+            git_exe,
+            *GIT_SAFE_FLAGS,
+            "-C",
+            str(checkout),
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--",
+            "terminal",
+        ],
+        env=env,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip()
+        raise EngineBuildError(f"git status of terminal failed: {detail}")
+    dirty = res.stdout.strip()
+    if dirty:
+        raise EngineBuildError(f"Strata terminal checkout is not clean: {dirty}")
+    server = checkout / "terminal" / "serve" / "server.py"
+    if server.is_symlink() or not server.is_file():
+        raise EngineBuildError("Strata checkout is missing terminal/serve/server.py")
+
+
+def _install_strata_requirements(
+    checkout: Path,
+    venv_dir: Path,
+    env: Mapping[str, str],
+) -> Path:
+    """Create the venv at its final path and install `terminal/requirements.txt`.
+
+    `uv pip install --python` is used when `uv` is on PATH, otherwise the venv
+    pip, and the install is never editable so it cannot write into the checkout.
+    """
+    if venv_dir.is_symlink() or (venv_dir.exists() and not venv_dir.is_dir()):
+        raise EngineBuildError(f"refusing unexpected venv path {venv_dir}")
+    if venv_dir.exists():
+        shutil.rmtree(venv_dir)
+    child = dict(env)
+    child["PYTHONDONTWRITEBYTECODE"] = "1"
+    created = _run([sys.executable, "-m", "venv", str(venv_dir)], env=child)
+    if created.returncode != 0:
+        detail = (created.stderr or created.stdout).strip()
+        raise EngineBuildError(f"venv creation failed: {detail}")
+    python_bin = venv_dir / "bin" / "python"
+    req = checkout / "terminal" / "requirements.txt"
+    if req.is_file():
+        uv = _resolve_executable("uv", env)
+        if uv:
+            cmd = [
+                uv,
+                "pip",
+                "install",
+                "--python",
+                str(python_bin),
+                "-r",
+                str(req),
+            ]
+        else:
+            cmd = [str(python_bin), "-m", "pip", "install", "-r", str(req)]
+        installed = _run(cmd, env=child)
+        if installed.returncode != 0:
+            detail = (installed.stderr or installed.stdout).strip()
+            raise EngineBuildError(f"requirements install failed: {detail}")
+    return python_bin
+
+
+def _probe_offline_python(python_bin: Path, env: Mapping[str, str]) -> None:
+    """Run `import sys` with `-I -s` so the venv python stays offline."""
+    child = dict(env)
+    child["PYTHONDONTWRITEBYTECODE"] = "1"
+    probe = _run(
+        [str(python_bin), "-I", "-s", "-c", "import sys"],
+        env=child,
+    )
+    if probe.returncode != 0:
+        detail = (probe.stderr or probe.stdout).strip()
+        raise EngineBuildError(f"venv python failed offline import sys: {detail}")
+
+
+def _strata_digest_matches(found: Any, expected: str) -> bool:
+    return (
+        isinstance(found, str)
+        and bool(expected)
+        and hmac.compare_digest(found, expected)
+    )
+
+
+def _engine_bin_matches(path: Path, expected: str) -> bool:
+    """True when `path` is executable and its SHA-256 is `expected`.
+
+    A missing, symlinked, or replaced binary is not treated as the pinned engine.
+    """
+    if (
+        not isinstance(expected, str)
+        or not expected
+        or path.is_symlink()
+        or not path.is_file()
+        or not os.access(path, os.X_OK)
+    ):
+        return False
+    return hmac.compare_digest(_sha256_file(path), expected)
+
+
+def _strata_already_installed(
+    *,
+    lock_doc: dict[str, Any] | None,
+    recipe: str,
+    upstream: Mapping[str, Any],
+    version: str,
+    git_exe: str,
+    env: Mapping[str, str],
+) -> bool:
+    """True when the active pin matches and the on-disk engine hash still matches.
+
+    The check is local: git status and a file hash, with no clone or download.
+    """
+    current = _active_build(lock_doc, recipe)
+    if current is None or lock_doc is None:
+        return False
+    active = (lock_doc.get("recipes") or {}).get(recipe, {}).get("active_build")
+    if active != version:
+        return False
+    if not _commit_matches(current.get("commit"), upstream.get("commit")):
+        return False
+    asset = upstream.get("engine_asset_sha256")
+    if not _strata_digest_matches(current.get("engine_asset_sha256"), str(asset or "")):
+        return False
+    checkout = current.get("checkout_dir")
+    python_bin = current.get("python_bin")
+    engine_bin = current.get("engine_bin")
+    if not all(isinstance(value, str) and os.path.isabs(value) for value in (
+        checkout, python_bin, engine_bin
+    )):
+        return False
+    checkout_path = Path(str(checkout))
+    python_path = Path(str(python_bin))
+    engine_path = Path(str(engine_bin))
+    # venv/bin/python points at the interpreter that created the venv, so this
+    # check still accepts that symlink.
+    if checkout_path.is_symlink() or not python_path.is_file() or not os.access(
+        python_path, os.X_OK
+    ):
+        return False
+    want_engine = str(upstream.get("engine_sha256") or current.get("engine_sha256") or "")
+    if not _engine_bin_matches(engine_path, want_engine):
+        return False
+    if not _strata_digest_matches(current.get("engine_sha256"), want_engine):
+        return False
+    try:
+        _require_clean_terminal(git_exe, checkout_path, env)
+    except EngineBuildError:
+        return False
+    return True
+
+
+def _build_strata(
+    *,
+    plan: BuildPlan,
+    rec: Mapping[str, Any],
+    recipes: Mapping[str, dict[str, Any]],
+    data_dir: Path,
+    env: Mapping[str, str],
+) -> int:
+    """Install the pinned checkout and archive, then record the host paths.
+
+    Both digests are checked before promotion, the venv is created only at the
+    final path, and a failure removes the stage so nothing is recorded.
+    """
+    upstream = rec["upstream"]
+    version = _need_str(upstream, "version", "upstream")
+    commit = _need_str(upstream, "commit", "upstream")
+    asset_url = _need_str(upstream, "engine_asset_url", "upstream")
+    asset_sha = _need_str(upstream, "engine_asset_sha256", "upstream")
+    engine_version = _need_str(upstream, "engine_version", "upstream")
+    expected_engine = upstream.get("engine_sha256")
+    if expected_engine is not None and (
+        not isinstance(expected_engine, str) or not engine_state.HEX64_RE.fullmatch(expected_engine)
+    ):
+        raise EngineBuildError(
+            f"upstream.engine_sha256 must match {engine_state.HEX64_RE.pattern}"
+        )
+    git_exe = _git_exe(env)
+    parent = data_dir / "engines" / "strata"
+    final = parent / version
+    stage = parent / f".tmp-{os.getpid()}-{version}"
+    _mkdir_no_follow(parent, "engines/strata")
+    _refuse_symlink_chain(final, "strata install directory")
+    _refuse_symlink_chain(stage, "strata stage")
+    if stage.exists():
+        if stage.is_symlink() or not stage.is_dir():
+            raise EngineBuildError(f"refusing unexpected strata stage {stage}")
+        shutil.rmtree(stage)
+    stage.mkdir()
+    promoted = False
+    try:
+        checkout = stage / "src"
+        head_sha = _clone_pinned_commit(
+            git_exe, plan.upstream_ref, commit, checkout, env
+        )
+        if head_sha != commit.lower():
+            raise EngineBuildError(
+                f"checked-out HEAD {head_sha} != pinned commit {commit}"
+            )
+        _require_clean_terminal(git_exe, checkout, env)
+        archive = stage / "engine-asset.tar.gz"
+        actual_asset = _download_https_file(asset_url, archive)
+        if not hmac.compare_digest(actual_asset, asset_sha):
+            raise EngineBuildError(
+                f"engine asset sha256 {actual_asset} != expected {asset_sha}"
+            )
+        engine_root = stage / "engine"
+        _extract_engine_archive(archive, engine_root)
+        archive.unlink()
+        binary = _find_engine_binary(engine_root)
+        binary_rel = binary.relative_to(engine_root)
+        actual_engine = _sha256_file(binary)
+        if isinstance(expected_engine, str) and not hmac.compare_digest(
+            actual_engine, expected_engine
+        ):
+            raise EngineBuildError(
+                f"engine binary sha256 {actual_engine} != expected {expected_engine}"
+            )
+        _promote_staged_dir(stage, final)
+        promoted = True
+        venv_dir = final / "venv"
+        python_bin = _install_strata_requirements(
+            final / "src", venv_dir, env
+        )
+        _require_clean_terminal(git_exe, final / "src", env)
+        _probe_offline_python(python_bin, env)
+        engine_bin = final / "engine" / binary_rel
+        if not _engine_bin_matches(engine_bin, actual_engine):
+            raise EngineBuildError(f"promoted engine binary missing: {engine_bin}")
+        _record_lock_build(
+            data_dir=data_dir,
+            recipes=recipes,
+            recipe=plan.recipe,
+            build_id=version,
+            channel="tested",
+            ca_refreshed=False,
+            commit=head_sha,
+            engine_version=engine_version,
+            engine_asset_sha256=asset_sha,
+            engine_sha256=actual_engine,
+            checkout_dir=str(final / "src"),
+            python_bin=str(python_bin),
+            engine_bin=str(engine_bin),
+        )
+    finally:
+        if (
+            not promoted
+            and stage.exists()
+            and stage.is_dir()
+            and not stage.is_symlink()
+        ):
+            shutil.rmtree(stage)
+    print(
+        "Strata host install is ready. Point the seat at it with "
+        f"A770B_STRATA_ROOT={final / 'src'} "
+        f"A770B_STRATA_PYTHON={final / 'venv' / 'bin' / 'python'} "
+        f"A770B_STRATA_ENGINE_SHA256={actual_engine}."
+    )
+    print(
+        "The host still needs the Level Zero packages libze1 and "
+        "libze-intel-gpu1."
+    )
+    print(f"✓ installed strata {version} ({head_sha})")
+    return 0
+
+
+def _update_strata(
+    *,
+    plan: BuildPlan,
+    rec: Mapping[str, Any],
+    recipes: Mapping[str, dict[str, Any]],
+    data_dir: Path,
+    env: Mapping[str, str],
+    lock_doc: dict[str, Any] | None,
+) -> int:
+    """Keep the pinned install when its hashes still match; otherwise install."""
+    upstream = rec["upstream"]
+    version = _need_str(upstream, "version", "upstream")
+    if _strata_already_installed(
+        lock_doc=lock_doc,
+        recipe=plan.recipe,
+        upstream=upstream,
+        version=version,
+        git_exe=_git_exe(env),
+        env=env,
+    ):
+        active = (lock_doc or {}).get("recipes", {}).get(plan.recipe, {}).get(
+            "active_build"
+        )
+        print(f"✓ strata is already up to date ({active}, {upstream.get('commit')})")
+        return 0
+    return _build_strata(
+        plan=plan,
+        rec=rec,
+        recipes=recipes,
+        data_dir=data_dir,
+        env=env,
+    )
+
+
 def _host_checkout_present(bdata: Mapping[str, Any]) -> bool:
     """True when a host install has its server, Python, and engine binary."""
     checkout = bdata.get("checkout_dir")
@@ -2217,6 +2812,10 @@ def _resolve_build_plan(
         )
     if recipe == "sglang":
         return _plan_sglang(
+            recipe, rec, build_arg=build_arg, data_dir=data_dir, subcommand="build"
+        )
+    if recipe == "strata":
+        return _plan_strata(
             recipe, rec, build_arg=build_arg, data_dir=data_dir, subcommand="build"
         )
 
@@ -2402,6 +3001,10 @@ def _resolve_update_plan(
         return _plan_sglang(
             recipe, rec, build_arg="tested", data_dir=data_dir, subcommand="update"
         )
+    if recipe == "strata":
+        return _plan_strata(
+            recipe, rec, build_arg=None, data_dir=data_dir, subcommand="update"
+        )
     upstream = rec["upstream"]
     tag = upstream["tag"]
     return BuildPlan(
@@ -2424,6 +3027,8 @@ def _resolve_update_plan(
 def format_plan(plan: BuildPlan) -> str:
     """Format a human-readable build/update plan prior to any side effects."""
     size_str = f"~{plan.estimated_size_gb} GB" if plan.estimated_size_gb else "unknown"
+    if plan.recipe == "strata":
+        return _format_strata_plan(plan, size_str)
     lines = [
         f"Engine {plan.subcommand} plan:",
         f"  recipe:          {plan.recipe}",
@@ -2492,24 +3097,31 @@ def _record_lock_build(
     recipe: str,
     build_id: str,
     channel: str,
-    image_id: str,
+    image_id: str | None = None,
     ca_refreshed: bool,
-    local_tag: str,
+    local_tag: str | None = None,
     base_digest: str | None = None,
     commit: str | None = None,
     engine_version: str | None = None,
     offload_commit: str | None = None,
     sycl_target: str | None = None,
     overlay_dir: str | None = None,
+    engine_asset_sha256: str | None = None,
+    engine_sha256: str | None = None,
+    checkout_dir: str | None = None,
+    python_bin: str | None = None,
+    engine_bin: str | None = None,
 ) -> dict[str, Any]:
     built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entry: dict[str, Any] = {
         "channel": channel,
         "built_at": built_at,
         "ca_refreshed": ca_refreshed,
-        "image_id": image_id,
-        "local_tag": local_tag,
     }
+    if image_id is not None:
+        entry["image_id"] = image_id
+    if local_tag is not None:
+        entry["local_tag"] = local_tag
     if base_digest is not None:
         entry["base_digest"] = base_digest
     if commit:
@@ -2522,6 +3134,16 @@ def _record_lock_build(
         entry["sycl_target"] = sycl_target
     if overlay_dir:
         entry["overlay_dir"] = overlay_dir
+    if engine_asset_sha256:
+        entry["engine_asset_sha256"] = engine_asset_sha256
+    if engine_sha256:
+        entry["engine_sha256"] = engine_sha256
+    if checkout_dir:
+        entry["checkout_dir"] = checkout_dir
+    if python_bin:
+        entry["python_bin"] = python_bin
+    if engine_bin:
+        entry["engine_bin"] = engine_bin
 
     def _mutate(doc: dict[str, Any]) -> dict[str, Any]:
         rec_map = doc.setdefault("recipes", {})
@@ -2833,12 +3455,20 @@ def run_build(
         )
         return 2
 
+    engine_state.read_lock(ddir, recipes=recipes, recipe_hint=recipe)
+    if rec.get("build_mode") == "host_checkout":
+        return _build_strata(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            data_dir=ddir,
+            env=environ,
+        )
+
     docker_cmd = docker_bin if docker_bin is not None else (environ.get("A770B_DOCKER") or "docker")
     docker_exe = _resolve_executable(docker_cmd, environ)
     if docker_exe is None:
         raise EngineBuildError(f"docker executable not found: {docker_cmd!r}")
-
-    engine_state.read_lock(ddir, recipes=recipes, recipe_hint=recipe)
 
     if recipe == "vllm-exl3":
         return _build_vllm_exl3(
@@ -2986,12 +3616,22 @@ def run_update(
         )
         return 2
 
+    lock_doc = engine_state.read_lock(ddir, recipes=recipes, recipe_hint=recipe)
+    if rec.get("build_mode") == "host_checkout":
+        return _update_strata(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            data_dir=ddir,
+            env=environ,
+            lock_doc=lock_doc,
+        )
+
     docker_cmd = docker_bin if docker_bin is not None else (environ.get("A770B_DOCKER") or "docker")
     docker_exe = _resolve_executable(docker_cmd, environ)
     if docker_exe is None:
         raise EngineBuildError(f"docker executable not found: {docker_cmd!r}")
 
-    lock_doc = engine_state.read_lock(ddir, recipes=recipes, recipe_hint=recipe)
     if recipe == "vllm-exl3":
         return _update_vllm_exl3(
             plan=plan,
@@ -3070,7 +3710,10 @@ def run_update(
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="local-build.sh engine",
-        description="List, build, and update local engine images.",
+        description=(
+            "List, build, and update local engines. Image recipes use Docker; "
+            "strata is a pinned host checkout and does not."
+        ),
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
@@ -3083,7 +3726,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--build",
         dest="build_target",
         default=None,
-        help="Target channel or build id: tested, latest, b<N>, or commit SHA.",
+        help=(
+            "Target: tested, latest, b<N>, or a commit. "
+            "Strata accepts only its pinned build."
+        ),
     )
     build_p.add_argument("--yes", action="store_true", help="Confirm network/Docker mutations.")
     build_p.add_argument("--plan", action="store_true", help="Print plan offline and exit 0.")
