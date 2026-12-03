@@ -806,36 +806,63 @@ def resolve_image(
 ) -> dict[str, str]:
     """Resolve a container image with precedence `env > lock > row > legacy`."""
     var = IMAGE_VARS.get(backend, "")
-    if not var:
-        return {
-            "var": "",
-            "image": "",
-            "source": "",
-            "recipe": row_recipe or BACKEND_RECIPE.get(backend, ""),
-            "build_id": "",
-            "notice": "",
-        }
-
+    environ = env if env is not None else os.environ
+    recipes: dict[str, dict[str, Any]] | None = None
+    mismatch = ""
+    effective_row = row_recipe
+    if row_recipe:
+        catalog_path = engines_file_path(engines_file=engines_file, env=environ)
+        if catalog_path.exists():
+            recipes = known_recipes(catalog_path, env=environ)
+            catalog_backend = str((recipes.get(row_recipe) or {}).get("backend") or "")
+            if catalog_backend and catalog_backend != backend:
+                # The row names a recipe for a different backend. Use what a row
+                # with no recipe gets, so the lock and the legacy hint follow it.
+                effective_row = ""
+                mismatch = (
+                    f"note: row recipe {row_recipe} is catalog backend "
+                    f"{catalog_backend}, not served backend {backend}"
+                )
     recipe = (
         default_recipe_for(
             engine,
             backend,
-            row_recipe=row_recipe,
+            row_recipe=effective_row,
             row_vllm_image=row_vllm_image,
         )
         or ""
     )
-    environ = env if env is not None else os.environ
-    recipes: dict[str, dict[str, Any]] | None = None
+
+    def finish(result: dict[str, str]) -> dict[str, str]:
+        other = result.get("notice") or ""
+        if mismatch and other:
+            result["notice"] = f"{mismatch}; {other}"
+        elif mismatch:
+            result["notice"] = mismatch
+        return result
+
+    if not var:
+        return finish(
+            {
+                "var": "",
+                "image": "",
+                "source": "",
+                "recipe": recipe,
+                "build_id": "",
+                "notice": "",
+            }
+        )
+
     if recipe:
-        catalog_path = engines_file_path(engines_file=engines_file, env=environ)
-        if catalog_path.exists():
-            recipes = known_recipes(catalog_path, env=environ)
-            if recipe in recipes and recipes[recipe].get("image_var") != var:
-                raise EngineStateError(
-                    f"recipe {recipe!r} uses {recipes[recipe].get('image_var')}, "
-                    f"not {var} for backend {backend}"
-                )
+        if recipes is None:
+            catalog_path = engines_file_path(engines_file=engines_file, env=environ)
+            if catalog_path.exists():
+                recipes = known_recipes(catalog_path, env=environ)
+        if recipes and recipe in recipes and recipes[recipe].get("image_var") != var:
+            raise EngineStateError(
+                f"recipe {recipe!r} uses {recipes[recipe].get('image_var')}, "
+                f"not {var} for backend {backend}"
+            )
 
     # Outer caller already resolved and exported the image; propagate without re-warning.
     propagated_source = environ.get("A770B_IMAGE_SOURCE", "")
@@ -855,14 +882,16 @@ def resolve_image(
 
     env_val = environ.get(var, "")
     if env_val:
-        return {
-            "var": var,
-            "image": env_val,
-            "source": "env",
-            "recipe": recipe,
-            "build_id": "",
-            "notice": f"note: {var} set in environment — bypassing engine state",
-        }
+        return finish(
+            {
+                "var": var,
+                "image": env_val,
+                "source": "env",
+                "recipe": recipe,
+                "build_id": "",
+                "notice": f"note: {var} set in environment — bypassing engine state",
+            }
+        )
 
     if data_dir and recipe:
         lock_doc = read_lock(data_dir, recipes=recipes, recipe_hint=recipe)
@@ -876,49 +905,57 @@ def resolve_image(
                 else ""
             )
             if image_id:
-                return {
-                    "var": var,
-                    "image": image_id,
-                    "source": "lock",
-                    "recipe": recipe,
-                    "build_id": active_build,
-                    "notice": "",
-                }
+                return finish(
+                    {
+                        "var": var,
+                        "image": image_id,
+                        "source": "lock",
+                        "recipe": recipe,
+                        "build_id": active_build,
+                        "notice": "",
+                    }
+                )
 
     if backend == "vllm" and row_vllm_image:
-        return {
-            "var": var,
-            "image": row_vllm_image,
-            "source": "row",
-            "recipe": recipe,
-            "build_id": "",
-            "notice": "",
-        }
+        return finish(
+            {
+                "var": var,
+                "image": row_vllm_image,
+                "source": "row",
+                "recipe": recipe,
+                "build_id": "",
+                "notice": "",
+            }
+        )
 
     legacy_val = read_compose_env_var(compose_env_file, var) if compose_env_file else ""
     if legacy_val:
         hint_recipe = recipe or BACKEND_RECIPE.get(backend, backend)
-        return {
-            "var": var,
-            "image": legacy_val,
-            "source": "legacy",
-            "recipe": hint_recipe,
-            "build_id": "",
-            "notice": (
-                f"note: using {var} from {compose_env_file} "
-                f"(no engines.lock.json build for {hint_recipe}; "
-                f"run local-build.sh engine build {hint_recipe})"
-            ),
-        }
+        return finish(
+            {
+                "var": var,
+                "image": legacy_val,
+                "source": "legacy",
+                "recipe": hint_recipe,
+                "build_id": "",
+                "notice": (
+                    f"note: using {var} from {compose_env_file} "
+                    f"(no engines.lock.json build for {hint_recipe}; "
+                    f"run local-build.sh engine build {hint_recipe})"
+                ),
+            }
+        )
 
-    return {
-        "var": var,
-        "image": "",
-        "source": "",
-        "recipe": recipe,
-        "build_id": "",
-        "notice": "",
-    }
+    return finish(
+        {
+            "var": var,
+            "image": "",
+            "source": "",
+            "recipe": recipe,
+            "build_id": "",
+            "notice": "",
+        }
+    )
 
 
 def _cmd_check(args: argparse.Namespace) -> int:

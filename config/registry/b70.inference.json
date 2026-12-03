@@ -5,6 +5,24 @@
   "notes": "The llama.cpp rows are measurements on the Arc Pro B70 (32 GB, Xe2) with nothing else on the card. Each row records its backend and build. The SYCL rows use the full-intel container, -ub 512 and K/V q8_0. The vLLM row names its own image, quant flag and cache dtype in vllm_image, quant and kv; its measured_on names the engine. docs/src/catalogue.md lists what was ruled out, and docs/src/measurements.md holds the history and the other trials. builder.env and the environment override any A770B_<NAME>_* value.",
   "profiles": {
     "inkling2-mini-iq4nl-vulkan": {
+      "artifact": {
+        "repo": "ggml-org/Inkling-2-Mini-GGUF",
+        "revision": "db61c5b492a6a034d986328d28274af0a439aa6c",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "Inkling-2-Mini-IQ4_NL.gguf",
+            "bytes": 17627940768,
+            "sha256": "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4",
+            "local_path": "Inkling-2-Mini-IQ4_NL.gguf"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "llama-vulkan",
+        "build": "b12855",
+        "commit": "9a278b02b"
+      },
       "model": "Inkling-2-Mini-IQ4_NL.gguf",
       "ctx": 262144,
       "reasoning": "on",
@@ -262,6 +280,39 @@
       }
     },
     "qwen38-flash-next-iq3s-strata": {
+      "artifact": {
+        "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
+        "revision": "ed59f92082b1e93c0e96d60a8b11aab089b52f09",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+            "bytes": 54817524224,
+            "sha256": "4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb86465e0f7d2aca3",
+            "local_path": "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf"
+          },
+          {
+            "path": "IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+            "bytes": 28800138432,
+            "sha256": "316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113",
+            "local_path": "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf"
+          }
+        ],
+        "prepare": {
+          "recipe": "strata-pack",
+          "inputs": [
+            "IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+            "IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf"
+          ],
+          "outputs": [
+            "Qwen3.8-Flash-Next-IQ3_S.strata.json"
+          ]
+        }
+      },
+      "engine_tested": {
+        "recipe": "strata",
+        "build": "v0.2.23"
+      },
       "model": "Qwen3.8-Flash-Next-IQ3_S.strata.json",
       "ctx": 122880,
       "kv": "int8",
@@ -501,6 +552,24 @@
       }
     },
     "qwen38-27b-udq6k-sycl": {
+      "artifact": {
+        "repo": "unsloth/Qwen3.8-27B-GGUF",
+        "revision": "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "Qwen3.8-27B-UD-Q6_K.gguf",
+            "bytes": 21983677344,
+            "sha256": "c9c206812fbe4ac7b76a729e25928b63f2ae89d37f69da7a71c20aec763cd436",
+            "local_path": "Qwen3.8-27B-UD-Q6_K.gguf"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "llama-sycl",
+        "build": "b12815",
+        "commit": "2a8bf0f"
+      },
       "task": "code-edit",
       "evidence": "SUITE-1@2: 3 of 3 counted stages passed, all three reference exercises passed, depth probe 3/3 at 100,000 tokens (qualification 2026-11-29, OpenCode 1.19.6, no reasoning budget)",
       "model": "Qwen3.8-27B-UD-Q6_K.gguf",
@@ -752,6 +821,24 @@
       "use_for": "The B70's first measured builder, re-measured: Qwen3.8-27B in Unsloth's dynamic Q6_K (by bytes 63% Q6_K, 22% Q5_K, 13% Q8_0) on SYCL, 122,880-token window (32,000-token output limit, 90,880 usable), 24.3 GiB after load and 24.6 GiB peak under a 28.8 GiB cap. With llama-benchy it decodes 23.3 tok/s at 8k, 21.9 at 32k, 20.4 at 64k and 19.0 at 100k, and prefills 1102 tok/s at 8k; the 99,887-token request took 115.5 s to its first token. Cleared SUITE-1@2 3/3 with all three references and the depth probe 3/3 at 100,000 tokens, with no reasoning budget; counted stages took 450 to 1277 s and the largest counted-stage request was 69,056 prompt tokens (85,298 in a reference exercise). Served at the harness's default sampling. llama.cpp keeps about 1.1 GiB of host buffers; all 66 layers are on the card."
     },
     "qwen38-27b-q6k-oq8-sycl": {
+      "artifact": {
+        "repo": "Frosty40/Qwen3.8-27B-GGUF",
+        "revision": "aa5f56c5538ad5794ac512cef086e095459b444e",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "Qwen3.8-27B-Q6_K-OQ8.gguf",
+            "bytes": 22390446464,
+            "sha256": "0d8c66652e8412965e6435aeb2ad00eae91dedf809ce85c41d92c475771f48ed",
+            "local_path": "Qwen3.8-27B-Q6_K-OQ8.gguf"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "llama-sycl",
+        "build": "b12815",
+        "commit": "2a8bf0f"
+      },
       "task": "code-edit",
       "evidence": "SUITE-1@2: 3 of 3 counted stages passed, all three reference exercises passed, depth probe 3/3 at 100,000 tokens (qualification 2026-11-30, OpenCode 1.19.6, no reasoning budget); an earlier SUITE-1@2 run on 2026-11-29 passed 2 of 3 counted stages",
       "model": "Qwen3.8-27B-Q6_K-OQ8.gguf",
@@ -1010,6 +1097,24 @@
       "use_for": "A second B70 builder beside the Unsloth UD-Q6_K row: Frosty40's Q6_K with the output tensor at Q8_0 (by bytes 93.9% Q6_K, 6.0% Q8_0) on SYCL, 122,880-token window (32,000-token output limit, 90,880 usable), 25.0 GiB after load and 25.3 GiB peak under a 28.8 GiB cap. With llama-benchy it decodes 22.8 tok/s at 8k, 21.4 at 32k, 19.9 at 64k and 18.6 at 100k, and prefills 1075 tok/s at 8k; the 99,887-token request took 115.0 s to its first token. Cleared SUITE-1@2 3/3 with all three references and the depth probe 3/3 at 100,000 tokens, with no reasoning budget; counted stages took 423 to 2640 s and the largest counted-stage request was 91,893 prompt tokens, above the 90,880 usable figure. An earlier SUITE-1@2 run on 2026-11-29 at the same serve settings, with the kit at release v0.6.9, passed 2 of 3 counted stages: the backend stage ended with an empty change. The 3/3 is one run of two. This file has no prediction-head tensors. Served at the harness's default sampling. llama.cpp keeps about 1.1 GiB of host buffers; all 65 layers are on the card."
     },
     "qwen38-27b-q6k-qkv8-mtp-sycl": {
+      "artifact": {
+        "repo": "Frosty40/Qwen3.8-27B-GGUF",
+        "revision": "aa5f56c5538ad5794ac512cef086e095459b444e",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "Qwen3.8-27B-Q6_K-QKV8-MTP.gguf",
+            "bytes": 23183967552,
+            "sha256": "0e9a210bd50b2c057add16bb2a7388a3ac8d9c47de040b8b6c397a1417ec28fb",
+            "local_path": "Qwen3.8-27B-Q6_K-QKV8-MTP.gguf"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "llama-sycl",
+        "build": "b12815",
+        "commit": "2a8bf0f"
+      },
       "task": "code-edit",
       "evidence": "SUITE-1@2: 3 of 3 counted stages passed; two reference exercises passed and the C++ one (ref-cpp-binary-search-tree) ended with an empty change; depth probe 3/3 at 100,000 tokens (qualification 2026-11-29, kit at release v0.6.9, OpenCode 1.19.6, no reasoning budget)",
       "model": "Qwen3.8-27B-Q6_K-QKV8-MTP.gguf",
@@ -1256,6 +1361,103 @@
       }
     },
     "qwen38-27b-exl3-4bpw-vllm": {
+      "artifact": {
+        "repo": "turboderp/Qwen3.8-27B-exl3",
+        "revision": "113cf7ab958054860e43fb7f3063b1af19171095",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": ".gitattributes",
+            "bytes": 1570,
+            "sha256": "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"
+          },
+          {
+            "path": "LICENSE",
+            "bytes": 11544,
+            "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a"
+          },
+          {
+            "path": "README.md",
+            "bytes": 65012,
+            "sha256": "57e4bdb258ee1a7d2635c5174ebd4e56abe392505cdb5f8bbb356b0dc4293641"
+          },
+          {
+            "path": "chat_template.jinja",
+            "bytes": 8952,
+            "sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+          },
+          {
+            "path": "config.json",
+            "bytes": 4621,
+            "sha256": "dab9abc478e1b1b928ef354f27a26fc90e8191a4a3ce5f3d19aa21558216b267"
+          },
+          {
+            "path": "crc32.txt",
+            "bytes": 238,
+            "sha256": "b42dd291f5f98b05807e458f5b47849969a9b3326acbf0c97d28b05826740b83"
+          },
+          {
+            "path": "generation_config.json",
+            "bytes": 202,
+            "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e"
+          },
+          {
+            "path": "merges.txt",
+            "bytes": 3353259,
+            "sha256": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d"
+          },
+          {
+            "path": "model-00001-of-00002.safetensors",
+            "bytes": 8471336006,
+            "sha256": "b1e7fcc53a2bb211460ebb65e329cdb7a5af8bd819dcbcd89e06f0ccc041e590"
+          },
+          {
+            "path": "model-00002-of-00002.safetensors",
+            "bytes": 8389473789,
+            "sha256": "c6d72f51b0cd99510239b264fef37bc26c950e6843f35421ce4830d4f87f8c05"
+          },
+          {
+            "path": "model.safetensors.index.json",
+            "bytes": 238664,
+            "sha256": "c3111b8308db5396b1eed054967cf7dfbfc2508764f8813aebbaaf4a05860bc2"
+          },
+          {
+            "path": "preprocessor_config.json",
+            "bytes": 390,
+            "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+          },
+          {
+            "path": "quantization_config.json",
+            "bytes": 629045,
+            "sha256": "c85767fc0bd991d1b7ddebe52feeb9a556216883de2cdb3f679ce85f989e29e0"
+          },
+          {
+            "path": "tokenizer.json",
+            "bytes": 12809320,
+            "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+          },
+          {
+            "path": "tokenizer_config.json",
+            "bytes": 17928,
+            "sha256": "b11349aafa7cdc6a320767cf7ceb29ed82f7eda5d65e8e0819e76f0ce947bf27"
+          },
+          {
+            "path": "video_preprocessor_config.json",
+            "bytes": 385,
+            "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+          },
+          {
+            "path": "vocab.json",
+            "bytes": 6722759,
+            "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "vllm-exl3",
+        "build": "0.26.1.dev0+g568afb3a1.d20260907",
+        "commit": "15ded2f"
+      },
       "task": "code-edit",
       "evidence": "SUITE-1@1: 3 of 3 counted stages passed. The counted JavaScript stage is the retest (candidate-suite-20261006-151627-136903.json, 87 lines). Backend, optimise, design and the three references are the first run (candidate-suite-20261006-132921-52788.json). The first JavaScript stage applied an empty patch. Depth probe not run.",
       "model": "Qwen3.8-27B-exl3-4.00bpw",
@@ -1359,9 +1561,141 @@
         "code": "SUITE-1@1: 3 of 3 counted stages passed, mean wall 1250.0 s. The counted JavaScript stage is the retest; backend and optimise are the first run. The first JavaScript stage applied an empty patch and is not counted. All three reference exercises passed on the first run.",
         "write": "not measured"
       },
-      "use_for": "A B70 builder on vLLM for the EXL3 4.00bpw safetensors. Served language-model only, prediction head present and unused, speculation off, ctx 100,000, host VRAM 28.15 GiB after the bench. The pinned intel vLLM image will not load this quant; serve uses this row's image. The engine log says kv_cache_dtype auto on dtype bfloat16, recorded here as kv bf16; the vLLM argv does not take a K/V quant flag. No llama.cpp host-buffer lines, so ram_gb_extra is 0. Prefill 1893.1 tok/s at 8184 tokens and 1320.6 tok/s at 98729 tokens. The only 128-token decode is 33.87 tok/s at depth 0. The 98729-token completion stopped after 12 tokens at 27.58 tok/s, so decode at 8k, 32k, 64k and 100k was not measured. useful_ctx is the served window, not the four-tokens-a-second figure, and the depth probe was not run. Reasoning was off in the engine. The chat template still emitted a think tag, and those tokens counted as output and were not capped. Kit 3/3: the counted JavaScript stage is a retest after the first JavaScript stage applied an empty patch; backend and optimise are the first run. A tool call parsed."
+      "use_for": "A B70 builder on vLLM for the EXL3 4.00bpw safetensors. Served language-model only, prediction head present and unused, speculation off, ctx 100,000, host VRAM 28.15 GiB after the bench. The pinned intel vLLM image will not load this quant; this row names recipe vllm-exl3, so an installed vllm-exl3 build is used ahead of its vllm_image, and an exported A770B_VLLM_IMAGE still wins over both. The engine log says kv_cache_dtype auto on dtype bfloat16, recorded here as kv bf16; the vLLM argv does not take a K/V quant flag. No llama.cpp host-buffer lines, so ram_gb_extra is 0. Prefill 1893.1 tok/s at 8184 tokens and 1320.6 tok/s at 98729 tokens. The only 128-token decode is 33.87 tok/s at depth 0. The 98729-token completion stopped after 12 tokens at 27.58 tok/s, so decode at 8k, 32k, 64k and 100k was not measured. useful_ctx is the served window, not the four-tokens-a-second figure, and the depth probe was not run. Reasoning was off in the engine. The chat template still emitted a think tag, and those tokens counted as output and were not capped. Kit 3/3: the counted JavaScript stage is a retest after the first JavaScript stage applied an empty patch; backend and optimise are the first run. A tool call parsed."
     },
     "flashnext": {
+      "artifact": {
+        "repo": "turboderp/Qwen3.8-Flash-Next-exl3",
+        "revision": "69e33439ae950f17bcbe95c98f117d80f759ab6d",
+        "licence": "qwen-community-1.0",
+        "files": [
+          {
+            "path": ".gitattributes",
+            "bytes": 1696,
+            "sha256": "d3b10d515fb2bb0da69e29ec07a1e44296bd0dc1a51d1388be703a189d470cab"
+          },
+          {
+            "path": "LICENSE",
+            "bytes": 3235,
+            "sha256": "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08"
+          },
+          {
+            "path": "README.md",
+            "bytes": 65155,
+            "sha256": "35ca37ccc366f1ba478dab33841a2c0c18ce53fd62f291ca05341f7728b225b2"
+          },
+          {
+            "path": "chat_template.jinja",
+            "bytes": 8952,
+            "sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+          },
+          {
+            "path": "config.json",
+            "bytes": 5081,
+            "sha256": "92ce0839c71b5a39988299fe38206a32fea50586be54378d424fc0eb035a44c0"
+          },
+          {
+            "path": "generation_config.json",
+            "bytes": 202,
+            "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e"
+          },
+          {
+            "path": "merges.txt",
+            "bytes": 3353259,
+            "sha256": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d"
+          },
+          {
+            "path": "model-00001-of-00007.safetensors",
+            "bytes": 8494539639,
+            "sha256": "248b0490f3a178e051ee8d2608ef151a302940ad36e91685ca47a0d10532d966"
+          },
+          {
+            "path": "model-00002-of-00007.safetensors",
+            "bytes": 8175800810,
+            "sha256": "b51039a706e5a76fed2a1eb9a6eec91b9e982a24863886097d552e6fbb531680"
+          },
+          {
+            "path": "model-00003-of-00007.safetensors",
+            "bytes": 8175819368,
+            "sha256": "053f5337aabd57297d0fb65203e2f269cdb1c45b848e7169deb79fadf170ca4f"
+          },
+          {
+            "path": "model-00004-of-00007.safetensors",
+            "bytes": 8175819368,
+            "sha256": "eb3ee11406c138b09e5208bd26dec57d9d438bb20d30f7c847acd2aea2e2f428"
+          },
+          {
+            "path": "model-00005-of-00007.safetensors",
+            "bytes": 8175819368,
+            "sha256": "d188dced0538cd85a5780d5778ec94028507274541547ab4e0552721e6a703a3"
+          },
+          {
+            "path": "model-00006-of-00007.safetensors",
+            "bytes": 8175819368,
+            "sha256": "3792d95808ec804535280578d200f9424ddf26613361330da2f19a11813d751e"
+          },
+          {
+            "path": "model-00007-of-00007.safetensors",
+            "bytes": 2959581433,
+            "sha256": "ce89387b7c29aab893dfeffa017830c9372458ee64e6e89a3edcb8ab8c11030f"
+          },
+          {
+            "path": "model.safetensors.index.json",
+            "bytes": 32762977,
+            "sha256": "318339ceddd7a54e422ba48a581823bcd87a455b8fa69baf4a883825106bc8dd"
+          },
+          {
+            "path": "mtp_hyper_connection_mixer_patch.safetensors",
+            "bytes": 13128048,
+            "sha256": "9b29ae89413854802076ad392809abe4d91a1e61a6bc08193dad8271a7510953"
+          },
+          {
+            "path": "ngram_embedding.safetensors",
+            "bytes": 32640183408,
+            "sha256": "32006bf33c1e079414be3d3b4099c9425112ca9666b045a3e48924237d1a372e"
+          },
+          {
+            "path": "preprocessor_config.json",
+            "bytes": 390,
+            "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+          },
+          {
+            "path": "qbench_prompts.json",
+            "bytes": 324183,
+            "sha256": "80b3b8c6d41ec54da40f79d593ab91bcac42d638a5d96e069cb4e01e31666467"
+          },
+          {
+            "path": "qbench_prompts.md",
+            "bytes": 212719,
+            "sha256": "f2b3f16d2f92f6112c90aee2ce0e070eef414e64f2556fe06ca37471e0dbece5"
+          },
+          {
+            "path": "quantization_config.json",
+            "bytes": 96643262,
+            "sha256": "c6ad4cb2f24b2d2cab6362e94a4646b8ffa3c76b08002595dd36de93c0028a91"
+          },
+          {
+            "path": "tokenizer.json",
+            "bytes": 12809320,
+            "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+          },
+          {
+            "path": "tokenizer_config.json",
+            "bytes": 17928,
+            "sha256": "b11349aafa7cdc6a320767cf7ceb29ed82f7eda5d65e8e0819e76f0ce947bf27"
+          },
+          {
+            "path": "video_preprocessor_config.json",
+            "bytes": 385,
+            "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+          },
+          {
+            "path": "vocab.json",
+            "bytes": 6722759,
+            "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+          }
+        ]
+      },
       "model": "Qwen3.8-Flash-Next-exl3-3.05bpw",
       "source": "https://github.com/sybil-solutions/qwen38-flash-next-b70-offload",
       "family": "qwen3.8",
@@ -1507,6 +1841,138 @@
       }
     },
     "flashnext-ram24": {
+      "artifact": {
+        "repo": "turboderp/Qwen3.8-Flash-Next-exl3",
+        "revision": "69e33439ae950f17bcbe95c98f117d80f759ab6d",
+        "licence": "qwen-community-1.0",
+        "files": [
+          {
+            "path": ".gitattributes",
+            "bytes": 1696,
+            "sha256": "d3b10d515fb2bb0da69e29ec07a1e44296bd0dc1a51d1388be703a189d470cab"
+          },
+          {
+            "path": "LICENSE",
+            "bytes": 3235,
+            "sha256": "a0dc422560841fd68e06d974907f8b4c709bca44a67daad2b528437bdf676c08"
+          },
+          {
+            "path": "README.md",
+            "bytes": 65155,
+            "sha256": "35ca37ccc366f1ba478dab33841a2c0c18ce53fd62f291ca05341f7728b225b2"
+          },
+          {
+            "path": "chat_template.jinja",
+            "bytes": 8952,
+            "sha256": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041"
+          },
+          {
+            "path": "config.json",
+            "bytes": 5081,
+            "sha256": "92ce0839c71b5a39988299fe38206a32fea50586be54378d424fc0eb035a44c0"
+          },
+          {
+            "path": "generation_config.json",
+            "bytes": 202,
+            "sha256": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e"
+          },
+          {
+            "path": "merges.txt",
+            "bytes": 3353259,
+            "sha256": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d"
+          },
+          {
+            "path": "model-00001-of-00007.safetensors",
+            "bytes": 8494539639,
+            "sha256": "248b0490f3a178e051ee8d2608ef151a302940ad36e91685ca47a0d10532d966"
+          },
+          {
+            "path": "model-00002-of-00007.safetensors",
+            "bytes": 8175800810,
+            "sha256": "b51039a706e5a76fed2a1eb9a6eec91b9e982a24863886097d552e6fbb531680"
+          },
+          {
+            "path": "model-00003-of-00007.safetensors",
+            "bytes": 8175819368,
+            "sha256": "053f5337aabd57297d0fb65203e2f269cdb1c45b848e7169deb79fadf170ca4f"
+          },
+          {
+            "path": "model-00004-of-00007.safetensors",
+            "bytes": 8175819368,
+            "sha256": "eb3ee11406c138b09e5208bd26dec57d9d438bb20d30f7c847acd2aea2e2f428"
+          },
+          {
+            "path": "model-00005-of-00007.safetensors",
+            "bytes": 8175819368,
+            "sha256": "d188dced0538cd85a5780d5778ec94028507274541547ab4e0552721e6a703a3"
+          },
+          {
+            "path": "model-00006-of-00007.safetensors",
+            "bytes": 8175819368,
+            "sha256": "3792d95808ec804535280578d200f9424ddf26613361330da2f19a11813d751e"
+          },
+          {
+            "path": "model-00007-of-00007.safetensors",
+            "bytes": 2959581433,
+            "sha256": "ce89387b7c29aab893dfeffa017830c9372458ee64e6e89a3edcb8ab8c11030f"
+          },
+          {
+            "path": "model.safetensors.index.json",
+            "bytes": 32762977,
+            "sha256": "318339ceddd7a54e422ba48a581823bcd87a455b8fa69baf4a883825106bc8dd"
+          },
+          {
+            "path": "mtp_hyper_connection_mixer_patch.safetensors",
+            "bytes": 13128048,
+            "sha256": "9b29ae89413854802076ad392809abe4d91a1e61a6bc08193dad8271a7510953"
+          },
+          {
+            "path": "ngram_embedding.safetensors",
+            "bytes": 32640183408,
+            "sha256": "32006bf33c1e079414be3d3b4099c9425112ca9666b045a3e48924237d1a372e"
+          },
+          {
+            "path": "preprocessor_config.json",
+            "bytes": 390,
+            "sha256": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+          },
+          {
+            "path": "qbench_prompts.json",
+            "bytes": 324183,
+            "sha256": "80b3b8c6d41ec54da40f79d593ab91bcac42d638a5d96e069cb4e01e31666467"
+          },
+          {
+            "path": "qbench_prompts.md",
+            "bytes": 212719,
+            "sha256": "f2b3f16d2f92f6112c90aee2ce0e070eef414e64f2556fe06ca37471e0dbece5"
+          },
+          {
+            "path": "quantization_config.json",
+            "bytes": 96643262,
+            "sha256": "c6ad4cb2f24b2d2cab6362e94a4646b8ffa3c76b08002595dd36de93c0028a91"
+          },
+          {
+            "path": "tokenizer.json",
+            "bytes": 12809320,
+            "sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3"
+          },
+          {
+            "path": "tokenizer_config.json",
+            "bytes": 17928,
+            "sha256": "b11349aafa7cdc6a320767cf7ceb29ed82f7eda5d65e8e0819e76f0ce947bf27"
+          },
+          {
+            "path": "video_preprocessor_config.json",
+            "bytes": 385,
+            "sha256": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13"
+          },
+          {
+            "path": "vocab.json",
+            "bytes": 6722759,
+            "sha256": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+          }
+        ]
+      },
       "model": "Qwen3.8-Flash-Next-exl3-3.05bpw",
       "source": "https://github.com/sybil-solutions/qwen38-flash-next-b70-offload",
       "family": "qwen3.8",
@@ -1652,6 +2118,113 @@
       }
     },
     "intel-qwen3-coder-30b-a3b-w4a16-vllm": {
+      "artifact": {
+        "repo": "Intel/Qwen3-Coder-30B-A3B-Instruct-int4-AutoRound",
+        "revision": "2e34fa861568584540b3c4f7a47cc1a4a4d88773",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": ".gitattributes",
+            "bytes": 1570,
+            "sha256": "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930"
+          },
+          {
+            "path": "LICENSE",
+            "bytes": 11343,
+            "sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+          },
+          {
+            "path": "README.md",
+            "bytes": 6446,
+            "sha256": "056d96b4fde3daa5a8baefd0c72a3e61588ae3921c4c9c7aae1dfd69b757a875"
+          },
+          {
+            "path": "added_tokens.json",
+            "bytes": 707,
+            "sha256": "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680"
+          },
+          {
+            "path": "chat_template.jinja",
+            "bytes": 6722,
+            "sha256": "672e747c77e990320152343b0a4951222e40de5645297905d89afba05586d827"
+          },
+          {
+            "path": "config.json",
+            "bytes": 4359,
+            "sha256": "899c974e7dec3bcc407bc4837dfd2b0a282b780996a3961f2b2bd4fb375b34e4"
+          },
+          {
+            "path": "generation_config.json",
+            "bytes": 217,
+            "sha256": "2d057d939c19f6e2846da25c1e6992c9ad070996feae2b900d4406b75afed362"
+          },
+          {
+            "path": "merges.txt",
+            "bytes": 1671853,
+            "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+          },
+          {
+            "path": "model-00001-of-00004.safetensors",
+            "bytes": 5001815088,
+            "sha256": "a5e8cc9d91274475304cabcf8dd5593493cd9107d675ee4d49e841403fde3b20"
+          },
+          {
+            "path": "model-00002-of-00004.safetensors",
+            "bytes": 5002166792,
+            "sha256": "2effaa4fb3cc42aaa8ebe2d6e6521e8773faaa3f07ffc8f4c850b254e8719f80"
+          },
+          {
+            "path": "model-00003-of-00004.safetensors",
+            "bytes": 5001879680,
+            "sha256": "b783317a0f856151e26bd4e2ee523e91c06fdeb0a37f0c978d3007808cc63e40"
+          },
+          {
+            "path": "model-00004-of-00004.safetensors",
+            "bytes": 1803606496,
+            "sha256": "a8c2884c0ff5eea8448a7ccab0c14a63339c112b2415c1e1d53585405a9fcf64"
+          },
+          {
+            "path": "model.safetensors.index.json",
+            "bytes": 5077761,
+            "sha256": "adf3cc46e01dd174f0140edeeadc63efde034b7ff4661bbdb2738b37c0522121"
+          },
+          {
+            "path": "quantization_config.json",
+            "bytes": 3002,
+            "sha256": "e1b5712218d45ff0786a90bbbcee7630ed0a5e1942f90ad06c9f106ab29f79d3"
+          },
+          {
+            "path": "qwen3coder_tool_parser.py",
+            "bytes": 28881,
+            "sha256": "8265749a8e247732a9a0879278fe52efda2d1daa461ec8e3fb84d1e58b39531e"
+          },
+          {
+            "path": "special_tokens_map.json",
+            "bytes": 613,
+            "sha256": "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd"
+          },
+          {
+            "path": "tokenizer.json",
+            "bytes": 11422753,
+            "sha256": "c0acdaba32b920d640afb36af4396c91974e074735636e4016d17a8ed9c03730"
+          },
+          {
+            "path": "tokenizer_config.json",
+            "bytes": 5405,
+            "sha256": "05a2d456eb807c8368fe6b60101b1d1160d6889071a751ed08576b96e77e01cd"
+          },
+          {
+            "path": "vocab.json",
+            "bytes": 2776833,
+            "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+          }
+        ]
+      },
+      "engine_tested": {
+        "recipe": "vllm",
+        "build": "0.26.1.dev0+g568afb3a1.d20260907",
+        "base_digest": "sha256:52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b"
+      },
       "model": "Qwen3-Coder-30B-A3B-Instruct-int4-AutoRound",
       "source": "Intel/Qwen3-Coder-30B-A3B-Instruct-int4-AutoRound",
       "family": "qwen3-coder",

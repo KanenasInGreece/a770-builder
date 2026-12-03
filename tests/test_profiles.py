@@ -29,6 +29,15 @@ def load_base() -> dict:
     return json.loads(PROFILES_JSON.read_text(encoding="utf-8"))
 
 
+def drop_engine_tested(prof: dict) -> None:
+    """Remove a recorded recipe before the test retargets engine or backend.
+
+    The recipe is checked against those two fields, so a leftover value would
+    fail that check instead of the behavior the test is about.
+    """
+    prof.pop("engine_tested", None)
+
+
 def run(*args, env=None) -> subprocess.CompletedProcess:
     cmd = [sys.executable, str(PROFILES_PY)] + list(args)
     return subprocess.run(cmd, capture_output=True, text=True, env=env)
@@ -1356,6 +1365,7 @@ def test_check_passes_same_class_different_backend(tmp_path):
     data["profiles"]["gemma4-8b-e4b-q4km-vulkan"]["category"] = data["profiles"]["qwen35-9b-q4km-vulkan"]["category"]
     data["profiles"]["gemma4-8b-e4b-q4km-vulkan"]["weight_class"] = data["profiles"]["qwen35-9b-q4km-vulkan"]["weight_class"]
     data["profiles"]["gemma4-8b-e4b-q4km-vulkan"]["backend"] = "sycl"
+    drop_engine_tested(data["profiles"]["gemma4-8b-e4b-q4km-vulkan"])
     path = write_json(tmp_path / "p.json", data)
 
     result = run("check", "--file", str(path))
@@ -2429,6 +2439,7 @@ def test_check_passes_sglang_on_sglang_backend(tmp_path):
     prof["backend"] = "sglang"
     prof["tool_parser"] = "qwen3_coder"
     prof["reasoning_parser"] = "qwen3"
+    drop_engine_tested(prof)
     path = write_json(tmp_path / "p.json", data)
     result = run("check", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -2473,6 +2484,7 @@ def test_check_passes_tool_parser_on_a_vllm_row(tmp_path):
     prof["reasoning"] = "off"
     prof["thinking"]["mode"] = "off"
     prof["tool_parser"] = "qwen3_coder"
+    drop_engine_tested(prof)
     path = write_json(tmp_path / "p.json", data)
     result = run("check", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -2518,6 +2530,7 @@ def test_env_exports_tool_parser(tmp_path):
     prof["reasoning"] = "off"
     prof["thinking"]["mode"] = "off"
     prof["tool_parser"] = "qwen3_coder"
+    drop_engine_tested(prof)
     path = write_json(tmp_path / "p.json", data)
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -2540,6 +2553,7 @@ def test_env_exports_reasoning_parser_and_quant_for_sglang(tmp_path):
     prof["checkpoint"]["weight_quant"] = "exl3"
     prof["tool_parser"] = "qwen3_coder"
     prof["reasoning_parser"] = "qwen3"
+    drop_engine_tested(prof)
     path = write_json(tmp_path / "p.json", data)
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -2586,6 +2600,7 @@ def test_check_passes_reasoning_parser_on_vllm_when_the_switch_is_on(tmp_path):
     prof["backend"] = "vllm"
     prof["tool_parser"] = "qwen3_coder"
     prof["reasoning_parser"] = "qwen3"
+    drop_engine_tested(prof)
     path = write_json(tmp_path / "p.json", data)
     result = run("check", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -2646,6 +2661,7 @@ def test_check_passes_bf16_kv_on_a_vllm_row(tmp_path):
     prof["thinking"]["mode"] = "off"
     prof["kv"] = "bf16"
     prof["kv_v"] = "bf16"
+    drop_engine_tested(prof)
     path = write_json(tmp_path / "p.json", data)
     result = run("check", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -2675,6 +2691,7 @@ def test_check_passes_fp8_e4m3_kv_on_sglang_when_the_flag_matches(tmp_path):
     _sglang_row(prof)
     prof["kv"] = "fp8_e4m3"
     prof["extra"] = prof["extra"] + " --kv-cache-dtype fp8_e4m3"
+    drop_engine_tested(prof)
     path = write_json(tmp_path / "p.json", data)
     result = run("check", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -2722,6 +2739,7 @@ def test_env_exports_quant_and_image_for_a_vllm_row(tmp_path):
     prof["quant"] = "exl3"
     prof["checkpoint"]["weight_quant"] = "exl3"
     prof["vllm_image"] = "exl3xpu:b70-15ded2f"
+    drop_engine_tested(prof)
     path = write_json(tmp_path / "p.json", data)
     result = run("env", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -2837,6 +2855,7 @@ def test_check_passes_w4a16_without_matching_quant(tmp_path):
     data["profiles"]["qwen35-9b-q4km-vulkan"]["checkpoint"] = {
         "format": "gptq", "weight_quant": "int4", "activation_quant": "fp16",
     }
+    drop_engine_tested(data["profiles"]["qwen35-9b-q4km-vulkan"])
     path = write_json(tmp_path / "p.json", data)
     result = run("check", "--file", str(path))
     assert result.returncode == 0, result.stderr
@@ -4042,6 +4061,8 @@ def test_engine_tested_recipe_validates_against_engines_catalog_and_exports_env(
     assert "uses engine 'vllm', not row engine 'sglang'" in res_engine.stderr
 
     # Valid recipe emits A770B_<P>_RECIPE in `profiles.py env`, and unset emits ''.
+    # Gemma carries a recipe, so drop it to keep one row that exports empty.
+    drop_engine_tested(data["profiles"]["gemma4-8b-e4b-q4km-vulkan"])
     row["engine_tested"] = {"recipe": "llama-vulkan", "build": "b12855"}
     valid_path = write_json(tmp_path / "valid-recipe.json", data)
     env_res = run("env", "--file", str(valid_path))
