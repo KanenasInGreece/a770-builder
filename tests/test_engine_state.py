@@ -1930,6 +1930,71 @@ def test_engines_catalog_optional_metadata_validation():
     doc["recipes"]["llama-sycl"]["tested_builds"]["b11870"]["base_digest"] = "sha256:bad"
     assert any("tested_builds.b11870.base_digest" in e for e in engine_state.validate_engines_doc(doc))
 
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["tested_builds"]["b11870"]["tag"] = "bad tag"
+    assert any("tested_builds.b11870.tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["llama-vulkan"]["tested_builds"]["b11870"]["tag"] = "-leading-dash"
+    assert any("tested_builds.b11870.tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    # vllm has no tested_builds, so default_tested must equal upstream.tag.
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm"]["default_tested"] = "0.11.1"
+    assert any("upstream.tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm"]["default_tested"] = doc["recipes"]["vllm"]["upstream"]["tag"]
+    assert engine_state.validate_engines_doc(doc) == []
+
+    # strata is host_checkout with no tested_builds: default_tested must equal version.
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["default_tested"] = "v9.9.9"
+    assert any("upstream.version" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["default_tested"] = "v0.2.23"
+    assert engine_state.validate_engines_doc(doc) == []
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm"]["upstream"]["base_digest"] = "sha256:abcd"
+    assert any("upstream.base_digest" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["sglang"]["upstream"]["prebuilt_digest"] = "not-a-digest"
+    assert any("upstream.prebuilt_digest" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["sglang"]["upstream"]["plugin_commit"] = "zzzz"
+    assert any("upstream.plugin_commit" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["sglang"]["upstream"]["offload_commit"] = "12"
+    assert any("upstream.offload_commit" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["upstream"]["commit"] = "not-hex"
+    assert any("upstream.commit" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["upstream"]["engine_asset_sha256"] = "abcd"
+    assert any("upstream.engine_asset_sha256" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["upstream"]["engine_sha256"] = "A" * 64
+    assert any("upstream.engine_sha256" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["vllm-exl3"]["upstream"]["base_tag"] = "bad tag"
+    assert any("upstream.base_tag" in e for e in engine_state.validate_engines_doc(doc))
+
+    for bad_df in ("../escape.Dockerfile", "/etc/passwd", "foo/../../etc/passwd", ""):
+        doc = json.loads(json.dumps(base))
+        doc["recipes"]["llama-vulkan"]["upstream"]["dockerfile"] = bad_df
+        assert any(
+            "upstream.dockerfile" in e for e in engine_state.validate_engines_doc(doc)
+        ), bad_df
+
 
 def test_lock_build_optional_commit_and_local_tag_validation(tmp_path):
     recipes = engine_state.known_recipes()

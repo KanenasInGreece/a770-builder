@@ -5,7 +5,7 @@
 #   reset [<worktree>]                                          discard everything in the seat that is not committed (ignored files too)
 #   serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
-#   engine list [--json] | build <recipe> [--build tested|latest|<n>] [--yes] [--plan] | update <recipe> [--yes] [--plan]   list, build, or update local engine images
+#   engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--yes] [--plan] | update <recipe> [--yes] [--plan])   list, build, or update local engine images
 #   profiles [--name N]   the registry card (config/registry/<card>.<mode>.json) with the served values, for a caller choosing a profile
 #   menu              ready / also / the cold full slice as JSON, for a caller picking a row
 #   doctor            what this machine lacks to run the seat, one line per check; exit 1 when anything is missing
@@ -1779,6 +1779,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine list [--json] | build <recipe> [--build tested|latest|<n>] [--yes] [--plan] | update <recipe> [--yes] [--plan] | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--yes] [--plan] | update <recipe> [--yes] [--plan]) | version | check-update" >&2; exit 2 ;;
 esac
 fi

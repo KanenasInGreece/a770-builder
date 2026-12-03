@@ -41,9 +41,12 @@ VALID_ENGINES = {"llama.cpp", "vllm", "sglang", "strata"}
 VALID_BACKENDS = {"vulkan", "sycl", "vllm", "sglang", "strata"}
 VALID_CHANNELS = {"latest", "tested", "byo"}
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 RECIPE_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 BUILD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+# Docker tag grammar for tested_builds.tag and upstream.base_tag.
+TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 DEFAULT_LOCK_TIMEOUT_S = 30.0
 _LOCK_RETRY_SLEEP_S = 0.02
 _PROPAGATED_SOURCES = {"env", "lock", "row", "legacy"}
@@ -170,6 +173,44 @@ def engines_file_path(
     return Path(root) / "config" / "engines.json"
 
 
+def _relative_repo_path(value: Any) -> bool:
+    """True for a relative path that cannot escape the checkout."""
+    if not isinstance(value, str) or not value or "\0" in value or value.startswith("/"):
+        return False
+    return ".." not in Path(value).parts
+
+
+def _validate_upstream_pins(errors: list[str], where: str, upstream: Mapping[str, Any]) -> None:
+    """Check digest, commit, tag, and dockerfile pins when those keys are present."""
+    for key in ("base_digest", "prebuilt_digest"):
+        if key not in upstream:
+            continue
+        val = upstream[key]
+        if not isinstance(val, str) or not SHA256_RE.fullmatch(val):
+            errors.append(f"{where}.upstream.{key}: must match {SHA256_RE.pattern}")
+    for key in ("commit", "plugin_commit", "offload_commit"):
+        if key not in upstream:
+            continue
+        val = upstream[key]
+        if not isinstance(val, str) or not COMMIT_RE.fullmatch(val):
+            errors.append(f"{where}.upstream.{key}: must match {COMMIT_RE.pattern}")
+    for key in ("engine_asset_sha256", "engine_sha256"):
+        if key not in upstream:
+            continue
+        val = upstream[key]
+        if not isinstance(val, str) or not HEX64_RE.fullmatch(val):
+            errors.append(f"{where}.upstream.{key}: must match {HEX64_RE.pattern}")
+    if "base_tag" in upstream:
+        val = upstream["base_tag"]
+        if not isinstance(val, str) or not TAG_RE.fullmatch(val):
+            errors.append(f"{where}.upstream.base_tag: must match {TAG_RE.pattern}")
+    if "dockerfile" in upstream and not _relative_repo_path(upstream["dockerfile"]):
+        errors.append(
+            f"{where}.upstream.dockerfile: must be a relative path without '..' "
+            "or a leading '/'"
+        )
+
+
 def validate_engines_doc(doc: Any) -> list[str]:
     """Validate a parsed `config/engines.json` structure and return error strings."""
     if not isinstance(doc, dict):
@@ -227,8 +268,11 @@ def validate_engines_doc(doc: Any) -> list[str]:
             bm = rec["build_mode"]
             if not isinstance(bm, str) or not bm.strip():
                 errors.append(f"{where}.build_mode: must be a non-empty string")
-        if "upstream" in rec and not isinstance(rec["upstream"], dict):
-            errors.append(f"{where}.upstream: must be an object")
+        if "upstream" in rec:
+            if not isinstance(rec["upstream"], dict):
+                errors.append(f"{where}.upstream: must be an object")
+            else:
+                _validate_upstream_pins(errors, where, rec["upstream"])
         if "host_requirements" in rec:
             reqs = rec["host_requirements"]
             if not isinstance(reqs, list) or any(
@@ -270,8 +314,8 @@ def validate_engines_doc(doc: Any) -> list[str]:
                             )
                     if "tag" in bmeta:
                         tg = bmeta["tag"]
-                        if not isinstance(tg, str) or not tg.strip():
-                            errors.append(f"{b_where}.tag: must be a non-empty string")
+                        if not isinstance(tg, str) or not TAG_RE.fullmatch(tg):
+                            errors.append(f"{b_where}.tag: must match {TAG_RE.pattern}")
                     if "base_digest" in bmeta:
                         bd = bmeta["base_digest"]
                         if not isinstance(bd, str) or not SHA256_RE.fullmatch(bd):
@@ -280,12 +324,29 @@ def validate_engines_doc(doc: Any) -> list[str]:
                             )
         if "default_tested" in rec:
             dt = rec["default_tested"]
-            if not isinstance(dt, str) or not dt.strip():
-                errors.append(f"{where}.default_tested: must be a non-empty string")
-            elif isinstance(rec.get("tested_builds"), dict) and dt not in rec["tested_builds"]:
+            if not isinstance(dt, str) or not BUILD_ID_RE.fullmatch(dt):
                 errors.append(
-                    f"{where}.default_tested: {dt!r} is not in tested_builds"
+                    f"{where}.default_tested: must match {BUILD_ID_RE.pattern}"
                 )
+            elif isinstance(rec.get("tested_builds"), dict):
+                if dt not in rec["tested_builds"]:
+                    errors.append(
+                        f"{where}.default_tested: {dt!r} is not in tested_builds"
+                    )
+            elif "tested_builds" not in rec:
+                # No tested_builds map: the default has to name the upstream pin.
+                upstream = rec.get("upstream") if isinstance(rec.get("upstream"), dict) else {}
+                mode = rec.get("build_mode")
+                if mode == "image_pull_or_source" and dt != upstream.get("tag"):
+                    errors.append(
+                        f"{where}.default_tested: {dt!r} must equal upstream.tag "
+                        f"{upstream.get('tag')!r}"
+                    )
+                elif mode == "host_checkout" and dt != upstream.get("version"):
+                    errors.append(
+                        f"{where}.default_tested: {dt!r} must equal upstream.version "
+                        f"{upstream.get('version')!r}"
+                    )
     return errors
 
 

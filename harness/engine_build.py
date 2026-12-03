@@ -36,11 +36,14 @@ if str(HARNESS) not in sys.path:
 import engine_state  # noqa: E402
 
 SUPPORTED_BUILD_RECIPES = {"llama-vulkan", "llama-sycl", "vllm"}
-BUILD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-COMMIT_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+BUILD_ID_RE = engine_state.BUILD_ID_RE
+COMMIT_RE = engine_state.COMMIT_RE
 SHA256_RE = engine_state.SHA256_RE
 PINNED_REF_RE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
+_SYNTAX_DIRECTIVE_RE = re.compile(r"^\s*#\s*syntax\s*=\s*(\S+)\s*$", re.IGNORECASE)
+_GIT_SHORTHAND_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
+# protocol.allow=never blocks ssh, git, and ext helpers; https and file stay open.
 GIT_SAFE_FLAGS = (
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.fsmonitor=",
@@ -48,6 +51,9 @@ GIT_SAFE_FLAGS = (
     "-c", "filter.lfs.clean=",
     "-c", "filter.lfs.process=",
     "-c", "filter.lfs.required=false",
+    "-c", "protocol.allow=never",
+    "-c", "protocol.https.allow=always",
+    "-c", "protocol.file.allow=always",
 )
 
 _LEGACY_ENV_FILES = {
@@ -387,11 +393,16 @@ def resolve_manifest_digest(
 
     docker_exe = _resolve_executable(docker_bin)
     if docker_exe is not None:
-        res = _run(
-            [docker_exe, "buildx", "imagetools", "inspect", ref],
-            timeout=timeout_s,
-        )
-        if res.returncode == 0:
+        # A timed-out buildx inspect is not fatal: the registry API is the fallback,
+        # and that path raises EngineBuildError if it also cannot resolve the digest.
+        try:
+            res = _run(
+                [docker_exe, "buildx", "imagetools", "inspect", ref],
+                timeout=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            res = None
+        if res is not None and res.returncode == 0:
             for line in res.stdout.splitlines():
                 if line.strip().lower().startswith("manifests:"):
                     break
@@ -523,6 +534,8 @@ def _collect_stages_and_pin(
 
     for is_instr, chunk in blocks:
         if not is_instr:
+            for line in chunk:
+                _refuse_unpinned_syntax(line)
             out_lines.extend(chunk)
             continue
         logical = _join_instruction(chunk)
@@ -612,19 +625,92 @@ def _collect_stages_and_pin(
             out_lines.extend(chunk)
             continue
 
+        if kw == "RUN":
+            _refuse_unpinned_run_mounts(logical, global_args, stages)
+
         out_lines.extend(chunk)
 
     return "".join(out_lines), stages
+
+
+def _refuse_unpinned_syntax(line: str) -> None:
+    """Refuse a `# syntax=` image that is not already `@sha256:` pinned.
+
+    The directive is fetched by tag before any FROM rewrite runs, so an unpinned
+    reference cannot be made safe by the later pinning pass.
+    """
+    match = _SYNTAX_DIRECTIVE_RE.match(line.rstrip("\r\n"))
+    if not match:
+        return
+    ref = match.group(1)
+    if "$" in ref or not PINNED_REF_RE.fullmatch(ref):
+        raise EngineBuildError(
+            f"refusing unpinned Dockerfile parser directive {line.strip()!r}"
+        )
+
+
+def _refuse_unpinned_run_mounts(
+    logical: str,
+    global_args: Mapping[str, str],
+    stages: set[str],
+) -> None:
+    """Refuse RUN --mount from= that names an external image not pinned to @sha256:.
+
+    BuildKit pulls that source by tag. An internal stage, scratch, or a numeric
+    stage index is local to this Dockerfile and is allowed.
+    """
+    body = logical.lstrip().split(None, 1)
+    if len(body) < 2:
+        return
+    try:
+        tokens = shlex.split(body[1])
+    except ValueError:
+        tokens = body[1].split()
+    for tok in tokens:
+        if tok == "--" or not tok.startswith("--"):
+            break
+        if not tok.lower().startswith("--mount="):
+            continue
+        spec = tok.split("=", 1)[1]
+        for pair in spec.split(","):
+            if "=" not in pair:
+                continue
+            key, val = pair.split("=", 1)
+            if key.lower() != "from":
+                continue
+            expanded = _expand_args(val, global_args)
+            if (
+                expanded.lower() == "scratch"
+                or expanded.isdigit()
+                or expanded.lower() in stages
+            ):
+                continue
+            if "$" in expanded or not PINNED_REF_RE.fullmatch(expanded):
+                raise EngineBuildError(
+                    f"refusing unpinned RUN --mount from={expanded!r}"
+                )
+
+
+def pin_dockerfile_bases_with_stages(
+    text: str,
+    resolve_fn: Callable[[str], str],
+) -> tuple[str, set[str]]:
+    """Pin external FROM and COPY --from, then re-parse the result.
+
+    The second pass has no resolver, so an unpinned external base, `# syntax=`
+    image, or RUN --mount from= cannot reach `docker build`.
+    """
+    pinned_text, stages = _collect_stages_and_pin(text, resolve_fn)
+    _collect_stages_and_pin(pinned_text, None)
+    return pinned_text, stages
 
 
 def pin_dockerfile_bases(
     text: str,
     resolve_fn: Callable[[str], str],
 ) -> str:
-    """Pin every external `FROM` and `COPY --from=` in a Dockerfile to `@sha256:`."""
-    pinned_text, _ = _collect_stages_and_pin(text, resolve_fn)
-    # Re-verify the emitted text independently so no unpinned external base survives.
-    _collect_stages_and_pin(pinned_text, None)
+    """Pin every external FROM and COPY --from in a Dockerfile to `@sha256:`."""
+    pinned_text, _ = pin_dockerfile_bases_with_stages(text, resolve_fn)
     return pinned_text
 
 
@@ -660,7 +746,8 @@ def _extract_version(
     image_id: str,
     *,
     fallback_tag: str | None = None,
-) -> tuple[str, str | None]:
+    requested_build_id: str | None = None,
+) -> tuple[str, str | None, str | None]:
     if recipe == "llama-vulkan":
         res = _run(
             [
@@ -681,7 +768,7 @@ def _extract_version(
                 f"offline version probe failed for {recipe} ({image_id}): {detail}"
             )
         build_id, commit = parse_llama_version(f"{res.stdout}\n{res.stderr}")
-        return build_id, commit
+        return build_id, commit, None
 
     if recipe == "llama-sycl":
         cmd = (
@@ -709,7 +796,7 @@ def _extract_version(
                 f"offline version probe failed for {recipe} ({image_id}): {detail}"
             )
         build_id, commit = parse_llama_version(f"{res.stdout}\n{res.stderr}")
-        return build_id, commit
+        return build_id, commit, None
 
     if recipe == "vllm":
         res = _run(
@@ -733,12 +820,20 @@ def _extract_version(
             )
         lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
         ver = lines[-1] if lines else ""
+        engine_version = ver or None
+        # The catalog id stays the lock key. The probed string is engine_version,
+        # because a dev version must not replace default_tested.
+        if requested_build_id is not None:
+            if not BUILD_ID_RE.fullmatch(requested_build_id):
+                raise EngineBuildError(
+                    f"requested build id {requested_build_id!r} does not match "
+                    f"{BUILD_ID_RE.pattern}"
+                )
+            return requested_build_id, None, engine_version
         if ver and BUILD_ID_RE.fullmatch(ver):
-            return ver, None
-        if not ver and fallback_tag and BUILD_ID_RE.fullmatch(fallback_tag):
-            return fallback_tag, None
+            return ver, None, engine_version
         if fallback_tag and BUILD_ID_RE.fullmatch(fallback_tag):
-            return fallback_tag, None
+            return fallback_tag, None, engine_version
         raise EngineBuildError(
             f"invalid or empty vLLM version output {ver!r} and no valid fallback tag"
         )
@@ -756,6 +851,8 @@ def _run_serve_gate(
     candidate_ref: str,
     env: Mapping[str, str],
 ) -> subprocess.CompletedProcess[str]:
+    # Empty image vars block builder.env values from a different backend. The
+    # candidate is applied after, and XDG is masked so the child cannot read it.
     gate_env = {
         "A770B_SERVE": "compose",
         "A770B_SERVED_BACKEND": backend,
@@ -768,10 +865,14 @@ def _run_serve_gate(
         "A770B_DATA": str(data_dir),
         "PATH": env.get("PATH", ""),
         "HOME": env.get("HOME", ""),
-        image_var: candidate_ref,
+        "XDG_CONFIG_HOME": "/nonexistent",
+        "A770B_LLAMA_IMAGE": "",
+        "A770B_VLLM_IMAGE": "",
+        "A770B_SGLANG_IMAGE": "",
         "A770B_IMAGE_SOURCE": "env",
         "A770B_IMAGE_SOURCE_VAR": image_var,
     }
+    gate_env[image_var] = candidate_ref
     return _run(
         ["bash", str(project_root / "harness" / "serve_compose.sh"), "gate"],
         env=gate_env,
@@ -792,6 +893,10 @@ def _run_ca_gate_and_refresh(
     raw_tag: str | None,
     env: Mapping[str, str],
 ) -> tuple[str, bool]:
+    # The refresh image stays on tmp-<pid>-ca until the re-scan passes, so a
+    # failed trust check cannot replace local_tag.
+    tmp_ca_tag: str | None = None
+    tmp_built = False
     try:
         gate_res = _run_serve_gate(
             project_root=project_root,
@@ -819,6 +924,7 @@ def _run_ca_gate_and_refresh(
             )
 
         refresh_df = project_root / "compose" / "refresh-ca.Dockerfile"
+        tmp_ca_tag = f"{local_tag.rsplit(':', 1)[0]}:tmp-{os.getpid()}-ca"
         build_res = _run(
             [
                 docker_exe,
@@ -829,7 +935,7 @@ def _run_ca_gate_and_refresh(
                 "--build-arg",
                 f"BASE={base_ref}",
                 "-t",
-                local_tag,
+                tmp_ca_tag,
                 str(project_root),
             ]
         )
@@ -838,10 +944,11 @@ def _run_ca_gate_and_refresh(
             raise EngineBuildError(
                 f"CA refresh build via compose/refresh-ca.Dockerfile failed: {detail}"
             )
-        refreshed_id = _inspect_image_id(docker_exe, local_tag)
+        tmp_built = True
+        refreshed_id = _inspect_image_id(docker_exe, tmp_ca_tag)
         if not refreshed_id:
             raise EngineBuildError(
-                f"refreshed image {local_tag} did not inspect to a valid sha256 image id"
+                f"refreshed image {tmp_ca_tag} did not inspect to a valid sha256 image id"
             )
         recheck = _run_serve_gate(
             project_root=project_root,
@@ -857,25 +964,56 @@ def _run_ca_gate_and_refresh(
             raise EngineBuildError(
                 f"refreshed image {refreshed_id} failed CA trust re-scan: {detail}"
             )
+        tag_res = _run([docker_exe, "tag", refreshed_id, local_tag])
+        if tag_res.returncode != 0:
+            detail = (tag_res.stderr or tag_res.stdout).strip()
+            raise EngineBuildError(
+                f"docker tag {refreshed_id} {local_tag} failed: {detail}"
+            )
         return refreshed_id, True
     finally:
+        if tmp_built and tmp_ca_tag:
+            _run([docker_exe, "rmi", tmp_ca_tag])
         if raw_tag and raw_tag != local_tag:
             _run([docker_exe, "rmi", raw_tag])
 
 
+def _repo_url(url: str) -> str:
+    """Accept https://, file://, an absolute path, or an org/repo shorthand.
+
+    ssh://, git://, ext::, and other schemes are refused so a catalog URL cannot
+    start an external helper.
+    """
+    if not isinstance(url, str):
+        raise EngineBuildError(f"invalid git url {url!r}")
+    text = url.strip()
+    if not text or text.startswith("-") or any(ch.isspace() or ch == "\0" for ch in text):
+        raise EngineBuildError(f"invalid git url {text!r}")
+    lowered = text.lower()
+    if lowered.startswith(("https://", "file://")) or text.startswith("/"):
+        return text
+    if "://" in text or lowered.startswith("ext::") or ":" in text:
+        raise EngineBuildError(
+            f"refusing git url {text!r} "
+            "(allowed: https://, file://, absolute path, org/repo)"
+        )
+    if not _GIT_SHORTHAND_RE.fullmatch(text):
+        raise EngineBuildError(
+            f"refusing git url {text!r} "
+            "(allowed: https://, file://, absolute path, org/repo)"
+        )
+    return f"https://github.com/{text}.git"
+
+
 def _source_repo_url(upstream: Mapping[str, Any]) -> str:
+    """Resolve upstream git_url or repo through `_repo_url`."""
     git_url = upstream.get("git_url")
     if isinstance(git_url, str) and git_url.strip():
-        url = git_url.strip()
-        if url.startswith("-"):
-            raise EngineBuildError(f"invalid git_url {url!r}")
-        return url
+        return _repo_url(git_url)
     repo = upstream.get("repo", "")
-    if not isinstance(repo, str) or not repo.strip() or repo.startswith("-"):
+    if not isinstance(repo, str) or not repo.strip():
         raise EngineBuildError(f"missing or invalid upstream repo {repo!r}")
-    if repo.startswith(("file://", "https://", "/")):
-        return repo
-    return f"https://github.com/{repo}.git"
+    return _repo_url(repo)
 
 
 def _build_from_pinned_commit(
@@ -978,12 +1116,10 @@ def _build_from_pinned_commit(
             raise EngineBuildError(f"dockerfile not found in source tree: {df_rel!r}")
 
         df_text = df_path.read_text(encoding="utf-8")
-        pinned_text, stages = _collect_stages_and_pin(
+        pinned_text, stages = pin_dockerfile_bases_with_stages(
             df_text,
             lambda r: resolve_manifest_digest(r, docker_bin=docker_exe),
         )
-        # Re-verify independently so no unpinned external base can reach docker build.
-        _collect_stages_and_pin(pinned_text, None)
         pinned_df = tmp_path / "pinned.Dockerfile"
         pinned_df.write_text(pinned_text, encoding="utf-8")
 
@@ -1226,7 +1362,7 @@ def _resolve_update_plan(
 
 def format_plan(plan: BuildPlan) -> str:
     """Format a human-readable build/update plan prior to any side effects."""
-    size_str = f"~{plan.estimated_size_gb} GiB" if plan.estimated_size_gb else "unknown"
+    size_str = f"~{plan.estimated_size_gb} GB" if plan.estimated_size_gb else "unknown"
     lines = [
         f"Engine {plan.subcommand} plan:",
         f"  recipe:          {plan.recipe}",
@@ -1268,6 +1404,7 @@ def _record_lock_build(
     local_tag: str,
     base_digest: str | None = None,
     commit: str | None = None,
+    engine_version: str | None = None,
 ) -> dict[str, Any]:
     built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entry: dict[str, Any] = {
@@ -1281,6 +1418,8 @@ def _record_lock_build(
         entry["base_digest"] = base_digest
     if commit:
         entry["commit"] = commit
+    if engine_version:
+        entry["engine_version"] = engine_version
 
     def _mutate(doc: dict[str, Any]) -> dict[str, Any]:
         rec_map = doc.setdefault("recipes", {})
@@ -1385,7 +1524,7 @@ def _format_list_human(summary: Mapping[str, Any]) -> str:
     for name, info in summary["recipes"].items():
         status_tag = "supported" if info["build_supported"] else "byo / deferred"
         size_note = (
-            f"~{info['estimated_size_gb']} GiB"
+            f"~{info['estimated_size_gb']} GB"
             if info.get("estimated_size_gb")
             else "size unknown"
         )
@@ -1437,14 +1576,16 @@ def _execute_pull_and_gate(
     pinned_ref = resolve_manifest_digest(plan.upstream_ref, docker_bin=docker_exe)
     base_digest = pinned_ref.split("@", 1)[1]
     candidate_id = pull_by_digest(docker_exe, pinned_ref)
-    build_id, extracted_commit = _extract_version(
+    build_id, extracted_commit, engine_version = _extract_version(
         docker_exe,
         plan.recipe,
         candidate_id,
         fallback_tag=plan.fallback_tag,
+        requested_build_id=plan.requested_build_id,
     )
     if not BUILD_ID_RE.fullmatch(build_id):
         raise EngineBuildError(f"invalid extracted build id {build_id!r}")
+    _require_pulled_llama_identity(plan, rec, build_id, extracted_commit)
     local_tag = f"{rec['local_tag_prefix']}:{build_id}"
     final_id, ca_refreshed = _run_ca_gate_and_refresh(
         project_root=project_root,
@@ -1471,8 +1612,42 @@ def _execute_pull_and_gate(
         local_tag=local_tag,
         base_digest=base_digest,
         commit=commit,
+        engine_version=engine_version,
     )
     return build_id, final_id, ca_refreshed
+
+
+def _require_pulled_llama_identity(
+    plan: BuildPlan,
+    rec: Mapping[str, Any],
+    build_id: str,
+    extracted_commit: str | None,
+) -> None:
+    """Fail when a pulled llama image is not the tested build that was requested.
+
+    A moved tag would otherwise be recorded under a different id. `--build <commit>`
+    is the path that builds that commit instead of trusting the tag.
+    """
+    if plan.recipe not in ("llama-vulkan", "llama-sycl") or not plan.requested_build_id:
+        return
+    want_id = plan.requested_build_id
+    problems: list[str] = []
+    if build_id != want_id:
+        problems.append(f"build {build_id!r} != requested {want_id!r}")
+    tested = rec.get("tested_builds") or {}
+    meta = tested.get(want_id) if isinstance(tested, dict) else None
+    want_commit = meta.get("commit") if isinstance(meta, dict) else None
+    if want_commit and extracted_commit:
+        got = extracted_commit.lower()
+        want = str(want_commit).lower()
+        if not (got.startswith(want) or want.startswith(got)):
+            problems.append(f"commit {extracted_commit!r} != tested {want_commit!r}")
+    if problems:
+        raise EngineBuildError(
+            f"pulled image does not match tested build {want_id!r} ("
+            + "; ".join(problems)
+            + "). Use --build <commit> for a pinned source build."
+        )
 
 
 def run_build(
@@ -1529,7 +1704,7 @@ def run_build(
             env=environ,
         )
         try:
-            extracted_build, extracted_commit = _extract_version(
+            extracted_build, extracted_commit, _probed = _extract_version(
                 docker_exe, recipe, candidate_id
             )
             if extracted_commit and not (
