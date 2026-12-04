@@ -99,7 +99,7 @@ A source build runs the Dockerfile's own steps in a container. The harness rewri
 
 An image is recorded in `engines.lock.json` only after the same certificate trust gate a serve uses. The gate runs the image with no network. When it passes, the image is tagged and then recorded. When it fails with the marker for the compromised emSign root, a refreshed image is built and scanned again, and the final tag is applied only after that second scan passes. Any other gate failure stops the command and does not record the image. Strata has no image, so it does not take this scan. It is recorded after the two SHA-256 checks, a clean checkout, and an offline `import sys` of the new virtualenv. The old Strata directory stays until that record is written.
 
-None of this checks that the engine runs a model or that a weight file matches a row. A full build of `sglang`, `vllm-exl3` or `strata` from these public sources has not been completed ([running.html](running.html#engine-recipes)).
+None of this checks that the engine runs a model or that a weight file matches a row. A full build of `sglang` or `vllm-exl3` from these public sources has not been completed. One `strata` build has. The record is on [running.html](running.html#engine-recipes).
 
 ## What the harness touches on the host
 

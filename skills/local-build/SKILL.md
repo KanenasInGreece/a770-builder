@@ -168,9 +168,9 @@ review) and before adding an exported row to the registry.
   lines are copied into the SGLang env file. A corrupt `$A770B_DATA/engines.lock.json` stops a serve that has no image
   variable set and uses a lock recipe (`<project>/docs/src/running.md`, "Engine recipes"): restore
   `engines.lock.json.bak` or rebuild, and do not delete the lock to get past the error. The
-  `sglang`, `vllm-exl3` and `strata` recipes have not had a full build from public sources. What a build fetches, and
-  what it does not check, is in `<project>/docs/src/security.md` ("Engine builds"). The command detail is in
-  `<project>/docs/src/running.md` ("Engine recipes").
+  `sglang` and `vllm-exl3` recipes have not had a full build from public sources. The `strata` recipe has, once.
+  What a build fetches, and what it does not check, is in `<project>/docs/src/security.md` ("Engine builds"). The
+  command detail is in `<project>/docs/src/running.md` ("Engine recipes").
 
 ## Read when needed
 
