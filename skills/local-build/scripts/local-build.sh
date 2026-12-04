@@ -1100,17 +1100,53 @@ doctor(){
     if [ "$val" = "$default" ]; then echo "ok   input $var=$val — $label (this project's default)"
     else echo "ok   input $var=$val — $label (your own override)"; fi
   }
-  local _cards_file="${A770B_CARDS_FILE:-$A770B_PROJECT/config/cards.json}"
-  local _known_cards=""
-  if [ -f "$_cards_file" ]; then
-    _known_cards=$(python3 -c 'import json,sys; cards=json.load(open(sys.argv[1])).get("cards",{}); print(", ".join(sorted(k for k, v in cards.items() if v.get("role", "builder") == "builder")))' "$_cards_file" 2>/dev/null || true)
+  local _cards_line _known_cards _cards_bad _accept
+  _cards_bad=0
+  _cards_line=""
+  _known_cards=""
+  if [ ! -f "$A770B_PROJECT/harness/cards.py" ]; then
+    echo "MISSING cards: $A770B_PROJECT/harness/cards.py is absent. Update the project (git -C \"$A770B_PROJECT\" pull) so this checkout has the card loader."
+    missing=$((missing+1))
+    _cards_bad=1
+    _known_cards=""
+  elif [ -n "${A770B_CARDS_FILE:-}" ]; then
+    _cards_line=$(python3 "$A770B_PROJECT/harness/cards.py" builder-names \
+      --project="$A770B_PROJECT" --cards-file="$A770B_CARDS_FILE")
+  else
+    _cards_line=$(python3 "$A770B_PROJECT/harness/cards.py" builder-names \
+      --project="$A770B_PROJECT")
   fi
+  case "$_cards_line" in
+    error:*)
+      echo "MISSING cards: ${_cards_line#error:}"
+      missing=$((missing+1))
+      _cards_bad=1
+      _known_cards=""
+      ;;
+    *) _known_cards=$_cards_line ;;
+  esac
   if [ -z "${A770B_CARD:-}" ]; then
     echo "MISSING input A770B_CARD is unset — the builder card identity; set it in builder.env to one of: ${_known_cards:-b70, a770}"
     missing=$((missing+1))
-  elif [ -n "$_known_cards" ] && ! python3 -c 'import json,sys; cards=json.load(open(sys.argv[1])).get("cards",{}); role=sys.argv[3] or cards.get(sys.argv[2],{}).get("role","builder"); sys.exit(0 if sys.argv[2] in cards and role == "builder" else 1)' "$_cards_file" "$A770B_CARD" "${A770B_CARD_ROLE:-}" 2>/dev/null; then
-    echo "MISSING input A770B_CARD=$A770B_CARD is unknown — set it in builder.env to one of: $_known_cards"
-    missing=$((missing+1))
+  elif [ "$_cards_bad" = 1 ]; then
+    :
+  elif [ -n "$_known_cards" ]; then
+    _accept=0
+    if [ -n "${A770B_CARDS_FILE:-}" ]; then
+      python3 "$A770B_PROJECT/harness/cards.py" accepts-builder \
+        --project="$A770B_PROJECT" --card="$A770B_CARD" \
+        --role="${A770B_CARD_ROLE:-}" --cards-file="$A770B_CARDS_FILE" || _accept=$?
+    else
+      python3 "$A770B_PROJECT/harness/cards.py" accepts-builder \
+        --project="$A770B_PROJECT" --card="$A770B_CARD" \
+        --role="${A770B_CARD_ROLE:-}" || _accept=$?
+    fi
+    if [ "$_accept" -ne 0 ]; then
+      echo "MISSING input A770B_CARD=$A770B_CARD is unknown — set it in builder.env to one of: $_known_cards"
+      missing=$((missing+1))
+    else
+      echo "ok   input A770B_CARD=$A770B_CARD — the builder card identity"
+    fi
   else
     echo "ok   input A770B_CARD=$A770B_CARD — the builder card identity"
   fi

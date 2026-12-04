@@ -2149,6 +2149,13 @@ def test_export_checks_result_level_identity_fields(kit_env, tmp_path, monkeypat
     )
 
 
+def test_forward_env_includes_xdg_config_home(monkeypatch, tmp_path):
+    xdg = tmp_path / "xdg-forward"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    forwarded = dict(ql.iter_forward_env())
+    assert forwarded.get("XDG_CONFIG_HOME") == str(xdg)
+
+
 def test_forward_env_preserves_image_option_vars_and_user_set_vars(tmp_path, monkeypatch):
     """forward-env forwards allow-listed image_options vars so systemd jobs keep explicit overrides."""
     import shlex

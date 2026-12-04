@@ -4,6 +4,7 @@
 #                          →  <project>/config/builder.<mode>.env  →  ${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.<mode>.env
 #                          →  variables already in the environment. The mode naming the per-mode files is the mode
 #                          after the two builder.env files and the environment have been read.
+# A relative XDG_CONFIG_HOME is unset, as the XDG base dir spec requires an absolute path. Same rule as cards.py.
 # Copy config/builder.env.example to one of those two places and edit. Nothing else needs touching.
 # uv older than 0.13.4 still trusts the compromised emSign ECC Root CA - G3 root from the bundle it ships.
 _uv_bin=$(command -v uv || true)
@@ -29,6 +30,14 @@ unset _uv_bin _uv_ver _uvx_bin _uvx_ver
 A770B_PROJECT="${A770B_PROJECT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck disable=SC1090 # builder.env is named at run time; the linter cannot follow it and need not
 _a770b_load(){ [ -f "$1" ] && { set -a; . "$1"; set +a; }; return 0; }
+# A relative XDG_CONFIG_HOME is unset. An absolute value is used as given. Same rule as cards.py.
+_xdg_config_home() {
+  local dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+  case "$dir" in
+    /*) printf '%s\n' "$dir" ;;
+    *) printf '%s\n' "$HOME/.config" ;;
+  esac
+}
 # Values set by the caller win over files. Each exported A770B_ variable is saved whole by name, so a value that holds a
 # newline is quoted as one word and no line inside it is ever evaluated on its own.
 # Exported A770B_IMAGE_SOURCE and A770B_IMAGE_SOURCE_VAR stay intact across env.sh so child processes skip duplicate notices.
@@ -48,13 +57,13 @@ _a770b_snapshot=""
 [ "${#_caller_exported[@]}" -eq 0 ] || _a770b_snapshot=$(declare -p "${_caller_exported[@]}")
 unset _caller_exported _caller_name
 _a770b_load "$A770B_PROJECT/config/builder.env"
-_a770b_load "${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/builder.env"
+_a770b_load "$(_xdg_config_home)/a770-builder/builder.env"
 eval "$_a770b_snapshot"                                  # a mode from the calling environment names the per-mode files
 : "${A770B_CARD_MODE:=display}"
 case "$A770B_CARD_MODE" in display|inference) ;; *) echo "⛔ A770B_CARD_MODE must be display or inference (it is '$A770B_CARD_MODE')" >&2; return 2 2>/dev/null || exit 2;; esac
 _a770b_selected_mode=$A770B_CARD_MODE
 _a770b_load "$A770B_PROJECT/config/builder.$A770B_CARD_MODE.env"
-_a770b_load "${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/builder.$A770B_CARD_MODE.env"
+_a770b_load "$(_xdg_config_home)/a770-builder/builder.$A770B_CARD_MODE.env"
 [ "$A770B_CARD_MODE" = "$_a770b_selected_mode" ] || { echo "⛔ a builder.$_a770b_selected_mode.env (in config/ or ~/.config/a770-builder/) sets A770B_CARD_MODE=$A770B_CARD_MODE: a per-mode file cannot switch the mode that selected it" >&2; return 2 2>/dev/null || exit 2; }
 eval "$_a770b_snapshot"; unset _a770b_snapshot _a770b_selected_mode
 
@@ -80,50 +89,21 @@ case "$A770B_CARD" in
 esac
 : "${A770B_CARD_VRAM_TOTAL:=}"
 if [ -n "$A770B_CARD" ] && [ "$_builder_card_ok" = 1 ]; then
-  _a770b_cards_file="${A770B_CARDS_FILE:-$A770B_PROJECT/config/cards.json}"
-  _a770b_card_lines=$(python3 - "$_a770b_cards_file" "$A770B_CARD" "${1:-}" "$A770B_CARD_ROLE" <<'PY'
-import json, shlex, sys
-
-path, card, mode_cmd = sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else ""
-role_override = sys.argv[4] if len(sys.argv) > 4 else ""
-try:
-    with open(path, "r", encoding="utf-8") as fh:
-        doc = json.load(fh)
-except Exception as e:
-    if mode_cmd != "doctor":
-        print(f"⛔ cannot read cards file {path}: {e}", file=sys.stderr)
-    sys.exit(2)
-
-cards = doc.get("cards", {})
-builder_cards = [k for k, v in cards.items() if v.get("role", "builder") == "builder"]
-known = ", ".join(sorted(builder_cards))
-
-if card not in cards:
-    if mode_cmd != "doctor":
-        print(f"⛔ A770B_CARD '{card}' is not known (must be one of: {known})", file=sys.stderr)
-    sys.exit(2)
-
-row = cards[card]
-role = role_override or row.get("role", "builder")
-if role != "builder":
-    if mode_cmd != "doctor":
-        print(f"⛔ A770B_CARD '{card}' has role '{role}' (must be a card with role 'builder': {known})", file=sys.stderr)
-    sys.exit(2)
-
-# These lines are evaluated by the shell: shlex.quote makes each value one literal word.
-for name, key in (
-    ("_a770b_row_vk", "vk_device_select"),
-    ("_a770b_row_gpu", "gpu_match"),
-    ("_a770b_row_vram", "vram_gib"),
-    ("_a770b_row_oneapi", "oneapi_selector"),
-):
-    value = str(row.get(key) or "")
-    if any(c == "\0" or "\ud800" <= c <= "\udfff" for c in value):
-        print(f"⛔ cards file {path}: {card}.{key} holds a NUL character or an unpaired surrogate", file=sys.stderr)
-        sys.exit(2)
-    print(f"{name}={shlex.quote(value)}")
-PY
-  ) || { _builder_card_ok=0; [ "${1:-}" = "doctor" ] || { return 2 2>/dev/null || exit 2; }; }
+  # The helper is the cards.py beside this script, so a sourced copy is not
+  # the project tree's missing file, and --command= keeps a flag such as
+  # --dry-run from being read as a missing option.
+  _cards_py="$(dirname "${BASH_SOURCE[0]}")/cards.py"
+  if [ -n "${A770B_CARDS_FILE:-}" ]; then
+    _a770b_card_lines=$(python3 "$_cards_py" shell-row \
+      --project "$A770B_PROJECT" --card "$A770B_CARD" --command="${1:-}" \
+      --role="${A770B_CARD_ROLE}" --cards-file="$A770B_CARDS_FILE") \
+      || { _builder_card_ok=0; unset _cards_py; [ "${1:-}" = "doctor" ] || { return 2 2>/dev/null || exit 2; }; }
+  else
+    _a770b_card_lines=$(python3 "$_cards_py" shell-row \
+      --project "$A770B_PROJECT" --card "$A770B_CARD" --command="${1:-}" \
+      --role="${A770B_CARD_ROLE}") \
+      || { _builder_card_ok=0; unset _cards_py; [ "${1:-}" = "doctor" ] || { return 2 2>/dev/null || exit 2; }; }
+  fi
   if [ -n "$_a770b_card_lines" ]; then
     eval "$_a770b_card_lines"
     [ -n "$_a770b_row_vk" ] && : "${A770B_VK_DEVICE_SELECT:=$_a770b_row_vk}"
@@ -131,7 +111,7 @@ PY
     [ -n "$_a770b_row_vram" ] && : "${A770B_CARD_VRAM_TOTAL:=$_a770b_row_vram}"
     [ -n "$_a770b_row_oneapi" ] && : "${A770B_ONEAPI_DEVICE_SELECTOR:=$_a770b_row_oneapi}"
   fi
-  unset _a770b_card_lines _a770b_cards_file _a770b_row_vk _a770b_row_gpu _a770b_row_vram _a770b_row_oneapi
+  unset _a770b_card_lines _a770b_row_vk _a770b_row_gpu _a770b_row_vram _a770b_row_oneapi _cards_py
 fi
 export A770B_CARD A770B_CARD_VRAM_TOTAL
 
@@ -197,7 +177,7 @@ fi
                                                           # a non-Intel driver set this to yours (see config/builder.env.example for how to find it)
 : "${A770B_PORT:=7890}";  : "${A770B_HOST:=127.0.0.1}";  : "${A770B_ALIAS:=local-builder}"
 : "${A770B_UBATCH:=512}";  : "${A770B_BATCH:=2048}"     # ubatch stays 512 in both modes (raising it gained 6 percent prefill when measured)
-: "${A770B_API_KEY_FILE:=${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/api.key}"   # the server's API key (one line, mode 600); created on first serve
+: "${A770B_API_KEY_FILE:=$(_xdg_config_home)/a770-builder/api.key}"   # the server's API key (one line, mode 600); created on first serve
 : "${A770B_ALLOW_NO_NVTOP:=0}"                           # 1 = start without VRAM readings (NOT on a card that draws a desktop)
 # Record which allow-listed container env vars the caller or builder.env set before defaulting
 # GGML_VK_DISABLE_COOPMAT below, while preserving an outer A770B_USER_SET_VARS across nested sources.

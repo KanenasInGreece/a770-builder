@@ -72,6 +72,7 @@ _HARNESS_DIR = str(Path(__file__).resolve().parent)
 if _HARNESS_DIR not in sys.path:
     sys.path.insert(0, _HARNESS_DIR)
 
+import cards
 import compose_override
 from live_backend import read
 
@@ -87,6 +88,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = REPO_ROOT
 REGISTRY_DIR = PROJECT_ROOT / "config" / "registry"
 CARDS_FILE = PROJECT_ROOT / "config" / "cards.json"
+# Published pages set this false so a local card never enters the catalogue.
+READ_LOCAL_CARDS = True
 ENGINES_FILE = PROJECT_ROOT / "config" / "engines.json"
 _ROOT_OVERRIDDEN = False
 # The shape of a card id: what env.sh accepts before it builds a registry path from one.
@@ -1347,13 +1350,35 @@ def _load(path: Path):
 
 
 def _known_cards() -> set[str]:
-    """The card ids in config/cards.json, or empty when it cannot be read."""
+    """Card ids from config/cards.json, plus the local overlay when that read is on.
+
+    An unreadable shipped file still yields no ids. A malformed overlay raises
+    CardsError so a check names that file instead of calling the card unknown.
+    """
+    return cards.known_ids(CARDS_FILE, include_local=READ_LOCAL_CARDS)
+
+
+def _local_cards_error(paths: list[Path]) -> str | None:
+    """The overlay message, once, when a path is a registry file under this root.
+
+    A --file outside the registry skips identity and must not require the overlay.
+    """
+    root = REGISTRY_DIR.resolve()
+    needs = False
+    for path in paths:
+        try:
+            Path(path).resolve().relative_to(root)
+        except ValueError:
+            continue
+        needs = True
+        break
+    if not needs:
+        return None
     try:
-        data = json.loads(CARDS_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return set()
-    cards = data.get("cards", {})
-    return set(cards) if isinstance(cards, dict) else set()
+        cards.known_ids(CARDS_FILE, include_local=READ_LOCAL_CARDS)
+    except cards.CardsError as exc:
+        return str(exc)
+    return None
 
 
 def _registry_files() -> list[Path]:
@@ -1418,13 +1443,22 @@ def _file_errors(path: Path) -> tuple[dict | None, list[str]]:
     data, err = _load(path)
     if err is not None:
         return None, [err]
-    return data, validate(data) + _registry_identity_errors(data, path)
+    try:
+        identity = _registry_identity_errors(data, path)
+    except cards.CardsError as exc:
+        # render and any other caller must name the overlay, not traceback.
+        return data, [str(exc)]
+    return data, validate(data) + identity
 
 
 def cmd_check(args) -> int:
     files = [Path(args.file)] if args.file else _registry_files()
     if not files:
         print(f"profiles: no registry files under {REGISTRY_DIR}", file=sys.stderr)
+        return 2
+    overlay = _local_cards_error(files)
+    if overlay:
+        print(f"profiles: {overlay}", file=sys.stderr)
         return 2
     ok = True
     for path in files:
@@ -1441,7 +1475,12 @@ def cmd_env(args) -> int:
         print("profiles: env needs --file", file=sys.stderr)
         return 2
     # One read: what is validated here is what is written below.
-    data, errors = _file_errors(Path(args.file))
+    path = Path(args.file)
+    overlay = _local_cards_error([path])
+    if overlay:
+        print(f"profiles: {overlay}", file=sys.stderr)
+        return 2
+    data, errors = _file_errors(path)
     if errors:
         for e in errors:
             print(f"profiles: {e}", file=sys.stderr)
@@ -1756,7 +1795,11 @@ def _catalogue_rows() -> tuple[list[dict], list[str]]:
     errors of any file that does not check: the catalogue is never rendered from a file `check` refuses."""
     rows = []
     errors: list[str] = []
-    for path in _registry_files():
+    files = _registry_files()
+    overlay = _local_cards_error(files)
+    if overlay:
+        return [], [overlay]
+    for path in files:
         data, file_errors = _file_errors(path)
         if file_errors:
             errors.extend(f"{path.name}: {e}" for e in file_errors)

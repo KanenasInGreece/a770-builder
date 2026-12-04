@@ -42,6 +42,7 @@ def _minimal_env_project(tmp_path: Path, builder_env_text: str = "") -> Path:
     (proj / "harness").mkdir(parents=True)
     (proj / "config" / "registry").mkdir(parents=True)
     shutil.copy2(HARNESS / "env.sh", proj / "harness" / "env.sh")
+    shutil.copy2(HARNESS / "cards.py", proj / "harness" / "cards.py")
     shutil.copy2(HARNESS / "profiles.py", proj / "harness" / "profiles.py")
     shutil.copy2(HARNESS / "live_backend.py", proj / "harness" / "live_backend.py")
     shutil.copy2(HARNESS / "profiling_contract.py", proj / "harness" / "profiling_contract.py")

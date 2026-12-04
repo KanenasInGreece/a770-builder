@@ -509,7 +509,7 @@ fi
 u8="$t/u8"; mkdir -p "$u8/refused/live/deep" "$u8/good" "$u8/proj/harness" "$u8/proj/config" "$u8/proj/inside/deep"
 echo "witness" > "$u8/refused/live/deep/witness.txt"
 echo "witness" > "$u8/proj/inside/deep/witness.txt"
-cp "$here/harness/profiles.py" "$here/harness/profiling_contract.py" "$here/harness/live_backend.py" "$here/harness/compose_override.py" "$u8/proj/harness/"
+cp "$here/harness/profiles.py" "$here/harness/cards.py" "$here/harness/profiling_contract.py" "$here/harness/live_backend.py" "$here/harness/compose_override.py" "$u8/proj/harness/"
 mkdir -p "$u8/proj/config/registry"
 cp "$here/config/registry/a770.display.json" "$u8/proj/config/registry/a770.display.json"
 cp "$here/config/cards.json" "$u8/proj/config/cards.json"

@@ -42,7 +42,7 @@ The person adding a row also checks what the computation cannot: every probe ans
 
 ## Cards
 
-[config/cards.json](https://github.com/KanenasInGreece/a770-builder/blob/main/config/cards.json) holds each card's PCI id, total VRAM, `nvtop` match string, generation, native XMX formats and device selectors. The registry has rows for the Arc A770 (Xe1, DG2) in both modes and the Arc Pro B70 (Xe2, Battlemage G31) in inference mode. The Arc B580 is filed as an encoder card; it serves as a builder only with `A770B_CARD_ROLE=builder`, and it has no measured rows.
+[config/cards.json](https://github.com/KanenasInGreece/a770-builder/blob/main/config/cards.json) holds each card's PCI id, total VRAM, `nvtop` match string, generation, native XMX formats and device selectors. A machine may add a card in `cards.local.json`; that card is not part of this published catalogue. The registry has rows for the Arc A770 (Xe1, DG2) in both modes and the Arc Pro B70 (Xe2, Battlemage G31) in inference mode. The Arc B580 is filed as an encoder card; it serves as a builder only with `A770B_CARD_ROLE=builder`, and it has no measured rows.
 
 ## Engines and backends
 

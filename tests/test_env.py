@@ -46,6 +46,41 @@ def run_bash(script: str, env: dict, cwd: Path = ROOT) -> subprocess.CompletedPr
 # ── (2) A770B_RESET_PATTERN is a real, honoured knob ─────────────────────────────────────────────────────────
 
 
+def test_a_relative_xdg_config_home_does_not_load_builder_env(tmp_path):
+    """A relative XDG_CONFIG_HOME is unset, the same rule as the card loader."""
+    home = tmp_path / "home"
+    (home / ".config" / "a770-builder").mkdir(parents=True)
+    (home / ".config" / "a770-builder" / "builder.env").write_text(
+        "A770B_PORT=7891\n", encoding="utf-8",
+    )
+    (home / ".config" / "a770-builder" / "builder.display.env").write_text(
+        "A770B_VRAM_CAP_GIB=8.25\n", encoding="utf-8",
+    )
+    project = tmp_path / "proj"
+    (project / "config").mkdir(parents=True)
+    poison = tmp_path / "relative-config" / "a770-builder"
+    poison.mkdir(parents=True)
+    (poison / "builder.env").write_text("A770B_PORT=1\n", encoding="utf-8")
+    (poison / "builder.display.env").write_text("A770B_VRAM_CAP_GIB=4.5\n", encoding="utf-8")
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        A770B_PROJECT=str(project),
+        A770B_DATA=str(tmp_path / "data"),
+        A770B_CARD_MODE="display",
+        XDG_CONFIG_HOME="relative-config",
+    )
+    for name in ("A770B_CARD", "A770B_PORT", "A770B_VRAM_CAP_GIB", "A770B_PROFILES_FILE", "A770B_API_KEY_FILE"):
+        env.pop(name, None)
+    r = run_bash(
+        f'. "{ENV_SH}"; printf "%s|%s|%s" "$A770B_PORT" "$A770B_VRAM_CAP_GIB" "$A770B_API_KEY_FILE"',
+        env=env,
+        cwd=tmp_path,
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == f"7891|8.25|{home / '.config' / 'a770-builder' / 'api.key'}"
+
+
 def test_env_sh_defaults_reset_pattern_to_the_intel_wording(tmp_path):
     env = dict(os.environ, A770B_DATA=str(tmp_path / "data"))  # never touch the real ~/local-ai
     r = run_bash(f'. "{ENV_SH}"; printf "%s" "$A770B_RESET_PATTERN"', env=env)
@@ -820,7 +855,7 @@ def test_env_resolves_only_the_installed_cards_registry(tmp_path):
     proj = tmp_path / "proj"
     (proj / "config" / "registry").mkdir(parents=True)
     (proj / "harness").mkdir(parents=True)
-    for rel in ("harness/profiles.py", "harness/profiling_contract.py", "harness/live_backend.py", "harness/compose_override.py"):
+    for rel in ("harness/profiles.py", "harness/cards.py", "harness/profiling_contract.py", "harness/live_backend.py", "harness/compose_override.py"):
         (proj / rel).write_bytes((ROOT / rel).read_bytes())
     display = json.loads((ROOT / "config" / "registry" / "a770.display.json").read_text(encoding="utf-8"))
 
@@ -876,7 +911,7 @@ def _one_card_project(tmp_path, registry_text: str) -> Path:
     proj = tmp_path / "proj"
     (proj / "config" / "registry").mkdir(parents=True)
     (proj / "harness").mkdir(parents=True)
-    for rel in ("harness/profiles.py", "harness/profiling_contract.py", "harness/live_backend.py", "harness/compose_override.py"):
+    for rel in ("harness/profiles.py", "harness/cards.py", "harness/profiling_contract.py", "harness/live_backend.py", "harness/compose_override.py"):
         (proj / rel).write_bytes((ROOT / rel).read_bytes())
     (proj / "config" / "cards.json").write_text(
         json.dumps({"schema": 1, "cards": {"a770": {"role": "builder"}}}), encoding="utf-8")
