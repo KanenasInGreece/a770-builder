@@ -1,26 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.6.12
 
-Merged since 0.6.11 and not yet released.
+**Engine recipes, row identity, and one remeasured profile.** This release adds `local-build.sh` commands that list, build and update six engine recipes, and registry rows that can name their weights, the engine build that measured them, and a short allow-list of container settings. The running, security, prerequisites, catalogue and profile pages describe those commands and fields. The shipped Inkling 2 Mini profile is now the llama.cpp b12855 measurement.
 
 ### Engines
 
 - `config/engines.json` names six engine recipes: `llama-vulkan`, `llama-sycl`, `vllm`, `vllm-exl3`, `sglang` and `strata`. Bringing your own engine stays accepted for all of them.
 - `local-build.sh engine list|build|update` shows and builds them. `--plan` prints what would happen. Nothing is pulled, cloned, built or downloaded without `--yes`.
-- llama.cpp and stock vLLM images are pulled by digest, or built from a pinned commit with every external base pinned by digest. `vllm-exl3` and `sglang` are built from pinned commits on pinned base images. Strata is installed at v0.2.23 with its engine archive and binary checked against recorded SHA-256 values.
-- Every built image passes the certificate trust check before it is recorded. A refreshed image takes its final tag only after the second check passes.
-- `$A770B_DATA/engines.lock.json` records installed builds. The image a serve uses is chosen in this order: your exported image variable, the lock, the profile row, the compose env file.
+- `--sycl-target` is accepted on `build` and `update`. Only `sglang` uses it, as `N108_TARGETS` for `kernels/n107-qsa/csrc/build_sycl.sh`. The default is `A770B_SGLANG_SYCL_TARGET`, or `spir64`. The other offload kernel build stays on `spir64`.
+- llama.cpp images are pulled by digest, or built from a pinned commit with every external base pinned by digest. Stock vLLM is pulled by digest. `vllm-exl3` and `sglang` are built from pinned commits on pinned base images. `--build latest` on those two builds the current HEAD of their repositories, and on `sglang` it also resolves the base tag at build time. The catalog names a prebuilt image for each of them. `prebuilt_digest` is only checked for format, and those images are not pulled. Strata is installed at v0.2.23. Its engine archive is the catalog's v0.2.22 asset, and that archive and the unpacked binary are checked against the recorded SHA-256 values. The previous Strata directory stays until the new install is recorded. The install creates its virtualenv with the harness's own Python (`python3 -m venv`). On Debian and Ubuntu that module is the `python3-venv` package. The install then runs `pip` (or `uv pip`) for the terminal's Python requirements on the host, as you, with no hash check.
+- Every built image passes the certificate trust check before it is recorded. A refreshed image takes its final tag only after the second check passes. Strata has no image, so it does not take that scan. It is recorded after the two SHA-256 checks, a clean checkout, and an offline `import sys` of the new virtualenv.
+- `$A770B_DATA/engines.lock.json` records installed builds. A write that replaces the lock copies the previous bytes to `engines.lock.json.bak`. The image a serve uses is chosen in this order: the image variable in the environment, the lock, a vLLM row's `vllm_image`, then the compose env file. A value set in `builder.env` is exported into the environment and beats the lock. One you exported before the harness starts still wins over `builder.env`.
 - The SGLang build also writes the host overlay files and an `overlay.env` listing their paths. Nothing reads that file automatically; copy its lines into your SGLang env file. The expert pack and the compile cache paths stay yours to set.
 
-The SGLang, vLLM-EXL3 and Strata recipes are covered by offline tests. A full build of them from the public sources has not been run for this entry.
+The SGLang, vLLM-EXL3 and Strata recipes have not had a full build from public sources.
 
 ### Profiles
 
-- Registry rows accept `artifact` (source repository, revision, file hashes), `engine_tested` and `image_options`. All three are optional. A row that does not name `engine_tested.recipe` gets its backend's default recipe (`llama-vulkan`, `llama-sycl`, `vllm`, `sglang` or `strata`). For a container backend, a lock build of that recipe is served ahead of the compose env file. Only a vLLM row that names `vllm_image` and no recipe skips the lock.
+- Registry rows accept `artifact` (source repository, revision, file hashes), `engine_tested` and `image_options`. All three are optional. A row that does not name `engine_tested.recipe` gets its backend's default recipe (`llama-vulkan`, `llama-sycl`, `vllm`, `sglang` or `strata`). For a container backend, a lock build of that recipe is served ahead of the compose env file. The lock holds one active build per recipe, used for every row of that recipe whatever its `engine_tested.build`. `engine build llama-vulkan` and `engine build llama-sycl` default to `latest`; pass `--build <id>` for a measured build. Only a vLLM row that names `vllm_image` and no recipe skips the lock.
 - The vLLM-EXL3 row names recipe `vllm-exl3`, so an installed `vllm-exl3` build is used ahead of its `vllm_image`, and an exported `A770B_VLLM_IMAGE` still wins over both.
-- `qualify export` writes `artifact` and `engine_tested` only when the serving evidence confirms them.
-- `image_options` is limited to an allow-list of container environment variables. A value you export yourself wins over the row.
+- `qualify export` writes `artifact`, `engine_tested` and `image_options` from the profile row only when the serving evidence confirms them.
+- `image_options` is limited to an allow-list of container environment variables. The only name today is `GGML_VK_DISABLE_COOPMAT`. The Vulkan backend sets that variable to `1` when the row does not. A value you export yourself wins over the row.
 - Shipped rows now carry `artifact`: repository, revision, licence, and the hashes of the files that were checked. Every hashed file matched the publisher listing at that revision (an LFS object id, or the publisher git id for a small file), so no row is missing `artifact`. The Inkling row's licence is apache-2.0, the base model's; the GGUF card itself names none. The Flash-Next EXL3 rows use `qwen-community-1.0`. The Strata row's `artifact.prepare` names the pack that turns its two IQ3_S shards into the prepared config the row serves.
 - Those rows also carry `engine_tested`, except `flashnext` and `flashnext-ram24`, which omit it because no engine build was observed. Nothing was remeasured. The three B70 SYCL rows record llama.cpp `b12815` (commit `2a8bf0f`). A serve line `1 (2a8bf0f)` does not confirm that build number; `12815 (2a8bf0f)` does. Re-qualifying those three rows from the image they were measured on leaves `engine_tested` for the operator to fill in. The other llama.cpp rows match the `N (commit)` line their build prints.
 - A copy of a shipped row that is retargeted to another backend or engine must drop or change its `engine_tested`, or the registry check refuses it.
@@ -29,7 +30,7 @@ The SGLang, vLLM-EXL3 and Strata recipes are covered by offline tests. A full bu
 
 - A profile recipe whose catalog backend is not the one being served is not used for the image. The serve uses that backend's own default, a pinned vLLM row still stays off the stock vLLM lock, and the notice names the row recipe and both backends.
 - `status`, `stop` and removal of another checkout's server work without the compose image pins being set.
-- The trust refresh reads certifi from the system Python when an image has no virtualenv.
+- The trust refresh reads certifi from `/usr/local/bin/python3`, or else `/usr/bin/python3`, when neither `/opt/venv/bin/python3` nor `/root/.venv/bin/python3` is executable.
 
 ### Documentation
 
@@ -37,8 +38,20 @@ The SGLang, vLLM-EXL3 and Strata recipes are covered by offline tests. A full bu
 
 ### Measurements
 
-- Inkling 2 Mini on llama.cpp b12855 is recorded in the registry and documentation.
+- Inkling 2 Mini on llama.cpp b12855 is recorded in the registry and documentation. The shipped `inkling2-mini-iq4nl-vulkan` row is that measurement: a 262,144-token window, `SUITE-1@2` with no reasoning budget (it was 2,048 tokens), cooperative matrices allowed, 19.0 tok/s decode at 8k. Those speeds need the dedicated Vulkan image on the catalogue page, which unsets `GGML_VK_DISABLE_COOPMAT`; the stock image that `engine build llama-vulkan` installs keeps cooperative matrices off (221 tok/s prefill at 8k). If you built `inkling-vulkan:b12602` for 0.6.11, rebuild it from the new `Dockerfile.inkling` at b12855. The earlier 65,536-token row remains in the measurements page as a replaced measurement. That page also records other Inkling trials from the same date, including a SYCL screen. ArcAngel and a third-party vLLM recipe are among them, and the harness does not serve either.
 - A Qwen3.8 Flash Next Coder IQ1_M trial on Strata with an Arc A770 is recorded. It did not become a profile.
+
+### Known limitations
+
+- A moved upstream tag of stock vLLM is recorded under the tested build id `0.26.0-b2`, with no version check. `engine update vllm` resolves the catalog tag again and does not pull the digest stored for that id. The image's `vllm.__version__` is saved as `engine_version` and is not compared with the id. `engine build vllm` for that tested id still pulls the stored digest. Any other `--build` value the command accepts, a commit included, is pulled as `intel/llm-scaler-vllm:<value>` with no version check.
+- The usage lines in `local-build.sh` omit `--sycl-target`. The option is accepted on `engine build` and `engine update`.
+- `qualify export` copies result-level `row_artifact`, `engine_tested` and `image_options` onto the row without the serve-evidence check. No part of the harness writes those three result fields.
+- The three B70 SYCL rows cannot re-confirm their `engine_tested` build. They record llama.cpp `b12815` (commit `2a8bf0f`), and the image they were measured on prints `1 (2a8bf0f)`, which the check refuses. `12815 (2a8bf0f)` would confirm it.
+- The shipped Inkling row's cooperative-matrix speeds need the catalogue's dedicated Vulkan image, which unsets `GGML_VK_DISABLE_COOPMAT`; a stock `llama-vulkan` image leaves them off, and `inkling-vulkan:b12602` from 0.6.11 must be rebuilt.
+
+Update installed copies of the skill.
+
+Checked on a fresh checkout of the merged tree before the version bump, which changes only the version number: 1,938 tests passed, 6 skipped, and both self-tests passed.
 
 ## 0.6.11
 
