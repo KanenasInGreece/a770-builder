@@ -1,6 +1,6 @@
 # Operating-system prerequisites
 
-Everything on this page is an operating-system package or host setting that you install and configure yourself. **The `local-build` skill and this repository do not ship, install or manage them.** The pinned OpenCode release is the only tool it downloads for you (see [Tools that do not come from the distribution](#tools-that-do-not-come-from-the-distribution)); Python packages, such as the benchmark client, are fetched by `uv`.
+Everything on this page is an operating-system package or host setting that you install and configure yourself. **The `local-build` skill and this repository do not ship, install or manage them.** The pinned OpenCode release is the only tool a run downloads for you; `local-build.sh engine build` downloads engines when you pass `--yes` ([security.html](security.html#engine-builds)). See [Tools that do not come from the distribution](#tools-that-do-not-come-from-the-distribution). Python packages, such as the benchmark client, are fetched by `uv`.
 
 This is an overview of what must be present to run the skill or the kit. Installing and configuring the skill itself is on [running.html](running.html); the packaged coding suite is on [kit-tests.html](kit-tests.html); measuring a model is on [profiling.html](profiling.html).
 
@@ -20,7 +20,7 @@ You need this section, the [GPU driver](#intel-gpu-driver-and-user-space), [Dock
 | Need | Why | Fedora 44 package (seen) | Ubuntu 26.04 package (seen) |
 |---|---|---|---|
 | `python3` | The registry, the client configuration and the run capture are Python; nothing works without it. | `python3` 3.14.10 | `python3` 3.14.3 |
-| `git` | The seat is a Git clone, and reset and capture read it with Git. | `git-core` 2.56.1 | `git` 2.53.0 |
+| `git` | The seat is a Git clone, and reset and capture read it with Git. A source image build also needs it: `engine build` of a pinned commit, and the `vllm-exl3` and `sglang` recipes. | `git-core` 2.56.1 | `git` 2.53.0 |
 | `curl` | Probes and benchmarks the server and downloads the pinned OpenCode. | `curl` 8.18.0 | `curl` 8.18.0 |
 | `bwrap` | Is the sandbox; `run` and `verify` refuse without it. | `bubblewrap` 0.12.0 | `bubblewrap` 0.11.1 |
 | `socat` | Bridges the sandbox, which has no network, to the model server. | `socat` 1.8.1.3 | `socat` 1.8.1.1 |
@@ -104,7 +104,7 @@ Strata runs directly on the host, so the host's user-space is what it uses.
 | `git` | The harness checks that the Strata source is a clean checkout of the pinned revision. | `git-core` | `git` |
 | `nvtop` | Start requires exactly one matching card in `nvtop -s`, even with `A770B_ALLOW_NO_NVTOP=1`. | `nvtop` | `nvtop` |
 
-You also prepare the Strata source, a Python environment for it and the engine build yourself; these are not distribution packages. See the [Strata Intel Arc guide](https://github.com/Niko1221/Strata/blob/4560d03793482ef367294cfbd86a4df8d5679e72/docs/INTEL_ARC.md).
+The Level Zero packages above stay host packages. `local-build.sh engine build strata` can clone the pinned terminal, check the engine archive and binary, and create the virtualenv under `A770B_DATA` ([running.html](running.html#engine-recipes)). That step runs `python3 -m venv` with the harness's own Python. On Debian and Ubuntu the `venv` module is the `python3-venv` package. That package was not checked on a host. You can still point `A770B_STRATA_ROOT`, `A770B_STRATA_PYTHON` and `A770B_STRATA_ENGINE_SHA256` at a checkout you prepared. That recipe has not had a full build from public sources. The prepared config is still yours; the [Strata Intel Arc guide](https://github.com/Niko1221/Strata/blob/4560d03793482ef367294cfbd86a4df8d5679e72/docs/INTEL_ARC.md) is the upstream note for it.
 
 ## Intel GPU driver and user-space
 

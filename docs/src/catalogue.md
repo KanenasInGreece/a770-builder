@@ -71,7 +71,7 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
 
 ### vLLM
 
-- **Offers:** safetensors checkpoints with native Intel XPU kernels (GPTQ and AutoRound W4A16, EXL3 through a plugin image) in the Intel LLM Scaler container ([compose/vllm.yaml](https://github.com/KanenasInGreece/a770-builder/blob/main/compose/vllm.yaml)). Its log names the kernel it selected, which llama.cpp does not.
+- **Offers:** safetensors checkpoints with native Intel XPU kernels (GPTQ and AutoRound W4A16, EXL3 through the `vllm-exl3` recipe) in the Intel LLM Scaler container ([compose/vllm.yaml](https://github.com/KanenasInGreece/a770-builder/blob/main/compose/vllm.yaml)). Its log names the kernel it selected, which llama.cpp does not. How a serve picks its image, and which recipes have not had a full build from public sources, is on [running.html](running.html#engine-recipes).
 - **Cards:** the B70 only. The Intel XPU build refuses Xe1 (A770) hardware, and GGUF files are not supported on XPU.
 - **Watch for:**
   - A row must name its quantisation and tool-call parser. A reasoning parser or reasoning mode of `auto` is refused, because a log line naming a parser does not turn it on.
@@ -80,7 +80,7 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
 
 ### SGLang
 
-- **Offers:** expert-offloaded EXL3 serving with host-RAM tiers, from the [qwen38-flash-next-b70-offload](https://github.com/sybil-solutions/qwen38-flash-next-b70-offload) recipe, in [compose/b70-sglang.yaml](https://github.com/KanenasInGreece/a770-builder/blob/main/compose/b70-sglang.yaml). The project does not package the image.
+- **Offers:** expert-offloaded EXL3 serving with host-RAM tiers, from the [qwen38-flash-next-b70-offload](https://github.com/sybil-solutions/qwen38-flash-next-b70-offload) recipe, in [compose/b70-sglang.yaml](https://github.com/KanenasInGreece/a770-builder/blob/main/compose/b70-sglang.yaml). The project ships no SGLang image. `engine build sglang` can build one ([running.html](running.html#engine-recipes)).
 - **Cards:** the B70.
 - **Watch for:**
   - The container holds tens of gigabytes of host RAM by design (the row's `ram_gb_extra`), and the envelope sets the measured memory, swap, shared-memory and CPU limits. Keep other memory-heavy work off the machine.
@@ -89,7 +89,7 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
 
 ### Strata
 
-- **Offers:** a native SYCL engine for tiered device-and-host execution of large mixture-of-experts GGUFs: experts that do not fit on the card are mirrored in pinned host RAM. The harness runs it managed on the host, or attaches to an external loopback endpoint.
+- **Offers:** a native SYCL engine for tiered device-and-host execution of large mixture-of-experts GGUFs: experts that do not fit on the card are mirrored in pinned host RAM. The harness runs it managed on the host, or attaches to an external loopback endpoint. `engine build strata` is the pinned host install ([running.html](running.html#engine-recipes)).
 - **Cards:** the measured profile is on the B70. An A770 16 GB has been tried and has no profile.
 - **Watch for:**
   - One request at a time (`parallel` 1). Engine flags belong in the prepared JSON config, never in `extra`.
@@ -198,7 +198,7 @@ The row's `checkpoint`, `kernel` and `extra` fields give the pinned revision, th
 
 ### Qwen3.8-27B EXL3 4.00bpw on vLLM, B70 (`qwen38-27b-exl3-4bpw-vllm`)
 
-The pinned Intel vLLM image does not load this quantisation; the row names recipe `vllm-exl3`, so an installed `vllm-exl3` build is used ahead of its `vllm_image`, which contains the EXL3 plugin, and an exported `A770B_VLLM_IMAGE` still wins over both. The chat template still emits a think tag with reasoning off, and those tokens are not capped.
+The pinned Intel vLLM image does not load this quantisation; the row names recipe `vllm-exl3`, so an installed `vllm-exl3` build is used ahead of its `vllm_image`, which contains the EXL3 plugin ([running.html](running.html#engine-recipes)). The chat template still emits a think tag with reasoning off, and those tokens are not capped.
 
 ### Qwen3.8-Flash-Next EXL3 on SGLang, B70 (`flashnext`, `flashnext-ram24`)
 
