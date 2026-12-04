@@ -692,3 +692,61 @@ def test_qualify_sh_prepare_serve_env_and_write_engine_evidence(tmp_path):
     assert 'OPT={"unset":["GGML_VK_DISABLE_COOPMAT"]}' in res.stdout.splitlines()
     ev = json.loads((job / "evidence" / "engine-evidence.json").read_text(encoding="utf-8"))
     assert ev["image_options"] == {"unset": ["GGML_VK_DISABLE_COOPMAT"]}
+
+
+def test_shipped_inkling_serve_unsets_coopmat_unless_the_user_sets_it(tmp_path):
+    """The shipped Inkling row unsets the variable on serve and on bench; an exported value wins."""
+    proj = _minimal_env_project(tmp_path)
+    shutil.copy2(
+        ROOT / "config" / "registry" / "b70.inference.json",
+        proj / "config" / "registry" / "b70.inference.json",
+    )
+    env = _base_script_env(tmp_path)
+    model = Path(env["A770B_MODELS"]) / "Inkling-2-Mini-IQ4_NL.gguf"
+    model.write_text("gguf\n", encoding="utf-8")
+    env["A770B_PROJECT"] = str(proj)
+    env["A770B_CARD"] = "b70"
+    env["A770B_CARD_MODE"] = "inference"
+
+    loaded = subprocess.run(
+        [
+            "bash", "-c",
+            '. "$A770B_PROJECT/harness/env.sh"; printf "%s" "$A770B_INKLING2_MINI_IQ4NL_VULKAN_IMAGE_OPTIONS"',
+        ],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert loaded.returncode == 0, loaded.stderr
+    image_options = loaded.stdout
+    assert image_options == '{"unset":["GGML_VK_DISABLE_COOPMAT"]}'
+
+    def plan(extra):
+        res = subprocess.run(
+            ["bash", str(SERVE_COMPOSE_SH), "plan", str(model), "262144"],
+            env=dict(env, A770B_IMAGE_OPTIONS=image_options, A770B_SERVED_BACKEND="vulkan", **extra),
+            capture_output=True, text=True, check=False,
+        )
+        assert res.returncode == 0, res.stdout + res.stderr
+        return res.stdout.splitlines()
+
+    unset_lines = plan({})
+    assert "entrypoint: env -u GGML_VK_DISABLE_COOPMAT /app/llama-server" in unset_lines
+    assert not any(line.startswith("env: GGML_VK_DISABLE_COOPMAT") for line in unset_lines)
+
+    user_lines = plan({"GGML_VK_DISABLE_COOPMAT": "0"})
+    assert "entrypoint: /app/llama-server" in user_lines
+    assert "env: GGML_VK_DISABLE_COOPMAT=0" in user_lines
+    assert "entrypoint: env -u GGML_VK_DISABLE_COOPMAT /app/llama-server" not in user_lines
+
+    # bench_speed reads the row. Do not hand A770B_IMAGE_OPTIONS to it.
+    # Dry-run still resolves the image, so docker is the same stand-in the other bench test uses.
+    bindir, _ = _make_fake_docker(tmp_path)
+    bench_env = dict(env)
+    bench_env.pop("A770B_IMAGE_OPTIONS", None)
+    bench_env["PATH"] = f"{bindir}:{bench_env['PATH']}"
+    bench_env["A770B_SERVE_SCRIPT"] = str(SERVE_COMPOSE_SH)
+    bench = subprocess.run(
+        ["bash", str(BENCH_SPEED_SH), "inkling2-mini-iq4nl-vulkan", "--dry-run"],
+        env=bench_env, capture_output=True, text=True, check=False,
+    )
+    assert bench.returncode == 0, bench.stdout + bench.stderr
+    assert "-u GGML_VK_DISABLE_COOPMAT" in bench.stdout

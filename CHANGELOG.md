@@ -4,6 +4,7 @@
 
 ### Engines
 
+- The shipped `inkling2-mini-iq4nl-vulkan` row unsets `GGML_VK_DISABLE_COOPMAT` in `image_options`. Serve and bench apply that unset. A value you export yourself still wins on the image the harness starts. The measurement image's wrappers unset the variable unconditionally, so a value you set does not survive there. The row was measured with cooperative matrices allowed. That image's binaries are the stock llama.cpp b12855 ones, with the certificates removed and those wrappers added. The 221 tok/s prefill at 8k was on the stock image with the variable set. No run of the stock image with the row's unset has been made.
 - `report` names a registry row's engine recipe when that recipe is ignored, and says why: its catalog backend is not the backend being served.
 - `doctor` reads `RECIPE` and `VLLM_IMAGE` on each profile of the envelope's backend, the same way serve does, and reports an image that differs from the one a row with no recipe would use. It stays offline and read-only. A row recipe does not make it fail unless serve of that row would refuse.
 - The llama-sycl catalog lists build `b12808` at commit `ed2153e70`, the commit the `qwen38-27b-iq3s-sycl` row records. No digest or tag is stored for that build, so `engine build llama-sycl --build b12808` is a source build from that commit. Before this entry the same command pulled the tag `full-intel-b12808`.
@@ -17,6 +18,7 @@
 
 ### Documentation
 
+- The catalogue's Inkling section gives two serve routes. The stock b12855 image is `engine build llama-vulkan --build tested --yes`. The measurement image is the one the 2026-11-30 speeds were taken on. A value you set wins on the harness path. That image's wrappers unset the variable unconditionally. No run of the stock image with the row's unset has been made. With no lock, serve uses the compose env pin. `engine build llama-vulkan` with no `--build` installs `latest`.
 - `artifact.prepare.recipe` value `strata-pack` names Strata's native pack preparation, done with the pinned Strata terminal (see the catalogue), which turns the two IQ3_S shards into `Qwen3.8-Flash-Next-IQ3_S.strata.json`. The harness records the name and does not run it.
 - `report` says when a row's engine recipe was ignored. `doctor` resolves each profile of the envelope's backend the way serve does, and reports an image that differs from the one a row with no recipe would use.
 - The `strata` recipe has had one build from its public sources. The `vllm-exl3` and `sglang` recipes have not. The observation and its limits are under Engine recipes on the running page.

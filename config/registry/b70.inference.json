@@ -23,6 +23,9 @@
         "build": "b12855",
         "commit": "9a278b02b"
       },
+      "image_options": {
+        "unset": ["GGML_VK_DISABLE_COOPMAT"]
+      },
       "model": "Inkling-2-Mini-IQ4_NL.gguf",
       "ctx": 262144,
       "reasoning": "on",
