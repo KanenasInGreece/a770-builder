@@ -132,6 +132,16 @@ llama.cpp reads the `/metrics` counters named `llamacpp:` and the verbosity-4 se
 
 `profiling` is written by the ladder, from the serve evidence, and by the suite's row writer. A person does not type it. Rows that have no `useful_ctx_rule` were computed by the legacy decode rule and stay as they are.
 
+### Weights, the measured engine, and image options
+
+These three keys are optional. A row that omits them is still a row. `qualify export` writes each one only when the serve evidence confirms it ([profiling.html](https://github.com/KanenasInGreece/a770-builder/blob/main/docs/src/profiling.md#exporting-a-row)). Which image a serve then uses is on [running.html](https://github.com/KanenasInGreece/a770-builder/blob/main/docs/src/running.md#engine-recipes).
+
+`artifact` names the weights that were checked. Required keys are `repo` (`org/repo`), `revision` (40 lowercase hex characters), `licence` (a non-empty string) and `files`. Each file has `path` (a safe relative path), `bytes` (a positive integer) and `sha256` (64 lowercase hex characters). `local_path` is optional on a file. `tokenizer` is optional and repeats `repo`, `revision` and `files`, without `local_path`. `prepare` is optional and has `recipe`, `inputs` (non-empty strings) and `outputs` (safe relative paths). The registry check does not open the files or the network.
+
+`engine_tested` names the engine build the row was measured on. Required keys are `recipe` (a name in `config/engines.json`) and `build` (a non-empty string). Optional keys are `commit` (7 to 40 lowercase hex characters) and `base_digest` (`sha256:` and 64 hex characters). The recipe's engine and backend must be the row's. Copying a row onto another engine or backend and leaving the old `engine_tested` makes `profiles.py check` refuse it. A row that does not name `engine_tested.recipe` gets that backend's default recipe: `llama-vulkan`, `llama-sycl`, `vllm`, `sglang` or `strata`. For a container backend, a lock build of that recipe is served ahead of the compose env file. Strata has no image variable, so this choice does not pick a container. Only a vLLM row that names `vllm_image` and no recipe skips the lock.
+
+`image_options` is `env`, `unset`, or both. Every name must be on the allow-list. The only name today is `GGML_VK_DISABLE_COOPMAT`. A name cannot be in both `env` and `unset`. The Vulkan backend's own default is `GGML_VK_DISABLE_COOPMAT=1` when the row does not set it. A value that is already in the environment when the harness starts, or that `builder.env` sets, is recorded as yours and wins over the row and over that default.
+
 ## 3. The tests, one by one
 
 **S0 design** asks for `design/DESIGN.md`: the data flow, the three components, and the fixed five-key JSON

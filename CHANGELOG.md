@@ -17,7 +17,7 @@ The SGLang, vLLM-EXL3 and Strata recipes are covered by offline tests. A full bu
 
 ### Profiles
 
-- Registry rows accept `artifact` (source repository, revision, file hashes), `engine_tested` and `image_options`. All three are optional, and a row that does not name `engine_tested.recipe` serves as before.
+- Registry rows accept `artifact` (source repository, revision, file hashes), `engine_tested` and `image_options`. All three are optional. A row that does not name `engine_tested.recipe` gets its backend's default recipe (`llama-vulkan`, `llama-sycl`, `vllm`, `sglang` or `strata`). For a container backend, a lock build of that recipe is served ahead of the compose env file. Only a vLLM row that names `vllm_image` and no recipe skips the lock.
 - The vLLM-EXL3 row names recipe `vllm-exl3`, so an installed `vllm-exl3` build is used ahead of its `vllm_image`, and an exported `A770B_VLLM_IMAGE` still wins over both.
 - `qualify export` writes `artifact` and `engine_tested` only when the serving evidence confirms them.
 - `image_options` is limited to an allow-list of container environment variables. A value you export yourself wins over the row.
@@ -30,6 +30,10 @@ The SGLang, vLLM-EXL3 and Strata recipes are covered by offline tests. A full bu
 - A profile recipe whose catalog backend is not the one being served is not used for the image. The serve uses that backend's own default, a pinned vLLM row still stays off the stock vLLM lock, and the notice names the row recipe and both backends.
 - `status`, `stop` and removal of another checkout's server work without the compose image pins being set.
 - The trust refresh reads certifi from the system Python when an image has no virtualenv.
+
+### Documentation
+
+- The engine commands, the lock and the image order, the row fields `artifact`, `engine_tested` and `image_options`, and what an engine build fetches are described in the running, security, prerequisites, catalogue and profile pages, in `SECURITY.md`, `README.md` and `skills/local-build/SKILL.md`. The SGLang, vLLM-EXL3 and Strata recipes are still described there as not fully built from public sources.
 
 ### Measurements
 

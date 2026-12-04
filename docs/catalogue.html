@@ -154,7 +154,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 </ul>
 <h3 id="vllm">vLLM</h3>
 <ul>
-<li><strong>Offers:</strong> safetensors checkpoints with native Intel XPU kernels (GPTQ and AutoRound W4A16, EXL3 through a plugin image) in the Intel LLM Scaler container (<a href="https://github.com/KanenasInGreece/a770-builder/blob/main/compose/vllm.yaml">compose/vllm.yaml</a>). Its log names the kernel it selected, which llama.cpp does not.</li>
+<li><strong>Offers:</strong> safetensors checkpoints with native Intel XPU kernels (GPTQ and AutoRound W4A16, EXL3 through the <code>vllm-exl3</code> recipe) in the Intel LLM Scaler container (<a href="https://github.com/KanenasInGreece/a770-builder/blob/main/compose/vllm.yaml">compose/vllm.yaml</a>). Its log names the kernel it selected, which llama.cpp does not. How a serve picks its image, and which recipes have not had a full build from public sources, is on <a href="running.html#engine-recipes">running.html</a>.</li>
 <li><strong>Cards:</strong> the B70 only. The Intel XPU build refuses Xe1 (A770) hardware, and GGUF files are not supported on XPU.</li>
 <li><strong>Watch for:</strong>
 <ul>
@@ -165,7 +165,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 </ul>
 <h3 id="sglang">SGLang</h3>
 <ul>
-<li><strong>Offers:</strong> expert-offloaded EXL3 serving with host-RAM tiers, from the <a href="https://github.com/sybil-solutions/qwen38-flash-next-b70-offload">qwen38-flash-next-b70-offload</a> recipe, in <a href="https://github.com/KanenasInGreece/a770-builder/blob/main/compose/b70-sglang.yaml">compose/b70-sglang.yaml</a>. The project does not package the image.</li>
+<li><strong>Offers:</strong> expert-offloaded EXL3 serving with host-RAM tiers, from the <a href="https://github.com/sybil-solutions/qwen38-flash-next-b70-offload">qwen38-flash-next-b70-offload</a> recipe, in <a href="https://github.com/KanenasInGreece/a770-builder/blob/main/compose/b70-sglang.yaml">compose/b70-sglang.yaml</a>. The project ships no SGLang image. <code>engine build sglang</code> can build one (<a href="running.html#engine-recipes">running.html</a>).</li>
 <li><strong>Cards:</strong> the B70.</li>
 <li><strong>Watch for:</strong>
 <ul>
@@ -176,7 +176,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 </ul>
 <h3 id="strata">Strata</h3>
 <ul>
-<li><strong>Offers:</strong> a native SYCL engine for tiered device-and-host execution of large mixture-of-experts GGUFs: experts that do not fit on the card are mirrored in pinned host RAM. The harness runs it managed on the host, or attaches to an external loopback endpoint.</li>
+<li><strong>Offers:</strong> a native SYCL engine for tiered device-and-host execution of large mixture-of-experts GGUFs: experts that do not fit on the card are mirrored in pinned host RAM. The harness runs it managed on the host, or attaches to an external loopback endpoint. <code>engine build strata</code> is the pinned host install (<a href="running.html#engine-recipes">running.html</a>).</li>
 <li><strong>Cards:</strong> the measured profile is on the B70. An A770 16 GB has been tried and has no profile.</li>
 <li><strong>Watch for:</strong>
 <ul>
@@ -260,7 +260,7 @@ bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan<
 <h3 id="qwen3-coder-30b-a3b-autoround-on-vllm-b70-intel-qwen3-coder-30b-a3b-w4a16-vllm">Qwen3-Coder-30B-A3B AutoRound on vLLM, B70 (<code>intel-qwen3-coder-30b-a3b-w4a16-vllm</code>)</h3>
 <p>The row&#x27;s <code>checkpoint</code>, <code>kernel</code> and <code>extra</code> fields give the pinned revision, the loader it needs and the kernels it logged. The stock tokenizer truncates at 2,048 tokens, so size prompts for the sweep and depth probe with a separate tokenizer-only copy that has truncation disabled (<code>A770B_TOKENIZER_DIR</code>, or <code>--tokenizer</code>). If the image trust check fails because the scanner cannot read its bind mount, fix that permission on the host; do not bypass the check.</p>
 <h3 id="qwen38-27b-exl3-400bpw-on-vllm-b70-qwen38-27b-exl3-4bpw-vllm">Qwen3.8-27B EXL3 4.00bpw on vLLM, B70 (<code>qwen38-27b-exl3-4bpw-vllm</code>)</h3>
-<p>The pinned Intel vLLM image does not load this quantisation; the row names recipe <code>vllm-exl3</code>, so an installed <code>vllm-exl3</code> build is used ahead of its <code>vllm_image</code>, which contains the EXL3 plugin, and an exported <code>A770B_VLLM_IMAGE</code> still wins over both. The chat template still emits a think tag with reasoning off, and those tokens are not capped.</p>
+<p>The pinned Intel vLLM image does not load this quantisation; the row names recipe <code>vllm-exl3</code>, so an installed <code>vllm-exl3</code> build is used ahead of its <code>vllm_image</code>, which contains the EXL3 plugin (<a href="running.html#engine-recipes">running.html</a>). The chat template still emits a think tag with reasoning off, and those tokens are not capped.</p>
 <h3 id="qwen38-flash-next-exl3-on-sglang-b70-flashnext-flashnext-ram24">Qwen3.8-Flash-Next EXL3 on SGLang, B70 (<code>flashnext</code>, <code>flashnext-ram24</code>)</h3>
 <p>The two rows serve the same checkpoint at different host-RAM caps; each row&#x27;s <code>evidence</code> names the image digest, container limits and tier settings it was measured with.</p>
 <h2 id="rejected-models-and-settings">Rejected models and settings</h2>

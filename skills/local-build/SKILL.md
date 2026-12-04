@@ -49,6 +49,7 @@ What only a start can show is left to `doctor` and `serve`.
 | `stop-run` | end the run in progress |
 | `reset [<seat>]` | discard every uncommitted and ignored file in the seat |
 | `qualify start\|status\|wait\|result\|export\|stop\|list` | profile a model in a detached job |
+| `engine list [--json]` · `engine build <recipe> [--build tested\|latest\|<id>] [--yes] [--plan] [--sycl-target <t>]` · `engine update <recipe> [--yes] [--plan] [--sycl-target <t>]` | list the catalog and the lock, or pull or build one recipe; detail in `<project>/docs/src/running.md` ("Engine recipes") |
 | `version` (or `--version`) · `check-update` | versions of this copy and the project · ask for a newer release |
 
 There is no default profile: `serve` and `bench` take one, and `run` needs `--profile` or `"profile"` in the spec.
@@ -152,14 +153,24 @@ review) and before adding an exported row to the registry.
 - A profile names its engine: llama.cpp on the `vulkan` or `sycl` backend, `vllm`, `sglang`, or Strata (engine and
   backend both `strata`). An unserved engine, or a backend that contradicts the engine, is refused. With the engine
   omitted, `vulkan` and `sycl` mean llama.cpp, and `vllm` and `sglang` mean themselves.
-- The project packages neither the SGLang image nor llama-benchy. SGLang starts from the profile's `tool_parser` and
-  `reasoning_parser`.
+- The project ships no SGLang image (`engine build sglang` can build one) and does not package llama-benchy.
+  SGLang starts from the profile's `tool_parser` and `reasoning_parser`.
 - A profile's model is a GGUF file for llama.cpp, the file or directory a vLLM or SGLang row names, or for managed Strata
   a prepared JSON config whose `model_name` identifies the served model.
 - `serve strata-candidate` uses the prepared Strata runtime, config and context from the environment, and works with
   `bench` and `run --profile` too. Read `<project>/docs/src/running.md` ("Managed native Strata") before using Strata.
 - An attached Strata server (`--engine strata`) must use numeric loopback and report the requested text model loaded
   with enough context for the profile.
+- `engine build` and `engine update` fetch and build nothing until `--yes`. `--plan` prints the plan and exits 0.
+  Without `--yes` the same plan is printed and the command exits 2. Strata has no image variable. The build prints
+  `A770B_STRATA_ROOT`, `A770B_STRATA_PYTHON` and `A770B_STRATA_ENGINE_SHA256` and does not export them. Serve reads
+  those three from the environment, not the lock. A SGLang build writes `overlay.env`; nothing reads it until those
+  lines are copied into the SGLang env file. A corrupt `$A770B_DATA/engines.lock.json` stops a serve that has no image
+  variable set and uses a lock recipe (`<project>/docs/src/running.md`, "Engine recipes"): restore
+  `engines.lock.json.bak` or rebuild, and do not delete the lock to get past the error. The
+  `sglang`, `vllm-exl3` and `strata` recipes have not had a full build from public sources. What a build fetches, and
+  what it does not check, is in `<project>/docs/src/security.md` ("Engine builds"). The command detail is in
+  `<project>/docs/src/running.md` ("Engine recipes").
 
 ## Read when needed
 
