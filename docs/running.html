@@ -240,7 +240,7 @@ bash &lt;skill-dir&gt;/scripts/local-build.sh status</code></pre>
 <li><code>A770B_GPU_MATCH</code>: a string matching only the builder card in <code>nvtop -s</code>.</li>
 <li><code>A770B_ONEAPI_DEVICE_SELECTOR</code>: the Level Zero selector (<code>level_zero:gpu</code> by default for the SYCL envelope; for managed Strata, the single verified index <code>level_zero:&lt;n&gt;</code>).</li>
 <li><code>A770B_UBATCH</code> (default 512) and <code>A770B_BATCH</code> (default 2048). Keep <code>A770B_UBATCH=512</code> in both modes to stay under the Intel GPU job watchdog; <strong>never</strong> raise it by hand.</li>
-<li><code>GGML_VK_DISABLE_COOPMAT</code> (default <code>1</code>): disables Vulkan cooperative-matrix shaders, which freeze the A770.</li>
+<li><code>GGML_VK_DISABLE_COOPMAT</code> (default <code>1</code>): disables Vulkan cooperative-matrix shaders, which freeze the A770. A row&#x27;s <code>image_options</code> can unset it. A value you set yourself still wins.</li>
 <li><code>A770B_ALLOW_NO_NVTOP</code> (default <code>0</code>): set <code>1</code> only on a card that draws no desktop when <code>nvtop</code> is unavailable; it disables VRAM cap enforcement. <strong>Never</strong> set it on a display card.</li>
 <li><code>A770B_RESET_PATTERN</code> (default <code>&#x27;engine reset|timedout&#x27;</code>): the pattern matched in <code>journalctl -k</code> for GPU resets.</li>
 </ul>

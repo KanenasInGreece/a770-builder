@@ -263,7 +263,7 @@ With no reading, a server start is refused. `A770B_ALLOW_NO_NVTOP=1` is only for
 - `A770B_GPU_MATCH`: a string matching only the builder card in `nvtop -s`.
 - `A770B_ONEAPI_DEVICE_SELECTOR`: the Level Zero selector (`level_zero:gpu` by default for the SYCL envelope; for managed Strata, the single verified index `level_zero:<n>`).
 - `A770B_UBATCH` (default 512) and `A770B_BATCH` (default 2048). Keep `A770B_UBATCH=512` in both modes to stay under the Intel GPU job watchdog; **never** raise it by hand.
-- `GGML_VK_DISABLE_COOPMAT` (default `1`): disables Vulkan cooperative-matrix shaders, which freeze the A770.
+- `GGML_VK_DISABLE_COOPMAT` (default `1`): disables Vulkan cooperative-matrix shaders, which freeze the A770. A row's `image_options` can unset it. A value you set yourself still wins.
 - `A770B_ALLOW_NO_NVTOP` (default `0`): set `1` only on a card that draws no desktop when `nvtop` is unavailable; it disables VRAM cap enforcement. **Never** set it on a display card.
 - `A770B_RESET_PATTERN` (default `'engine reset|timedout'`): the pattern matched in `journalctl -k` for GPU resets.
 

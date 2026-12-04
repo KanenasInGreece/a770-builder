@@ -53,7 +53,7 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
 - **Offers:** GGUF files on any Intel Arc card through Mesa, in the official `full-vulkan` container ([compose/a770-vulkan.yaml](https://github.com/KanenasInGreece/a770-builder/blob/main/compose/a770-vulkan.yaml)).
 - **Cards:** the A770 in both modes (the A770 also has a measured SYCL profile, below), and one B70 row.
 - **Watch for:**
-  - `GGML_VK_DISABLE_COOPMAT=1` is the default because cooperative-matrix shaders freeze the A770. Mesa reports `matrix cores: none` on both the A770 and the B70, so unsetting the flag does not promise an XMX path; measure it per card and image.
+  - `GGML_VK_DISABLE_COOPMAT=1` is the default because cooperative-matrix shaders freeze the A770. The `inkling2-mini-iq4nl-vulkan` row unsets it through the harness, and a value you set yourself still wins on that path. The measurement image's wrappers unset the variable unconditionally, so a value you set does not survive there. Mesa reports `matrix cores: none` on both the A770 and the B70, so unsetting the flag does not promise an XMX path; measure it per card and image.
   - Flash attention is a per-family condition. Every Gemma 4 measured on the A770 with flash attention on collapsed on long prefill and reset the GPU; with it off the same weights ran clean. Without flash attention llama.cpp cannot quantise the V cache, so such a row runs V at `f16`. A new family is tried both ways before its numbers are believed.
   - On the A770, decode on the 27B Qwen files is compute-bound: in the llama.cpp b10805 measurements it was the same across the IQ2_XS, IQ3_XXS and IQ3_S files and across `q4_0`, `q4_1` and `q8_0` KV, so a denser file costs no decode speed.
   - On the B70, a Vulkan screening run of the Qwen3.8-27B UD-Q6_K file was slow at its measured prompt depth (see [measurements.html](measurements.html#supplementary-measurements-of-adopted-profiles)). Compare both backends at the same depth before attributing a difference to the kernel, and before writing a family off.
@@ -118,9 +118,11 @@ Serve with flash attention off and V at `f16`. Ask it precise questions about a 
 
 Use the pinned [ggml-org GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/db61c5b492a6a034d986328d28274af0a439aa6c) and the pinned [model tokenizer](https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/ed40e7da625f594fc9c4990f5f66be24873c22d7). Put the GGUF in `A770B_MODELS` and the pinned `tokenizer.json` in its own directory named by `A770B_TOKENIZER_DIR`.
 
-The B70 Inkling measurement used a dedicated Vulkan image (llama.cpp b12855, commit `9a278b02b`) with a different cooperative-matrix setting from the harness default. Keep such an image specific to this measured combination. Use the row's build and kernel evidence.
+The row's `image_options` unsets `GGML_VK_DISABLE_COOPMAT` for `llama-server` and for `llama-bench`. The Vulkan envelope still defaults that variable to `1` for a row that does not unset it. A value you export, or set in `builder.env`, is recorded as yours and wins over the row on the image the harness starts. On the measurement image below, the wrappers unset the variable unconditionally, so a value you set does not survive there.
 
-The image was a derivative of `ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824` (amd64): the compromised certificates are removed from both `certifi` bundles in the image, and wrappers for `llama-server` and `llama-bench` unset `GGML_VK_DISABLE_COOPMAT` before they run the originals, so the setting applies to this image only. Save this as `Dockerfile.inkling`:
+The published speeds were measured on 2026-11-30 with cooperative matrices allowed, on that measurement image. Its binaries are the stock llama.cpp b12855 ones, commit `9a278b02b`. The image removes the compromised certificates and adds the wrappers. The same weights on the stock image, with the variable set, prefilled at 221 tok/s at 8k ([measurements.html](measurements.html#trials-without-a-rejection-ruling)). No run of the stock image with the row's unset has been made.
+
+The measurement image was a derivative of `ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824` (amd64). It removed the compromised certificates from both `certifi` bundles, and wrappers for `llama-server` and `llama-bench` unset `GGML_VK_DISABLE_COOPMAT` before the original binaries. That is how the measurement applied the setting. The row now asks the harness for the same unset on the image serve selects. The Dockerfile of that measurement image:
 
 ```dockerfile
 FROM ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824
@@ -136,15 +138,30 @@ RUN set -eu; for b in llama-server llama-bench; do mv /app/$b /app/$b-real; \
     chmod 755 /app/$b; done
 ```
 
-Build it from the repository root and serve the profile with it; the harness still scans the whole image before it starts it ([security.html](security.html#image-trust-checks)):
+Two images can serve this profile. The harness still scans whichever one it starts ([security.html](security.html#image-trust-checks)).
+
+The speeds were taken on the measurement image. Save the Dockerfile above as `Dockerfile.inkling` and, from the repository root:
 
 ```bash
 docker build --network none -f Dockerfile.inkling -t inkling-vulkan:b12855 .
-export A770B_CARD=b70 A770B_CARD_MODE=inference
 export A770B_LLAMA_IMAGE=inkling-vulkan:b12855
+export A770B_CARD=b70 A770B_CARD_MODE=inference
 export A770B_TOKENIZER_DIR=/path/to/inkling-tokenizer
 bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan
 ```
+
+Its wrappers unset `GGML_VK_DISABLE_COOPMAT` before the binaries run, so a value you set does not survive inside it.
+
+The stock b12855 image is the catalog's tested Vulkan build. `engine build llama-vulkan` with no `--build` installs `latest`. With no `engines.lock.json`, serve uses the compose env file, and the example pin is llama.cpp b11870. Remove a set `A770B_LLAMA_IMAGE` first; one in the environment or in `builder.env` wins over `engines.lock.json`. Install the tested build, then serve:
+
+```bash
+bash skills/local-build/scripts/local-build.sh engine build llama-vulkan --build tested --yes
+export A770B_CARD=b70 A770B_CARD_MODE=inference
+export A770B_TOKENIZER_DIR=/path/to/inkling-tokenizer
+bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan
+```
+
+`--build tested` selects `b12855` (`full-vulkan-b12855`). The harness then applies the row's unset on that stock image. No run of the stock image with the row's unset has been made.
 
 ### Qwen3.8-Flash-Next IQ3_S on Strata, B70 (`qwen38-flash-next-iq3s-strata`)
 

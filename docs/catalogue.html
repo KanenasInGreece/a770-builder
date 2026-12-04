@@ -133,7 +133,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li><strong>Cards:</strong> the A770 in both modes (the A770 also has a measured SYCL profile, below), and one B70 row.</li>
 <li><strong>Watch for:</strong>
 <ul>
-<li><code>GGML_VK_DISABLE_COOPMAT=1</code> is the default because cooperative-matrix shaders freeze the A770. Mesa reports <code>matrix cores: none</code> on both the A770 and the B70, so unsetting the flag does not promise an XMX path; measure it per card and image.</li>
+<li><code>GGML_VK_DISABLE_COOPMAT=1</code> is the default because cooperative-matrix shaders freeze the A770. The <code>inkling2-mini-iq4nl-vulkan</code> row unsets it through the harness, and a value you set yourself still wins on that path. The measurement image&#x27;s wrappers unset the variable unconditionally, so a value you set does not survive there. Mesa reports <code>matrix cores: none</code> on both the A770 and the B70, so unsetting the flag does not promise an XMX path; measure it per card and image.</li>
 <li>Flash attention is a per-family condition. Every Gemma 4 measured on the A770 with flash attention on collapsed on long prefill and reset the GPU; with it off the same weights ran clean. Without flash attention llama.cpp cannot quantise the V cache, so such a row runs V at <code>f16</code>. A new family is tried both ways before its numbers are believed.</li>
 <li>On the A770, decode on the 27B Qwen files is compute-bound: in the llama.cpp b10805 measurements it was the same across the IQ2_XS, IQ3_XXS and IQ3_S files and across <code>q4_0</code>, <code>q4_1</code> and <code>q8_0</code> KV, so a denser file costs no decode speed.</li>
 <li>On the B70, a Vulkan screening run of the Qwen3.8-27B UD-Q6_K file was slow at its measured prompt depth (see <a href="measurements.html#supplementary-measurements-of-adopted-profiles">measurements.html</a>). Compare both backends at the same depth before attributing a difference to the kernel, and before writing a family off.</li>
@@ -201,8 +201,9 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 </ul>
 <h3 id="inkling-2-mini-iq4_nl-on-the-b70-inkling2-mini-iq4nl-vulkan">Inkling 2 Mini IQ4_NL on the B70 (<code>inkling2-mini-iq4nl-vulkan</code>)</h3>
 <p>Use the pinned <a href="https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/tree/db61c5b492a6a034d986328d28274af0a439aa6c">ggml-org GGUF</a> and the pinned <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/ed40e7da625f594fc9c4990f5f66be24873c22d7">model tokenizer</a>. Put the GGUF in <code>A770B_MODELS</code> and the pinned <code>tokenizer.json</code> in its own directory named by <code>A770B_TOKENIZER_DIR</code>.</p>
-<p>The B70 Inkling measurement used a dedicated Vulkan image (llama.cpp b12855, commit <code>9a278b02b</code>) with a different cooperative-matrix setting from the harness default. Keep such an image specific to this measured combination. Use the row&#x27;s build and kernel evidence.</p>
-<p>The image was a derivative of <code>ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824</code> (amd64): the compromised certificates are removed from both <code>certifi</code> bundles in the image, and wrappers for <code>llama-server</code> and <code>llama-bench</code> unset <code>GGML_VK_DISABLE_COOPMAT</code> before they run the originals, so the setting applies to this image only. Save this as <code>Dockerfile.inkling</code>:</p>
+<p>The row&#x27;s <code>image_options</code> unsets <code>GGML_VK_DISABLE_COOPMAT</code> for <code>llama-server</code> and for <code>llama-bench</code>. The Vulkan envelope still defaults that variable to <code>1</code> for a row that does not unset it. A value you export, or set in <code>builder.env</code>, is recorded as yours and wins over the row on the image the harness starts. On the measurement image below, the wrappers unset the variable unconditionally, so a value you set does not survive there.</p>
+<p>The published speeds were measured on 2026-11-30 with cooperative matrices allowed, on that measurement image. Its binaries are the stock llama.cpp b12855 ones, commit <code>9a278b02b</code>. The image removes the compromised certificates and adds the wrappers. The same weights on the stock image, with the variable set, prefilled at 221 tok/s at 8k (<a href="measurements.html#trials-without-a-rejection-ruling">measurements.html</a>). No run of the stock image with the row&#x27;s unset has been made.</p>
+<p>The measurement image was a derivative of <code>ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824</code> (amd64). It removed the compromised certificates from both <code>certifi</code> bundles, and wrappers for <code>llama-server</code> and <code>llama-bench</code> unset <code>GGML_VK_DISABLE_COOPMAT</code> before the original binaries. That is how the measurement applied the setting. The row now asks the harness for the same unset on the image serve selects. The Dockerfile of that measurement image:</p>
 <pre><code>FROM ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824
 USER root
 COPY compose/ca-trust-check.sh /tmp/ca-trust-check.sh
@@ -214,12 +215,20 @@ RUN set -eu; . /tmp/ca-trust-check.sh; \
 RUN set -eu; for b in llama-server llama-bench; do mv /app/$b /app/$b-real; \
     printf &#x27;%s\n&#x27; &#x27;#!/bin/sh&#x27; &#x27;unset GGML_VK_DISABLE_COOPMAT&#x27; &quot;exec /app/$b-real \&quot;\$@\&quot;&quot; &gt; /app/$b; \
     chmod 755 /app/$b; done</code></pre>
-<p>Build it from the repository root and serve the profile with it; the harness still scans the whole image before it starts it (<a href="security.html#image-trust-checks">security.html</a>):</p>
+<p>Two images can serve this profile. The harness still scans whichever one it starts (<a href="security.html#image-trust-checks">security.html</a>).</p>
+<p>The speeds were taken on the measurement image. Save the Dockerfile above as <code>Dockerfile.inkling</code> and, from the repository root:</p>
 <pre><code>docker build --network none -f Dockerfile.inkling -t inkling-vulkan:b12855 .
-export A770B_CARD=b70 A770B_CARD_MODE=inference
 export A770B_LLAMA_IMAGE=inkling-vulkan:b12855
+export A770B_CARD=b70 A770B_CARD_MODE=inference
 export A770B_TOKENIZER_DIR=/path/to/inkling-tokenizer
 bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan</code></pre>
+<p>Its wrappers unset <code>GGML_VK_DISABLE_COOPMAT</code> before the binaries run, so a value you set does not survive inside it.</p>
+<p>The stock b12855 image is the catalog&#x27;s tested Vulkan build. <code>engine build llama-vulkan</code> with no <code>--build</code> installs <code>latest</code>. With no <code>engines.lock.json</code>, serve uses the compose env file, and the example pin is llama.cpp b11870. Remove a set <code>A770B_LLAMA_IMAGE</code> first; one in the environment or in <code>builder.env</code> wins over <code>engines.lock.json</code>. Install the tested build, then serve:</p>
+<pre><code>bash skills/local-build/scripts/local-build.sh engine build llama-vulkan --build tested --yes
+export A770B_CARD=b70 A770B_CARD_MODE=inference
+export A770B_TOKENIZER_DIR=/path/to/inkling-tokenizer
+bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan</code></pre>
+<p><code>--build tested</code> selects <code>b12855</code> (<code>full-vulkan-b12855</code>). The harness then applies the row&#x27;s unset on that stock image. No run of the stock image with the row&#x27;s unset has been made.</p>
 <h3 id="qwen38-flash-next-iq3_s-on-strata-b70-qwen38-flash-next-iq3s-strata">Qwen3.8-Flash-Next IQ3_S on Strata, B70 (<code>qwen38-flash-next-iq3s-strata</code>)</h3>
 <p>Use Strata&#x27;s <a href="https://github.com/Niko1221/Strata/blob/4560d03793482ef367294cfbd86a4df8d5679e72/docs/INTEL_ARC.md">Intel Arc guide</a> and the pinned <a href="https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/tree/ed59f92082b1e93c0e96d60a8b11aab089b52f09/IQ3_S">ISTA-DASLab IQ3_S checkpoint</a>. Its two GGUF shards take 77.9 GiB; place them on a local SSD and prepare the native pack with the pinned Strata terminal (<a href="running.html#managed-native-strata-engine-strata">running.html</a>). The row was measured with SYCL engine 0.1.69, whose SHA-256, the value of <code>A770B_STRATA_ENGINE_SHA256</code>, is <code>e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519</code>, and with that terminal&#x27;s <code>expert-profile-sycl.bin</code>.</p>
 <p>This is the run config:</p>
