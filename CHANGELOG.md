@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- The `strata` recipe has had one build from its public sources. The `vllm-exl3` and `sglang` recipes have not. The observation and its limits are under Engine recipes on the running page.
+
 ## 0.6.12
 
 **Engine recipes, row identity, and one remeasured profile.** This release adds `local-build.sh` commands that list, build and update six engine recipes, and registry rows that can name their weights, the engine build that measured them, and a short allow-list of container settings. The running, security, prerequisites, catalogue and profile pages describe those commands and fields. The shipped Inkling 2 Mini profile is now the llama.cpp b12855 measurement.

@@ -159,6 +159,7 @@ Strata v0.2.17 with signed SYCL engine 0.1.63, 32,768-token window, int8 KV, one
 - 25.64 GiB after load under a 28 GiB cap. Strata reported 10,087 resident experts and 14,489 mirrored in 27.70 GiB of pinned host memory. The run used a 36 GiB host memory scope with no swap and a 10 GiB `MemAvailable` floor.
 - Three llama-benchy trials at 8,192 prompt tokens averaged 28.7 decode and 1,337 prefill. The 31,632-token sweep decoded at 33.5 with 18.9 s to first token and no reset.
 - Depth probe 2/3 at 31,522 tokens. Counted stages 3/3 (mean wall 473 s).
+- The current row is a later measurement. It differs in build, window and instrument.
 
 ### B70: `inkling2-mini-iq4nl-vulkan`, 2026-11-21
 

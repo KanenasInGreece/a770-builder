@@ -306,7 +306,15 @@ What is fixed before the command runs, and what the command then fetches:
 - `sglang` clones `sybil-solutions/trellis-serve` and `sybil-solutions/qwen-serve` and builds them on `lmsysorg/sglang` at the stored digest. With `--build latest`, both repositories are cloned at HEAD and the base tag is resolved at build time. The harness writes that Dockerfile; its steps run `apt-get` and `pip`.
 - `strata` clones `Niko1221/Strata` at the stored commit (`https://github.com/Niko1221/Strata.git`, terminal `v0.2.23`) and downloads the engine archive named in the catalog, which is the `v0.2.22` asset `strata-engine-0.1.69-linux-x86_64-sycl.tar.gz`.
 
-The `vllm-exl3`, `sglang` and `strata` recipes have not had a full build from public sources.
+The `vllm-exl3` and `sglang` recipes have not had a full build from public sources.
+
+The `strata` recipe has, once, on one host, from the a770-builder 0.6.12 code. The host was Fedora, with system Python 3.14, uv 0.13.5, and an Arc Pro B70. `engine build strata --yes` into an empty data directory succeeded. It checked out the stored commit. The catalog's engine archive hash and binary hash matched. The virtualenv requirements installed. The install was about 984 MB on disk.
+
+The shipped `qwen38-flash-next-iq3s-strata` profile was then served from that install. The three variables the command prints were exported. The run config was written by hand. The pack was already prepared. VRAM after load was 26.97 GiB, read from `local-build.sh status` while serving. The row says 26.98. A small file-writing brief ran, and `verify` passed.
+
+llama-benchy ran 3 times at each prompt size, and each run generated 128 tokens. Decode was 30.3 tok/s at 8,192 prompt tokens and 29.9 tok/s at 32,768. The row says 30.3 and 29.9. Prefill was 1,727 tok/s and 1,824 tok/s. The row says 869 and 1,627. Why prefill differs, most at 8,192 tokens, is not known.
+
+Still untested: preparing the pack and the run config from scratch, `engine update`, another distribution, and this profile's kit run.
 
 Image builds are tagged `a770-builder/<recipe>:<build id>` and recorded by image id. The Strata tree is `$A770B_DATA/engines/strata/<version>/` (`src`, `venv`, `engine`). A SGLang build also copies `/opt/sglang-overlay` to `$A770B_DATA/engines/sglang/<build id>/` and writes `overlay.env` there. Nothing reads `overlay.env` for you: copy its lines into the SGLang env file. It does not set `A770B_SGLANG_PACK` or `A770B_SGLANG_TCACHE`. Source checkouts used for an image build are temporary and are removed. The lock is `$A770B_DATA/engines.lock.json`, written only after the checks in [security.html](security.html#engine-builds). A write that replaces an existing file copies those previous bytes to `engines.lock.json.bak`. The first write, when there is no file yet, copies the new document there instead. A lock that fails to parse is not rewritten.
 
