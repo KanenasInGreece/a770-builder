@@ -330,6 +330,22 @@ def _is_used(candidate, used):
     return any(real == u or real.startswith(u + os.sep) or u.startswith(real + os.sep) for u in used)
 
 
+def ignored_recipe_reason(row_recipe, notice):
+    """Why a row recipe was not used, or "" when this notice is about something else.
+
+    resolve_image says `note: row recipe <name> is catalog backend <a>, not served
+    backend <b>` when the recipe belongs to another backend. Other notices stay out
+    of this line.
+    """
+    if not row_recipe or not notice:
+        return ""
+    prefix = f"note: row recipe {row_recipe} is "
+    for part in str(notice).split("; "):
+        if part.startswith(prefix):
+            return f"recipe {row_recipe} ignored: {part[len(prefix):]}"
+    return ""
+
+
 def build_report(host):
     settings = host["settings"]
     docker = settings.get("A770B_DOCKER") or "docker"
@@ -378,7 +394,7 @@ def build_report(host):
                 engines_file=engines_file,
             )
         except engine_state.EngineStateError as exc:
-            return [str(exc)]
+            return [str(exc)], ""
         # env > lock > row > legacy decides the active backend's image without letting
         # a row image override an explicit environment setting.
         values[IMAGE_VAR[backend]] = resolved["image"]
@@ -391,7 +407,7 @@ def build_report(host):
         elif not runtime and not images.refused_name(name):
             problem = images.problem(name)
             found += [problem] if problem else []
-        return found
+        return found, resolved.get("notice") or ""
 
     container = {be: common + container_problems(be, host, runtime) for be in IMAGE_VAR}
     strata_common = common + strata_host_problems(settings)
@@ -402,6 +418,7 @@ def build_report(host):
     for row in host["profiles"]:
         name, engine, model = row["name"], row["engine"], row["model"]
         backend = row["backend"] or "vulkan"
+        notice = ""
         missing = missing_weights(engine, model)
         if model:
             used.update(os.path.realpath(p) for p in shards(model))
@@ -417,11 +434,16 @@ def build_report(host):
                 reasons += [refused] if refused else []
                 row_problems["strata"].append(reasons)
         else:
-            reasons = container[backend] + image_problem(
+            problems, notice = image_problem(
                 backend, row["image"], row.get("recipe", ""), engine
             )
+            reasons = container[backend] + problems
             row_problems[backend].append(reasons)
         entry = {"profile": name, "engine": engine, "backend": backend, "model": model}
+        if (engine, backend) in ENGINES and engine != "strata":
+            ignored = ignored_recipe_reason(row.get("recipe", ""), notice)
+            if ignored:
+                entry["recipe_ignored"] = ignored
         if missing:
             variable = f"A770B_{name.upper().replace('-', '_')}_MODEL"
             groups["weights_missing"].append(dict(entry, expected=missing, override=variable, engine_reasons=reasons))
@@ -441,7 +463,8 @@ def build_report(host):
             else:
                 reasons = list(dict.fromkeys(x for r in rows for x in r))
         else:
-            reasons = container[backend] + image_problem(backend)
+            problems, _notice = image_problem(backend)
+            reasons = container[backend] + problems
             # A row may name its own image, which makes the engine usable without the default one.
             if reasons and any(not r for r in rows):
                 reasons = []
@@ -486,6 +509,8 @@ def render_text(report):
         out.extend(["", f"{title} ({len(groups[key])})"])
         for row in groups[key]:
             out.append(f"  {row['profile']} · {row['engine'] or '?'} ({row['backend']})")
+            if row.get("recipe_ignored"):
+                out.append(f"    {row['recipe_ignored']}")
             yield row
 
     for row in rows("runnable now", "runnable"):

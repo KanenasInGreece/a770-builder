@@ -4,6 +4,11 @@
 
 ### Engines
 
+- `report` names a registry row's engine recipe when that recipe is ignored, and says why: its catalog backend is not the backend being served.
+- `doctor` reads `RECIPE` and `VLLM_IMAGE` on each profile of the envelope's backend, the same way serve does, and reports an image that differs from the one a row with no recipe would use. It stays offline and read-only. A row recipe does not make it fail unless serve of that row would refuse.
+- The llama-sycl catalog lists build `b12808` at commit `ed2153e70`, the commit the `qwen38-27b-iq3s-sycl` row records. No digest or tag is stored for that build, so `engine build llama-sycl --build b12808` is a source build from that commit. Before this entry the same command pulled the tag `full-intel-b12808`.
+- A hardlink the tar data filter cannot resolve is reported as an engine build error, the same way as any other refused archive.
+- `qualify export` applies the serve-evidence check to result-level `row_artifact`, `engine_tested` and `image_options`. A field the evidence does not confirm is left out, with the same warning in the todo file. An unconfirmed result-level value does not hide a confirmed profile-level one.
 - A SGLang rebuild removes the copy container before promoting the overlay. The previous overlay is put back only when the sglang lock entry did not change. A failure after that entry was replaced keeps the new overlay.
 - When Python's tarfile has no data filter, a Strata archive that contains any symlink or hardlink is refused before anything is written. The message says to use Python 3.12, or 3.8.17 / 3.9.17 / 3.10.12 / 3.11.4 or a later patch release. An archive with no symlink or hardlink is still extracted. With the data filter, a member under an earlier symlink is refused and a link whose target leaves the destination is refused. An interrupt during the install rename puts the previous tree back. The new tree stays only when this attempt's `builds` entry differs from the pre-promotion snapshot, names this install, and carries this attempt's `built_at`. Another recipe's lock write does not count, and neither does another run rewriting that strata entry. A leftover `.old-<pid>-<version>` is not put back unless this run started the rename, and a symlinked one is not used.
 - The generated SGLang image builds `_moe_a8x.so` with `MOE_EXACT=1` for the exact-miss path (`EXL3_EXACT_MISS`). After the plugin copy, one process loads that library through `EXL3_MOE_LIB` and `qsa_row_sycl.so`. On that step it sets `EXL3_NVTIER`, `EXL3_NVTIER_STORE`, `EXL3_NVTIER_LAYERS`, `EXL3_NVTIER_PRIOR`, `EXL3_NVTIER_SVM_PREFETCH`, `EXL3_NVTIER_STAGE`, `EXL3_NVTIER_NO_VICTIM`, `EXL3_NVTIER_ASYNC`, `EXL3_NVTIER_STAGE_PROF`, `EXL3_NVTIER_PREFILL_M`, `EXL3_NVTIER_KERNEL_PREFILL_M`, `EXL3_NVTIER_PROF_EVERY` and `EXL3_NVTIER_FILL_THREADS`, then checks `NvTierAsync.step`. No full build of this recipe has been run.
@@ -12,6 +17,8 @@
 
 ### Documentation
 
+- `artifact.prepare.recipe` value `strata-pack` names Strata's native pack preparation, done with the pinned Strata terminal (see the catalogue), which turns the two IQ3_S shards into `Qwen3.8-Flash-Next-IQ3_S.strata.json`. The harness records the name and does not run it.
+- `report` says when a row's engine recipe was ignored. `doctor` resolves each profile of the envelope's backend the way serve does, and reports an image that differs from the one a row with no recipe would use.
 - The `strata` recipe has had one build from its public sources. The `vllm-exl3` and `sglang` recipes have not. The observation and its limits are under Engine recipes on the running page.
 - The `local-build.sh` usage lines include `--sycl-target`.
 

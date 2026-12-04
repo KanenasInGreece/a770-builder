@@ -1283,6 +1283,20 @@ def test_resolve_image_uses_served_backend_when_row_recipe_differs(tmp_path):
     assert "served backend vllm" in isolated["notice"]
 
 
+def test_resolve_image_refuses_a_recipe_whose_image_var_is_not_the_backends(tmp_path):
+    catalog = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    catalog["recipes"]["llama-sycl"]["image_var"] = "A770B_VLLM_IMAGE"
+    engines_file = tmp_path / "engines.json"
+    engines_file.write_text(json.dumps(catalog), encoding="utf-8")
+    with pytest.raises(engine_state.EngineStateError, match="recipe 'llama-sycl' uses A770B_VLLM_IMAGE, not A770B_LLAMA_IMAGE for backend sycl"):
+        engine_state.resolve_image(
+            "sycl",
+            row_recipe="llama-sycl",
+            env={},
+            engines_file=engines_file,
+        )
+
+
 def test_resolve_image_ignores_row_recipe_for_another_image_var(tmp_path):
     served_vllm = engine_state.resolve_image(
         "vllm",

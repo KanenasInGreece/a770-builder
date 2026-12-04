@@ -29,7 +29,8 @@ On an unknown host run `doctor` first. Run `status` before `run` or `serve`: it 
 | Handle the server itself | [Commands](#commands) |
 
 `report` lists which engines are usable on this host and why not, the profiles that can run now, the profiled models
-whose weights are not downloaded, and the downloaded weights no profile names. It starts, writes and downloads nothing.
+whose weights are not downloaded, and the downloaded weights no profile names. A profile whose engine recipe belongs
+to another backend says that recipe was ignored and names both backends. It starts, writes and downloads nothing.
 What only a start can show is left to `doctor` and `serve`.
 
 ## Commands

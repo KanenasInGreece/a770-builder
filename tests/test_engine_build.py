@@ -37,6 +37,23 @@ SUB_MANIFEST_DIGEST = "sha256:" + ("f" * 64)
 VLLM_TESTED_DIGEST = "sha256:52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b"
 
 
+def test_b12808_is_a_source_build_not_a_tag_pull(tmp_path: Path):
+    """A commit and no tag makes `engine build llama-sycl --build b12808` a source build.
+
+    Without that catalog entry the same id is a pull of tag full-intel-b12808.
+    """
+    catalog = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    plan = engine_build._resolve_build_plan(
+        "llama-sycl",
+        catalog["recipes"]["llama-sycl"],
+        build_arg="b12808",
+        data_dir=tmp_path,
+    )
+    assert plan.action == "source build from pinned commit"
+    assert plan.commit == "ed2153e70"
+    assert "full-intel-b12808" not in engine_build.format_plan(plan)
+
+
 def _write_exec(path: Path, body: str) -> Path:
     path.write_text(body, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
@@ -2573,6 +2590,41 @@ def test_archive_refuses_member_under_earlier_symlink(tmp_path: Path):
     with pytest.raises(engine_build.EngineBuildError, match="earlier symlink"):
         engine_build._extract_engine_archive(archive, dest)
     assert list(tmp_path.rglob("e")) == []
+
+
+def test_keyerror_outside_the_data_filter_extract_is_not_an_engine_build_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """KeyError is an engine-build error only from the data-filter extractall call."""
+    def _boom(*_args, **_kwargs):
+        raise KeyError("not the data filter")
+
+    monkeypatch.setattr(engine_build, "_check_tar_member", _boom)
+    archive = tmp_path / "plain.tar.gz"
+    archive.write_bytes(_gz_tar([("rel/strata", "file", b"engine\n")]))
+    with pytest.raises(KeyError, match="not the data filter"):
+        engine_build._extract_engine_archive(archive, tmp_path / "out")
+
+
+def test_data_filter_hardlink_before_its_target_is_an_engine_build_error(tmp_path: Path):
+    """A hardlink the data filter cannot resolve is EngineBuildError, not a bare KeyError."""
+    assert "filter" in engine_build.inspect.signature(
+        tarfile.TarFile.extractall
+    ).parameters
+    archive = tmp_path / "early-hardlink.tar.gz"
+    archive.write_bytes(
+        _gz_tar(
+            [
+                ("rel/alias", "hardlink", "rel/real"),
+                ("rel/real", "file", b"engine\n"),
+            ]
+        )
+    )
+    dest = tmp_path / "out"
+    with pytest.raises(engine_build.EngineBuildError, match="refusing engine archive") as raised:
+        engine_build._extract_engine_archive(archive, dest)
+    assert "linkname" in str(raised.value)
+    assert isinstance(raised.value.__cause__, KeyError)
 
 
 def test_archive_without_data_filter_refuses_every_link(

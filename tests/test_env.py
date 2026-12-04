@@ -246,6 +246,136 @@ def test_doctor_refuses_the_card_knobs_when_unset(tmp_path):
     assert "checkout predates A770B_SERVE" not in r.stdout
 
 
+def test_doctor_resolves_the_image_with_the_row_recipe(tmp_path):
+    """A registry row's own recipe selects the lock image serve would use.
+
+    The row is the only place the recipe is set. Exporting A770B_IMAGE_RECIPE
+    would hide a doctor that never reads the row.
+    """
+    sys.path.insert(0, str(ROOT / "tests"))
+    sys.path.insert(0, str(ROOT / "harness"))
+    import engine_state
+    from test_serve_compose import _fake_runtime
+
+    bin_, log = _fake_runtime(tmp_path, running=False)
+    data = tmp_path / "data"
+    digest = "sha256:" + ("ab" * 32)
+    engine_state.update_lock(
+        data,
+        lambda doc: {
+            **doc,
+            "recipes": {
+                "vllm-exl3": {
+                    "active_build": "ex",
+                    "builds": {
+                        "ex": {
+                            "channel": "tested",
+                            "built_at": "2026-12-01T00:00:00Z",
+                            "ca_refreshed": True,
+                            "image_id": digest,
+                        }
+                    },
+                }
+            },
+        },
+        recipes=engine_state.known_recipes(),
+    )
+    registry = tmp_path / "registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "card": "a770",
+                "mode": "inference",
+                "profiles": {
+                    "row-ex": {
+                        "model": "sample.gguf",
+                        "source": "card",
+                        "family": "fam",
+                        "architecture": "arch",
+                        "quant": "Q4_K_M",
+                        "kv": "f16",
+                        "flash_attention": "on",
+                        "reasoning": "off",
+                        "extra": "",
+                        "capability_source": "card",
+                        "use_for": "tests",
+                        "depth_probe_100k": "pass (3/3)",
+                        "category": "dense",
+                        "weight_class": "9b",
+                        "measured_on": "test card at 16384 served",
+                        "card": "a770",
+                        "backend": "vllm",
+                        "mode": "inference",
+                        "ctx": 16384,
+                        "useful_ctx": 16384,
+                        "timeout_s": 60,
+                        "vram_gib_after_load": 8.0,
+                        "ram_gb_extra": 1.0,
+                        "params_b": {"total": 9, "active": 9},
+                        "speed": {
+                            "decode_tps": {"8k": None, "32k": None, "64k": None, "100k": None},
+                            "prefill_tps": {"8k": None, "32k": None, "64k": None, "100k": None},
+                        },
+                        "capability": {"published": 1},
+                        "task": "code-edit",
+                        "evidence": "suite pass at 16384",
+                        "engine": "vllm",
+                        "instrument": "SUITE-1@1",
+                        "tool_parser": "hermes",
+                        "vllm_image": "example.invalid/vllm:from-row",
+                        "engine_tested": {"recipe": "vllm-exl3", "build": "ex"},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    env_file = tmp_path / "vllm.env"
+    env_file.write_text("A770B_VLLM_IMAGE=example.invalid/vllm:from-env-file\n", encoding="utf-8")
+    env = _doctor_env(
+        tmp_path,
+        A770B_SERVE="compose",
+        A770B_SERVED_BACKEND="vllm",
+        A770B_COMPOSE_FILE=str(ROOT / "compose" / "vllm.yaml"),
+        A770B_COMPOSE_ENV_FILE=str(env_file),
+        A770B_PROFILES_FILE=str(registry),
+        A770B_DOCKER="docker",
+        A770B_ALLOW_NO_NVTOP="1",
+        A770B_GPU_MATCH="",
+        PATH=f"{bin_}:{os.environ.get('PATH', '')}",
+    )
+    for name in list(env):
+        if name in {
+            "A770B_VLLM_IMAGE",
+            "A770B_LLAMA_IMAGE",
+            "A770B_SGLANG_IMAGE",
+            "A770B_IMAGE_SOURCE",
+            "A770B_IMAGE_SOURCE_VAR",
+            "A770B_IMAGE_RECIPE",
+            "A770B_ROW_VLLM_IMAGE",
+            "A770B_PROFILES",
+        } or name.startswith("A770B_ROW_EX_"):
+            env.pop(name, None)
+    assert "A770B_IMAGE_RECIPE" not in env
+    got = _run_doctor(env)
+    text = got.stdout + got.stderr
+    assert "ok   docker compose:" in got.stdout
+    assert "MISSING engines.lock.json" not in text
+    assert not any(
+        line.startswith("MISSING") and "recipe" in line.lower() for line in got.stdout.splitlines()
+    )
+    assert "from-row" not in text
+    assert "floating tag" not in got.stdout
+    assert (
+        f"note image for row-ex: serve would use {digest} (recipe vllm-exl3); "
+        "a row with no recipe would use example.invalid/vllm:from-env-file"
+    ) in got.stdout
+    docker_log = log.read_text(encoding="utf-8")
+    assert "pull" not in docker_log
+    assert " run " not in docker_log
+
+
 def test_doctor_accepts_a_set_card_knob():
     r = subprocess.run(
         ["bash", str(DOCTOR_SH), "doctor"],

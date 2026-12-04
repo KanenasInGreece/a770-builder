@@ -51,6 +51,7 @@
           "base_digest": "sha256:b763b3587a8fd40f7575d8a12b38071cc2ed8a88086925e6936da7727723412f",
           "tag": "full-intel-b11870"
         },
+        "b12808": {"commit": "ed2153e70"},
         "b12815": {"commit": "2a8bf0f"}
       },
       "host_requirements": [
