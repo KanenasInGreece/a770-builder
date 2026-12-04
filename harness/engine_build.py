@@ -2678,7 +2678,13 @@ def _extract_engine_archive(archive: Path, dest: Path) -> None:
                 _check_tar_member(dest, member)
                 if member.issym():
                     earlier_symlinks.add(member_path)
-            handle.extractall(dest, members=members, filter="data")
+            try:
+                handle.extractall(dest, members=members, filter="data")
+            except KeyError as exc:
+                # A hardlink whose target is not already in the archive makes
+                # the data filter raise KeyError. That is a refused archive.
+                # KeyError from any other step is left alone.
+                raise EngineBuildError(f"refusing engine archive: {exc}") from exc
     except EngineBuildError:
         raise
     except (tarfile.TarError, OSError) as exc:

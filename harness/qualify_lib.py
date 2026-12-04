@@ -2694,6 +2694,93 @@ def _evidence_matches_image_options(ev: dict, expected: dict) -> bool:
     return obs_norm == exp_norm
 
 
+def _copy_confirmed_engine_tested(
+    row: dict,
+    candidate: dict,
+    engine_evidence: dict | None,
+    warnings: list[str] | None,
+    todo_fields: list[str] | None,
+    *,
+    warn: bool = True,
+) -> bool:
+    """Copy engine_tested when serve evidence confirms it, and warn the same way when it does not."""
+    expected_build = candidate.get("build")
+    expected_commit = candidate.get("commit")
+    if engine_evidence is not None and _evidence_matches_engine(engine_evidence, candidate):
+        # base_digest is carried over unconfirmed against image_id because base_digest is the base manifest digest while image_id is the local container image id.
+        row["engine_tested"] = candidate
+        return True
+    if not warn:
+        return False
+    if todo_fields is not None and "engine_tested" not in todo_fields:
+        todo_fields.append("engine_tested")
+    if warnings is None:
+        return False
+    if expected_build and isinstance(expected_commit, str) and expected_commit.strip():
+        warnings.append(
+            f"engine_tested omitted: serve evidence did not confirm build {expected_build!r} commit {expected_commit!r}"
+        )
+    elif expected_build:
+        warnings.append(f"engine_tested omitted: serve evidence did not confirm build {expected_build!r}")
+    else:
+        warnings.append("engine_tested omitted: serve evidence did not confirm build")
+    return False
+
+
+def _copy_confirmed_artifact(
+    row: dict,
+    candidate: dict,
+    engine_evidence: dict | None,
+    warnings: list[str] | None,
+    *,
+    warn: bool = True,
+) -> bool:
+    """Copy artifact when weight hashes confirm it, and warn the same way when they do not."""
+    if engine_evidence is not None and _evidence_matches_artifact(engine_evidence, candidate):
+        row["artifact"] = candidate
+        return True
+    if warn and warnings is not None:
+        # Omitted optional artifact is reported in todo["warnings"] rather than todo["fields"] because it has no stand-in value.
+        warnings.append("artifact omitted: weight_hashes missing or mismatched")
+    return False
+
+
+def _copy_confirmed_image_options(
+    row: dict,
+    candidate: object,
+    engine_evidence: dict | None,
+    warnings: list[str] | None,
+    *,
+    warn: bool = True,
+) -> bool:
+    """Copy image_options when serve evidence confirms them, and warn the same way when it does not."""
+    if (
+        isinstance(candidate, dict)
+        and isinstance(engine_evidence, dict)
+        and _evidence_matches_image_options(engine_evidence, candidate)
+    ):
+        row["image_options"] = candidate
+        return True
+    if warn and warnings is not None:
+        warnings.append("image_options omitted: serve evidence did not confirm image_options")
+    return False
+
+
+def _apply_confirmed(result_value, profile_value, offered, copy) -> None:
+    """Copy a confirmed result, else a confirmed profile value, else warn once.
+
+    An unconfirmed result-level field must not hide a confirmed profile-level one.
+    """
+    if offered(result_value) and copy(result_value, False):
+        return
+    if offered(profile_value) and copy(profile_value, False):
+        return
+    if offered(result_value):
+        copy(result_value, True)
+    elif offered(profile_value):
+        copy(profile_value, True)
+
+
 def _base_row(
     plan: dict,
     result: dict,
@@ -2779,52 +2866,33 @@ def _base_row(
     for key in ("quant", "tool_parser", "reasoning_parser", "vllm_image", "family"):
         if fields.get(key):
             row[key] = fields[key]
-    if isinstance(result.get("row_artifact"), dict):
-        row["artifact"] = result["row_artifact"]
-    elif isinstance(fields.get("artifact"), dict):
-        if engine_evidence is not None and _evidence_matches_artifact(engine_evidence, fields["artifact"]):
-            row["artifact"] = fields["artifact"]
-        elif warnings is not None:
-            # Omitted optional artifact is reported in todo["warnings"] rather than todo["fields"] because it has no stand-in value.
-            warnings.append("artifact omitted: weight_hashes missing or mismatched")
+    def _offered_dict(value) -> bool:
+        return isinstance(value, dict)
 
-    if isinstance(result.get("engine_tested"), dict):
-        row["engine_tested"] = result["engine_tested"]
-    elif isinstance(fields.get("engine_tested"), dict):
-        expected_engine = fields["engine_tested"]
-        expected_build = expected_engine.get("build")
-        expected_commit = expected_engine.get("commit")
-        if (
-            engine_evidence is not None
-            and _evidence_matches_engine(engine_evidence, expected_engine)
-        ):
-            # base_digest is carried over unconfirmed against image_id because base_digest is the base manifest digest while image_id is the local container image id.
-            row["engine_tested"] = expected_engine
-        else:
-            if todo_fields is not None and "engine_tested" not in todo_fields:
-                todo_fields.append("engine_tested")
-            if warnings is not None:
-                if expected_build and isinstance(expected_commit, str) and expected_commit.strip():
-                    warnings.append(
-                        f"engine_tested omitted: serve evidence did not confirm build {expected_build!r} commit {expected_commit!r}"
-                    )
-                elif expected_build:
-                    warnings.append(f"engine_tested omitted: serve evidence did not confirm build {expected_build!r}")
-                else:
-                    warnings.append("engine_tested omitted: serve evidence did not confirm build")
-
-    if isinstance(result.get("image_options"), dict):
-        row["image_options"] = result["image_options"]
-    elif fields.get("image_options") is not None:
-        expected_io = fields["image_options"]
-        if (
-            isinstance(expected_io, dict)
-            and isinstance(engine_evidence, dict)
-            and _evidence_matches_image_options(engine_evidence, expected_io)
-        ):
-            row["image_options"] = expected_io
-        elif warnings is not None:
-            warnings.append("image_options omitted: serve evidence did not confirm image_options")
+    _apply_confirmed(
+        result.get("row_artifact"),
+        fields.get("artifact"),
+        _offered_dict,
+        lambda candidate, do_warn: _copy_confirmed_artifact(
+            row, candidate, engine_evidence, warnings, warn=do_warn
+        ),
+    )
+    _apply_confirmed(
+        result.get("engine_tested"),
+        fields.get("engine_tested"),
+        _offered_dict,
+        lambda candidate, do_warn: _copy_confirmed_engine_tested(
+            row, candidate, engine_evidence, warnings, todo_fields, warn=do_warn
+        ),
+    )
+    _apply_confirmed(
+        result.get("image_options") if isinstance(result.get("image_options"), dict) else None,
+        fields.get("image_options"),
+        lambda value: value is not None,
+        lambda candidate, do_warn: _copy_confirmed_image_options(
+            row, candidate, engine_evidence, warnings, warn=do_warn
+        ),
+    )
     profile_speed = result.get("profile_speed") if isinstance(result.get("profile_speed"), dict) else {}
     for side in ("decode_tps", "prefill_tps"):
         cells = profile_speed.get(side)

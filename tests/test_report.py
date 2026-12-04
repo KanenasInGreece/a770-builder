@@ -267,6 +267,62 @@ def test_a_local_podman_is_asked(host):
     assert host.docker_calls()
 
 
+def test_an_ignored_row_recipe_is_named_with_the_reason(tmp_path):
+    sys.path.insert(0, str(ROOT / "harness"))
+    import report
+
+    model = tmp_path / "weights.gguf"
+    model.write_text("weights\n", encoding="utf-8")
+    image = "example.invalid/llama:local"
+    envelopes = {
+        backend: {"compose": "", "env_file": "", "values": {"A770B_LLAMA_IMAGE": image}}
+        for backend in ("vulkan", "sycl", "vllm", "sglang")
+    }
+    host_records = {
+        "settings": {
+            "A770B_PROJECT": str(ROOT),
+            "A770B_DATA": str(tmp_path / "data"),
+            "A770B_CARD": "a770",
+            "A770B_CARD_MODE": "display",
+            "A770B_VRAM_CAP_GIB": "13",
+            "A770B_GPU_MATCH": "Arc",
+            "A770B_MODELS": str(tmp_path),
+            "A770B_DOCKER": "docker-not-on-this-path",
+            "A770B_PROFILES_FILE": "",
+            "A770B_VK_DEVICE_SELECT": "8086:56a0!",
+        },
+        "note": "",
+        "env_values": {"A770B_LLAMA_IMAGE": image},
+        "envelopes": envelopes,
+        "profiles": [
+            {
+                "name": "other-backend",
+                "engine": "llama.cpp",
+                "backend": "vulkan",
+                "model": str(model),
+                "image": "",
+                "recipe": "llama-sycl",
+            },
+            {
+                "name": "same-backend",
+                "engine": "llama.cpp",
+                "backend": "vulkan",
+                "model": str(model),
+                "image": "",
+                "recipe": "llama-vulkan",
+            },
+        ],
+    }
+    built = report.build_report(host_records)
+    rows = {row["profile"]: row for group in built["profiles"].values() for row in group}
+    ignored = "recipe llama-sycl ignored: catalog backend sycl, not served backend vulkan"
+    assert rows["other-backend"]["recipe_ignored"] == ignored
+    assert "recipe_ignored" not in rows["same-backend"]
+    text = report.render_text(built)
+    assert ignored in text
+    assert "recipe llama-vulkan ignored" not in text
+
+
 def test_a_remote_docker_endpoint_is_not_asked(host):
     report = host.report(DOCKER_HOST="ssh://someone@example.invalid")
     reasons = engine(report, "llama.cpp", "vulkan")["reasons"]

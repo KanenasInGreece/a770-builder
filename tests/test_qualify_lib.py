@@ -1994,10 +1994,158 @@ def test_export_evidence_gate_for_engine_tested_artifact_and_image_options(kit_e
     (match_job / "result.json").write_text(json.dumps(match_result))
     out_result_io = outside / "result-io.json"
     ql.export_job(str(match_job), str(out_result_io), False)
-    assert json.loads(out_result_io.read_text())["image_options"] == {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}
+    # The result value is unconfirmed. The profile value is confirmed, so it is copied.
+    assert json.loads(out_result_io.read_text())["image_options"] == row["image_options"]
     assert not any(
         w.startswith("image_options omitted:")
         for w in json.loads((outside / "result-io.json.todo.json").read_text()).get("warnings", [])
+    )
+
+
+def test_unconfirmed_result_does_not_mask_a_confirmed_profile_field(kit_env, tmp_path, monkeypatch):
+    """A result field the evidence rejects must not hide the same field on the profile."""
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    profile_artifact = {
+        "repo": "org/sample-gguf",
+        "revision": "0" * 40,
+        "licence": "apache-2.0",
+        "files": [{"path": "sample.gguf", "bytes": 4096, "sha256": "a" * 64}],
+    }
+    result_artifact = {
+        "repo": "org/sample-gguf",
+        "revision": "1" * 40,
+        "licence": "apache-2.0",
+        "files": [{"path": "sample.gguf", "bytes": 4096, "sha256": "b" * 64}],
+    }
+    profile_engine = {"recipe": "llama-vulkan", "build": "b12855", "commit": "9a278b02b"}
+    result_engine = {"recipe": "llama-vulkan", "build": "b1", "commit": "abcdef1"}
+    profile_options = {"unset": ["GGML_VK_DISABLE_COOPMAT"]}
+    result_options = {"env": {"GGML_VK_DISABLE_COOPMAT": "1"}}
+    plan = ql.build_plan(_gguf_args(["--ctx", "131072"]))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    root = tmp_path / "masked"
+    root.mkdir()
+    job = _job(root, plan)
+    (job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    (job / "evidence" / "engine-evidence.json").write_text(json.dumps({
+        "engine": "llama.cpp",
+        "build": "12855 (9a278b02b)",
+        "weight_hashes": [{"path": "sample.gguf", "bytes": 4096, "sha256": "a" * 64}],
+        "image_options": profile_options,
+    }))
+    ql.summarise(str(job))
+    stored = json.loads((job / "plan.json").read_text())
+    stored["row_fields"]["artifact"] = profile_artifact
+    stored["row_fields"]["engine_tested"] = profile_engine
+    stored["row_fields"]["image_options"] = profile_options
+    (job / "plan.json").write_text(json.dumps(stored))
+    result = json.loads((job / "result.json").read_text())
+    result["row_artifact"] = result_artifact
+    result["engine_tested"] = result_engine
+    result["image_options"] = result_options
+    (job / "result.json").write_text(json.dumps(result))
+    out = outside / "masked.json"
+    ql.export_job(str(job), str(out), False)
+    exported = json.loads(out.read_text())
+    assert exported["artifact"] == profile_artifact
+    assert exported["engine_tested"] == profile_engine
+    assert exported["image_options"] == profile_options
+    todo = json.loads((outside / "masked.json.todo.json").read_text())
+    assert "engine_tested" not in todo["fields"]
+    assert not any(
+        w.startswith(("artifact omitted:", "engine_tested omitted:", "image_options omitted:"))
+        for w in todo.get("warnings", [])
+    )
+
+    # A confirmed result still wins over a different profile value.
+    stored["row_fields"]["artifact"] = result_artifact
+    stored["row_fields"]["engine_tested"] = result_engine
+    stored["row_fields"]["image_options"] = result_options
+    (job / "plan.json").write_text(json.dumps(stored))
+    result["row_artifact"] = profile_artifact
+    result["engine_tested"] = profile_engine
+    result["image_options"] = profile_options
+    (job / "result.json").write_text(json.dumps(result))
+    out_result = outside / "result-wins.json"
+    ql.export_job(str(job), str(out_result), False)
+    exported_result = json.loads(out_result.read_text())
+    assert exported_result["artifact"] == profile_artifact
+    assert exported_result["engine_tested"] == profile_engine
+    assert exported_result["image_options"] == profile_options
+
+
+def test_export_checks_result_level_identity_fields(kit_env, tmp_path, monkeypatch):
+    """Result-level row_artifact, engine_tested and image_options need the same evidence as the row."""
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    artifact = {
+        "repo": "org/sample-gguf",
+        "revision": "0" * 40,
+        "licence": "apache-2.0",
+        "files": [{"path": "sample.gguf", "bytes": 4096, "sha256": "a" * 64}],
+    }
+    engine_tested = {"recipe": "llama-vulkan", "build": "b12855", "commit": "9a278b02b"}
+    image_options = {"unset": ["GGML_VK_DISABLE_COOPMAT"]}
+    plan = ql.build_plan(_gguf_args(["--ctx", "131072"]))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    missing_root = tmp_path / "missing"
+    missing_root.mkdir()
+    missing_job = _job(missing_root, plan)
+    (missing_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    ql.summarise(str(missing_job))
+    result = json.loads((missing_job / "result.json").read_text())
+    result["row_artifact"] = artifact
+    result["engine_tested"] = engine_tested
+    result["image_options"] = image_options
+    (missing_job / "result.json").write_text(json.dumps(result))
+    out_missing = outside / "missing.json"
+    ql.export_job(str(missing_job), str(out_missing), False)
+    exported_missing = json.loads(out_missing.read_text())
+    assert "artifact" not in exported_missing
+    assert "engine_tested" not in exported_missing
+    assert "image_options" not in exported_missing
+    todo_missing = json.loads((outside / "missing.json.todo.json").read_text())
+    assert "engine_tested" in todo_missing["fields"]
+    warnings = todo_missing["warnings"]
+    assert "artifact omitted: weight_hashes missing or mismatched" in warnings
+    assert (
+        "engine_tested omitted: serve evidence did not confirm build 'b12855' commit '9a278b02b'"
+        in warnings
+    )
+    assert "image_options omitted: serve evidence did not confirm image_options" in warnings
+
+    confirmed_root = tmp_path / "confirmed"
+    confirmed_root.mkdir()
+    confirmed_job = _job(confirmed_root, plan)
+    (confirmed_job / "evidence" / "collected.json").write_text(json.dumps(_measured_collected(_stats())))
+    (confirmed_job / "evidence" / "engine-evidence.json").write_text(json.dumps({
+        "engine": "llama.cpp",
+        "build": "12855 (9a278b02b)",
+        "weight_hashes": [{"path": "sample.gguf", "bytes": 4096, "sha256": "a" * 64}],
+        "image_options": image_options,
+    }))
+    ql.summarise(str(confirmed_job))
+    confirmed = json.loads((confirmed_job / "result.json").read_text())
+    confirmed["row_artifact"] = artifact
+    confirmed["engine_tested"] = engine_tested
+    confirmed["image_options"] = image_options
+    (confirmed_job / "result.json").write_text(json.dumps(confirmed))
+    out_confirmed = outside / "confirmed.json"
+    ql.export_job(str(confirmed_job), str(out_confirmed), False)
+    exported_confirmed = json.loads(out_confirmed.read_text())
+    assert exported_confirmed["artifact"] == artifact
+    assert exported_confirmed["engine_tested"] == engine_tested
+    assert exported_confirmed["image_options"] == image_options
+    todo_confirmed = json.loads((outside / "confirmed.json.todo.json").read_text())
+    assert "engine_tested" not in todo_confirmed["fields"]
+    assert not any(
+        w.startswith(("artifact omitted:", "engine_tested omitted:", "image_options omitted:"))
+        for w in todo_confirmed.get("warnings", [])
     )
 
 

@@ -838,7 +838,8 @@ status(){ local c cid strata_rc=0; c=$(current); version 2>&1
   if pid=$(run_pid_alive "$A770B_DATA/logs/run.pid"); then echo "run: pid $pid in progress since $(date -r "$A770B_DATA/logs/run.pid" +%H:%M:%S 2>/dev/null || echo "a moment ago") — local-build.sh stop-run ends exactly it"; else echo "run: none"; fi
   local n; if [ -d "$A770B_SEAT/.git" ]; then n=$(seat_dirty "$A770B_SEAT" | wc -l); if [ "$n" = 0 ]; then echo "seat: $A770B_SEAT clean"; else echo "seat: $A770B_SEAT has $n uncommitted or ignored entries — local-build.sh reset before a run"; fi; else echo "seat: $A770B_SEAT is not a git clone"; fi
 }
-# doctor — what this machine lacks to run the seat, one line per check; never stops at the first MISSING. No run lock, no server.
+# doctor — what this machine lacks to run the seat, one line per check; never stops at the first MISSING.
+# No run lock, no server, no pull and no write of the lock. Image resolution only reads it.
 doctor(){
   local missing=0 t p m mp n warn_list w u hint _cap_default _vsel_n _envfile_ok _v _img _oc_bin _doc_be _lock_err _lock_errf
   command -v python3 >/dev/null 2>&1 && echo "ok   python3: on PATH" || { echo "MISSING python3: install Python 3 (the registry, the renderer and the capture use it)"; missing=$((missing+1)); }
@@ -902,20 +903,93 @@ doctor(){
         _needed_vars=(A770B_SGLANG_IMAGE A770B_DRM_CARD A770B_DRM_RENDER A770B_SGLANG_CARD_NODE A770B_SGLANG_RENDER_NODE A770B_RENDER_GID A770B_VIDEO_GID)
         ;;
     esac
-    _img=""
+    # The image a row with no recipe would use, then each profile of this envelope's
+    # backend. RECIPE and VLLM_IMAGE come from the row, the same arguments serve
+    # passes. A row whose image differs is reported. A resolve serve would refuse
+    # is MISSING. Any other recipe does not change the exit code. Nothing here
+    # pulls, starts a container, or writes the lock.
+    local _default_img="" _default_ok=0 _default_notice="" _default_err="" _lock_err=""
+    local _row_n=0 _uses_default=0 _row_recipe="" _row_vllm="" _pbe=""
+    local _row_img="" _row_notice="" _fresh=0 _seen_pin="" _old=""
+    local -a _pin_imgs=() _seen_notes=()
     _lock_errf=$(mktemp)
-    if resolve_serve_image "$_doc_be" "${A770B_SERVED_ENGINE:-}" "" "${A770B_ROW_VLLM_IMAGE:-}" 2>"$_lock_errf"; then
-      rm -f -- "$_lock_errf"
-      _img="${A770B_RESOLVED_IMAGE:-}"
-      if [ -n "${A770B_RESOLVED_IMAGE_NOTICE:-}" ]; then
-        printf '%s\n' "$A770B_RESOLVED_IMAGE_NOTICE" >&2
-      fi
+    A770B_RESOLVED_IMAGE=""
+    A770B_RESOLVED_IMAGE_NOTICE=""
+    if resolve_serve_image "$_doc_be" "${A770B_SERVED_ENGINE:-}" "" "" 2>"$_lock_errf"; then
+      _default_ok=1
+      _default_img="${A770B_RESOLVED_IMAGE:-}"
+      _default_notice="${A770B_RESOLVED_IMAGE_NOTICE:-}"
     else
-      _lock_err=$(cat "$_lock_errf" 2>/dev/null || true)
-      rm -f -- "$_lock_errf"
-      echo "MISSING engines.lock.json: ${_lock_err:-could not resolve engine image}"
-      missing=$((missing+1))
-      _img=""
+      _default_err=$(cat "$_lock_errf" 2>/dev/null || true)
+    fi
+    for p in $A770B_PROFILES; do
+      _pbe=$(a770b_profile_var "$p" BACKEND)
+      [ "$_pbe" = "$_doc_be" ] || continue
+      _row_n=$((_row_n+1))
+      _row_recipe=$(a770b_profile_var "$p" RECIPE)
+      _row_vllm=$(a770b_profile_var "$p" VLLM_IMAGE)
+      if [ -z "$_row_recipe" ] && [ -z "$_row_vllm" ]; then
+        _uses_default=1
+        continue
+      fi
+      : >"$_lock_errf"
+      A770B_RESOLVED_IMAGE=""
+      A770B_RESOLVED_IMAGE_NOTICE=""
+      if resolve_serve_image "$_doc_be" "${A770B_SERVED_ENGINE:-}" "$_row_recipe" "$_row_vllm" 2>"$_lock_errf"; then
+        _row_img="${A770B_RESOLVED_IMAGE:-}"
+        _row_notice="${A770B_RESOLVED_IMAGE_NOTICE:-}"
+        if [ -n "$_row_notice" ]; then
+          _fresh=1
+          if [ "${#_seen_notes[@]}" -gt 0 ]; then
+            for _old in "${_seen_notes[@]}"; do
+              [ "$_old" = "$_row_notice" ] && _fresh=0 && break
+            done
+          fi
+          if [ "$_fresh" = 1 ]; then
+            _seen_notes+=("$_row_notice")
+            printf '%s\n' "$_row_notice" >&2
+          fi
+        fi
+        if [ "$_row_img" != "$_default_img" ]; then
+          if [ -n "$_row_recipe" ]; then
+            echo "note image for $p: serve would use ${_row_img:-<unset>} (recipe $_row_recipe); a row with no recipe would use ${_default_img:-<unset>}"
+          else
+            echo "note image for $p: serve would use ${_row_img:-<unset>}; a row with no recipe would use ${_default_img:-<unset>}"
+          fi
+        fi
+        _pin_imgs+=("$_row_img")
+      else
+        _lock_err=$(cat "$_lock_errf" 2>/dev/null || true)
+        echo "MISSING engines.lock.json: ${_lock_err:-could not resolve engine image} (profile $p)"
+        missing=$((missing+1))
+      fi
+    done
+    if [ "$_row_n" = 0 ] || [ "$_uses_default" = 1 ]; then
+      if [ "$_default_ok" = 1 ]; then
+        if [ -n "$_default_notice" ]; then
+          _fresh=1
+          if [ "${#_seen_notes[@]}" -gt 0 ]; then
+            for _old in "${_seen_notes[@]}"; do
+              [ "$_old" = "$_default_notice" ] && _fresh=0 && break
+            done
+          fi
+          if [ "$_fresh" = 1 ]; then
+            printf '%s\n' "$_default_notice" >&2
+          fi
+        fi
+        _pin_imgs+=("$_default_img")
+      else
+        echo "MISSING engines.lock.json: ${_default_err:-could not resolve engine image}"
+        missing=$((missing+1))
+      fi
+    fi
+    rm -f -- "$_lock_errf"
+    _img=""
+    if [ "${#_pin_imgs[@]}" -gt 0 ]; then
+      _img="${_pin_imgs[0]}"
+      for _row_img in "${_pin_imgs[@]}"; do
+        if [ -z "$_row_img" ]; then _img=""; break; fi
+      done
     fi
     _envfile_ok=1
     for _v in "${_needed_vars[@]}"; do
@@ -928,18 +1002,25 @@ doctor(){
     else echo "MISSING compose env: $A770B_COMPOSE_ENV_FILE not found and the envelope's image/DRM/GID values are not all set — copy ${A770B_COMPOSE_ENV_FILE}.example"; missing=$((missing+1)); fi
     # A floating tag can be moved by upstream at any time; the plan pins the exact bytes by digest after the first
     # pull. Warn, never fail: the first pull legitimately starts from the tag, and a digest silences this. The
-    # resolution helper honors env > lock > row > legacy, so check the effective image here.
-    case "$_img" in
-       *33ed2a8936e94ac893a50eed3d2958141d352198233d107e58c1c7ee3b96a9b4*|\
-       *7b4905e41d2720bfccf390e78e938e8148329b3da9467d3f1b008f0efc44cd97*|\
-       *52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b*|\
-       *24c872759256d4b0d3b9d0419ebdf6f3547e0fdbd3891fbb9f90e32ad255c94f*|\
-       *b763b3587a8fd40f7575d8a12b38071cc2ed8a88086925e6936da7727723412f*)
-         echo "WARN image: ${_img_var}=$_img still trusts the compromised emSign ECC Root CA - G3 root. Rebuild it with compose/refresh-ca.Dockerfile and pin that image. serve refuses this name (warning only — doctor still passes)";;
-       *@sha256:*|sha256:*) : ;;   # pinned: name@sha256:<digest> or sha256:<id> names exact bytes, so nothing to warn about
-       "") : ;;           # unset is already a MISSING above; do not report the same gap twice
-       *) echo "WARN image: ${_img_var}=$_img is a floating tag, not a digest — pull it once, then pin the exact bytes (docker inspect --format='{{index .RepoDigests 0}}' $_img) and set ${_img_var}=ghcr.io/ggml-org/llama.cpp@sha256:<digest> in $A770B_COMPOSE_ENV_FILE; see ${A770B_COMPOSE_ENV_FILE}.example (warning only — doctor still passes)";;
-    esac
+    # resolution helper honors env > lock > row > legacy, so check each image serve would use.
+    _seen_pin="|"
+    if [ "${#_pin_imgs[@]}" -gt 0 ]; then
+      for _img in "${_pin_imgs[@]}"; do
+        case "$_seen_pin" in *"|${_img}|"*) continue ;; esac
+        _seen_pin="${_seen_pin}${_img}|"
+        case "$_img" in
+           *33ed2a8936e94ac893a50eed3d2958141d352198233d107e58c1c7ee3b96a9b4*|\
+           *7b4905e41d2720bfccf390e78e938e8148329b3da9467d3f1b008f0efc44cd97*|\
+           *52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b*|\
+           *24c872759256d4b0d3b9d0419ebdf6f3547e0fdbd3891fbb9f90e32ad255c94f*|\
+           *b763b3587a8fd40f7575d8a12b38071cc2ed8a88086925e6936da7727723412f*)
+             echo "WARN image: ${_img_var}=$_img still trusts the compromised emSign ECC Root CA - G3 root. Rebuild it with compose/refresh-ca.Dockerfile and pin that image. serve refuses this name (warning only — doctor still passes)";;
+           *@sha256:*|sha256:*) : ;;   # pinned: name@sha256:<digest> or sha256:<id> names exact bytes, so nothing to warn about
+           "") : ;;           # unset is already a MISSING above; do not report the same gap twice
+           *) echo "WARN image: ${_img_var}=$_img is a floating tag, not a digest — pull it once, then pin the exact bytes (docker inspect --format='{{index .RepoDigests 0}}' $_img) and set ${_img_var}=ghcr.io/ggml-org/llama.cpp@sha256:<digest> in $A770B_COMPOSE_ENV_FILE; see ${A770B_COMPOSE_ENV_FILE}.example (warning only — doctor still passes)";;
+        esac
+      done
+    fi
   fi
   if command -v nvtop >/dev/null 2>&1 || [ "$A770B_ALLOW_NO_NVTOP" = 1 ]; then echo "ok   nvtop: on PATH or A770B_ALLOW_NO_NVTOP=1"; else echo "MISSING nvtop: install it for VRAM readings, or set A770B_ALLOW_NO_NVTOP=1 on a card that draws no desktop"; missing=$((missing+1)); fi
   if [ -z "$A770B_GPU_MATCH" ]; then

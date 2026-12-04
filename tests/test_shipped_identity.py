@@ -176,6 +176,13 @@ def test_named_rows_carry_an_artifact():
         assert "artifact" in shipped[key], f"{key[0]}:{key[1]}"
 
 
+def test_llama_sycl_catalog_records_the_shipped_b12808_commit():
+    catalog = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    assert catalog["recipes"]["llama-sycl"]["tested_builds"]["b12808"] == {
+        "commit": "ed2153e70"
+    }
+
+
 def test_named_rows_match_the_recorded_engine():
     shipped = {(fname, name): prof for fname, name, prof in _shipped()}
     for key, expected in EXPECTED_ENGINE.items():
