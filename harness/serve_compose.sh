@@ -1254,7 +1254,7 @@ limit_note=""
 if [ "$limit_why" != cap ] || [ "$limit" != "$A770B_VRAM_CAP_GIB" ]; then
   limit_note=" · ${limit_why} ${limit} GiB"
 fi
-# The SGLang image is not built here, so ask the server whether it is closed rather than trust the flag.
+# This script does not build the SGLang image. `engine build sglang` can. Ask the server whether it is closed rather than trust the flag.
 if [ "${A770B_SERVED_BACKEND:-}" = "sglang" ]; then
   if ! _key_seen=$(python3 -I -B "$A770B_PROJECT/harness/sglang_key_check.py" "$A770B_HOST" "$A770B_PORT" "$A770B_API_KEY_FILE"); then
     _fail_started 3 "⛔ SGLang is not closed behind the server key (${_key_seen:-the check did not run}) — container STOPPED; this image cannot be served"

@@ -11,7 +11,7 @@ The package names below were seen on two reference systems:
 - **Fedora 44**, kernel 7.3.6, SELinux enforcing, Intel `xe` driver. Docker came from the Fedora repositories.
 - **Ubuntu 26.04**, kernel 7.0.0, Intel `xe` driver, with `kernel.apparmor_restrict_unprivileged_userns=1`. Docker came from Docker's own apt repository, and an Intel graphics PPA (`ppa:kobuk-team/intel-graphics-testing`) was enabled.
 
-A version given here is the one **seen on the reference system**. It is not a minimum. The only version requirements stated as such are the ones the code enforces: `uv` and OpenCode.
+A version given here is the one **seen on the reference system**. It is not a minimum. The only version requirements stated as such are the ones the code enforces: `uv` (0.13.4 or newer), OpenCode, and, when a Strata install falls back from `uv` to pip, pip 26.2.2 or newer if that pip vendors its own certificate bundle. A pre-release of 26.2.2, such as 26.2.2rc1, is older than 26.2.2.
 
 ## Run delegated work with the skill
 

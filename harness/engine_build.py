@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping
+import copy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
@@ -1469,16 +1470,16 @@ def _promote_staged_dir(stage: Path, final: Path, label: str) -> Path | None:
     if final.exists() and not final.is_dir():
         raise EngineBuildError(f"{label} is not a directory: {final}")
     old: Path | None = None
-    if final.exists():
-        old = final.parent / f".old-{os.getpid()}-{final.name}"
-        if old.is_symlink() or (old.exists() and not old.is_dir()):
-            raise EngineBuildError(f"refusing unexpected previous {label} {old}")
-        if old.exists():
-            shutil.rmtree(old)
-        os.rename(final, old)
     try:
+        if final.exists():
+            old = final.parent / f".old-{os.getpid()}-{final.name}"
+            if old.is_symlink() or (old.exists() and not old.is_dir()):
+                raise EngineBuildError(f"refusing unexpected previous {label} {old}")
+            if old.exists():
+                shutil.rmtree(old)
+            os.rename(final, old)
         os.rename(stage, final)
-    except Exception:
+    except BaseException:
         if old is not None and old.exists() and not final.exists():
             os.rename(old, final)
         raise
@@ -1555,11 +1556,22 @@ def _run_docker_build(
 def _sglang_dockerfile(pinned_from: str) -> str:
     """One image: trellis-serve on the digest-pinned base, then the offload kernels.
 
-    The trees are copied and the build does not fetch. `--sycl-target` is
-    N108_TARGETS for build_sycl.sh only, moe-a8/build.sh keeps spir64, and
-    Compose sets the environment, so this file has no entrypoint. CPU-only
-    torch loads then run the trellis libraries plus `_moe_a8.so` and
-    `qsa_row_sycl.so`, so an ABI mismatch fails the image build.
+    The cloned trees are copied in. The image build does not git-fetch them.
+    It does run apt-get and an unhashed pip install, which download packages.
+    `--sycl-target` is N108_TARGETS for build_sycl.sh only, moe-a8/build.sh
+    keeps spir64, and Compose sets the environment, so this file has no
+    entrypoint. After the plugin files are copied, one process loads
+    `_moe_a8.so` through `EXL3_MOE_LIB` and `qsa_row_sycl.so`, then imports
+    `exl3xpu.nvtier`. That process sets every `EXL3_NVTIER_*` value from the
+    upstream image environment on that step: `EXL3_NVTIER`,
+    `EXL3_NVTIER_STORE`, `EXL3_NVTIER_LAYERS`, `EXL3_NVTIER_PRIOR`,
+    `EXL3_NVTIER_SVM_PREFETCH`, `EXL3_NVTIER_STAGE`, `EXL3_NVTIER_NO_VICTIM`,
+    `EXL3_NVTIER_ASYNC`, `EXL3_NVTIER_STAGE_PROF`, `EXL3_NVTIER_PREFILL_M`,
+    `EXL3_NVTIER_KERNEL_PREFILL_M`, `EXL3_NVTIER_PROF_EVERY` and
+    `EXL3_NVTIER_FILL_THREADS`. `EXL3_NVTIER_ASYNC` selects the step method
+    the check asserts. `MOE_EXACT=1` builds `_moe_a8x.so` for the
+    exact-miss path (`EXL3_EXACT_MISS`). No full build of this recipe has
+    been run.
     """
     if not PINNED_REF_RE.fullmatch(pinned_from):
         raise EngineBuildError(f"sglang base is not digest-pinned: {pinned_from!r}")
@@ -1604,16 +1616,13 @@ def _sglang_dockerfile(pinned_from: str) -> str:
             "s.loader.exec_module(u.module_from_spec(s)); \\",
             "print('exl3xpu libraries load')\"",
             "RUN bash /opt/qwen-b70/kernels/moe-a8/build.sh \\",
-            " && test -s /opt/qwen-b70/kernels/moe-a8/_moe_a8.so",
+            " && test -s /opt/qwen-b70/kernels/moe-a8/_moe_a8.so \\",
+            " && MOE_EXACT=1 bash /opt/qwen-b70/kernels/moe-a8/build.sh \\",
+            " && test -s /opt/qwen-b70/kernels/moe-a8/_moe_a8x.so",
             "ARG SYCL_TARGET=spir64",
             "RUN N108_TARGETS=\"${SYCL_TARGET}\" \\",
             "      bash /opt/qwen-b70/kernels/n107-qsa/csrc/build_sycl.sh \\",
             " && test -s /opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so",
-            "RUN python3 -c \"import torch; \\",
-            "torch.ops.load_library('/opt/qwen-b70/kernels/moe-a8/_moe_a8.so'); \\",
-            "torch.ops.load_library("
-            "'/opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so'); \\",
-            "print('qwen-b70 libraries load')\"",
             "RUN P=/opt/trellis-serve/xpu/exl3xpu \\",
             " && cp /opt/qwen-b70/plugin/sglang_plugin.tier.py $P/sglang_plugin.py \\",
             " && cp /opt/qwen-b70/plugin/exl3xpu/nvtier.py $P/nvtier.py \\",
@@ -1621,6 +1630,28 @@ def _sglang_dockerfile(pinned_from: str) -> str:
             " && cp $P/qsa_xpu.py $P/qsa_xpu_stock.py \\",
             " && cp /opt/qwen-b70/kernels/n107-qsa/qsa_xpu_base.py $P/qsa_xpu_base.py \\",
             " && cp /opt/qwen-b70/kernels/n107-qsa/qsa_xpu_overlay.py $P/qsa_xpu.py",
+            "RUN EXL3_MOE_LIB=/opt/qwen-b70/kernels/moe-a8/_moe_a8.so \\",
+            "    EXL3_NVTIER=1 \\",
+            "    EXL3_NVTIER_STORE=/nvx/qwen_experts.bin \\",
+            "    EXL3_NVTIER_LAYERS=48 \\",
+            "    EXL3_NVTIER_PRIOR=/opt/qwen-b70/serve/qwen_expert_prior.json \\",
+            "    EXL3_NVTIER_SVM_PREFETCH=1 \\",
+            "    EXL3_NVTIER_STAGE=1 \\",
+            "    EXL3_NVTIER_NO_VICTIM=0 \\",
+            "    EXL3_NVTIER_ASYNC=1 \\",
+            "    EXL3_NVTIER_STAGE_PROF=0 \\",
+            "    EXL3_NVTIER_PREFILL_M=5 \\",
+            "    EXL3_NVTIER_KERNEL_PREFILL_M=5 \\",
+            "    EXL3_NVTIER_PROF_EVERY=48 \\",
+            "    EXL3_NVTIER_FILL_THREADS=32 \\",
+            "    python3 -c \"import os, torch; \\",
+            "torch.ops.load_library(os.environ['EXL3_MOE_LIB']); \\",
+            "torch.ops.load_library("
+            "'/opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so'); \\",
+            "import exl3xpu.nvtier as n; \\",
+            "assert hasattr(n.NvTierAsync, 'step') and \\",
+            "n.NvTierAsync.step.__name__ == '_async_step_admit'; \\",
+            "print('qwen-b70 libraries load, nvtier N130 installed')\"",
             "RUN mkdir -p /opt/sglang-overlay/n107-hc /opt/sglang-overlay/n107-qsa \\",
             " && cp /opt/qwen-b70/plugin/sglang_plugin.tier.py \\",
             "      /opt/sglang-overlay/sglang_plugin.py \\",
@@ -2037,7 +2068,7 @@ def _stage_sglang_overlay(
     data_dir: Path,
     image_id: str,
     build_id: str,
-) -> str:
+) -> tuple[str, Path | None]:
     """Copy `/opt/sglang-overlay` out of `image_id` and publish it under the data dir.
 
     `docker create` passes `--network=none --pull=never` and `/bin/true` so the
@@ -2054,6 +2085,7 @@ def _stage_sglang_overlay(
             raise EngineBuildError(f"refusing unexpected overlay stage {stage}")
         shutil.rmtree(stage)
     stage.mkdir()
+    previous: Path | None = None
     promoted = False
     cid = ""
     try:
@@ -2095,15 +2127,21 @@ def _stage_sglang_overlay(
         tmp_env = stage / ".overlay.env.tmp"
         tmp_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
         os.replace(tmp_env, stage / "overlay.env")
+        # Remove the container before the rename. An interrupt during `docker
+        # rm` then leaves the previous overlay in place.
+        if cid:
+            try:
+                _run([docker_exe, "rm", "-f", cid])
+            finally:
+                cid = ""
         previous = _promote_staged_dir(stage, final, "overlay directory")
         promoted = True
-        _discard_replaced_dir(previous)
     finally:
         if cid:
             _run([docker_exe, "rm", "-f", cid])
         if not promoted and stage.exists() and stage.is_dir() and not stage.is_symlink():
             shutil.rmtree(stage)
-    return str(final)
+    return str(final), previous
 
 
 def _build_sglang(
@@ -2208,28 +2246,40 @@ def _build_sglang(
         local_tag=local_tag,
         env=env,
     )
-    overlay_dir = _stage_sglang_overlay(
+    overlay_dir, previous_overlay = _stage_sglang_overlay(
         docker_exe=docker_exe,
         data_dir=data_dir,
         image_id=final_id,
         build_id=build_id,
     )
-    _record_lock_build(
-        data_dir=data_dir,
-        recipes=recipes,
-        recipe=plan.recipe,
-        build_id=build_id,
-        channel=plan.channel,
-        image_id=final_id,
-        ca_refreshed=ca_refreshed,
-        local_tag=local_tag,
-        base_digest=base_digest,
-        commit=plugin_head,
-        engine_version=version,
-        offload_commit=offload_head,
-        sycl_target=sycl_target,
-        overlay_dir=overlay_dir,
-    )
+    # The previous overlay comes back only when this recipe's lock entry is
+    # still the one from before the write. A failure after the file was
+    # replaced keeps the new tree with that new entry.
+    entry_before = _lock_recipe_entry(data_dir, recipes, plan.recipe)
+    try:
+        _record_lock_build(
+            data_dir=data_dir,
+            recipes=recipes,
+            recipe=plan.recipe,
+            build_id=build_id,
+            channel=plan.channel,
+            image_id=final_id,
+            ca_refreshed=ca_refreshed,
+            local_tag=local_tag,
+            base_digest=base_digest,
+            commit=plugin_head,
+            engine_version=version,
+            offload_commit=offload_head,
+            sycl_target=sycl_target,
+            overlay_dir=overlay_dir,
+        )
+    except BaseException:
+        if _lock_recipe_entry(data_dir, recipes, plan.recipe) == entry_before:
+            _restore_replaced_dir(Path(overlay_dir), previous_overlay)
+        else:
+            _discard_replaced_dir(previous_overlay)
+        raise
+    _discard_replaced_dir(previous_overlay)
     _print_built(plan, build_id, final_id, ca_refreshed, local_tag)
     print(f"Host overlay: {overlay_dir}")
     print(
@@ -2575,17 +2625,50 @@ def _refuse_member_through_symlink(
         parent = parent.parent
 
 
+def _refuse_links_without_data_filter(members: list[tarfile.TarInfo]) -> None:
+    """Refuse every symlink and hardlink before any member is written.
+
+    Python 3.12, and the patch releases 3.8.17, 3.9.17, 3.10.12 and 3.11.4,
+    give tarfile a data filter. This interpreter has none, so a link is not
+    extracted.
+    """
+    for member in members:
+        if not (member.issym() or member.islnk()):
+            continue
+        raise EngineBuildError(
+            f"refusing tar link {member.name!r}: this Python's tarfile has no "
+            "data filter; use Python 3.12, or 3.8.17 / 3.9.17 / 3.10.12 / "
+            "3.11.4 or a later patch release"
+        )
+
+
 def _extract_engine_archive(archive: Path, dest: Path) -> None:
     """Extract `archive` into `dest` after every member has been checked.
 
-    A member under an earlier symlink is refused before either extract path.
-    `filter="data"` is also passed when this Python has it, so links that
-    leave `dest` are refused again at extraction time.
+    When this Python's tarfile has no data filter, any symlink or hardlink
+    is refused before a member is written. The message says to use Python
+    3.12, or 3.8.17 / 3.9.17 / 3.10.12 / 3.11.4 or a later patch release.
+    An archive with no symlink or hardlink is extracted after the same
+    member checks as before.
+
+    When the filter is present, the checks are the ones already used with
+    it: a member under an earlier symlink is refused, a link whose target
+    leaves `dest` is refused, and `filter="data"` is passed.
     """
-    dest.mkdir()
     try:
         with tarfile.open(archive, "r:gz") as handle:
             members = handle.getmembers()
+            has_data_filter = (
+                "filter" in inspect.signature(handle.extractall).parameters
+            )
+            if not has_data_filter:
+                _refuse_links_without_data_filter(members)
+                for member in members:
+                    _check_tar_member(dest, member)
+                dest.mkdir()
+                handle.extractall(dest, members=members)
+                return
+            dest.mkdir()
             earlier_symlinks: set[Path] = set()
             for member in members:
                 member_path = _tar_destination(dest, member.name)
@@ -2595,10 +2678,7 @@ def _extract_engine_archive(archive: Path, dest: Path) -> None:
                 _check_tar_member(dest, member)
                 if member.issym():
                     earlier_symlinks.add(member_path)
-            if "filter" in inspect.signature(handle.extractall).parameters:
-                handle.extractall(dest, members=members, filter="data")
-            else:
-                handle.extractall(dest, members=members)
+            handle.extractall(dest, members=members, filter="data")
     except EngineBuildError:
         raise
     except (tarfile.TarError, OSError) as exc:
@@ -2666,6 +2746,76 @@ def _require_clean_terminal(
         raise EngineBuildError("Strata checkout is missing terminal/serve/server.py")
 
 
+_PIP_FLOOR = (26, 2, 2)
+_PIP_TRUST_PROBE = (
+    "import pip\n"
+    "from pathlib import Path\n"
+    "root = Path(pip.__file__).resolve().parent\n"
+    "vendored = root / '_vendor' / 'certifi' / 'cacert.pem'\n"
+    "print(pip.__version__)\n"
+    "print('vendored' if vendored.is_file() else 'system')\n"
+)
+
+
+def _pip_version_older_than(text: str, floor: tuple[int, int, int]) -> bool:
+    """True when `text` is older than `floor`, or is not a dotted version.
+
+    A pre-release of the floor is older than the floor. `26.2.2rc1` is older
+    than `26.2.2`. A pre-release of a later release, such as `26.2.3rc1`, is not.
+    """
+    base = text.strip().split("+", 1)[0]
+    match = re.fullmatch(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?([0-9A-Za-z.]*)", base)
+    if match is None:
+        return True
+    nums = tuple(int(match.group(index) or 0) for index in (1, 2, 3))
+    suffix = match.group(4) or ""
+    if not suffix or re.fullmatch(r"\.post\d+", suffix, re.IGNORECASE):
+        pre = False
+    elif re.fullmatch(
+        r"\.?(?:rc|alpha|beta|preview|dev|a|b|c)\d*",
+        suffix,
+        re.IGNORECASE,
+    ):
+        pre = True
+    else:
+        return True
+    if nums < floor:
+        return True
+    if nums > floor:
+        return False
+    return pre
+
+
+def _refuse_old_vendored_pip(python_bin: Path, env: Mapping[str, str]) -> None:
+    """Refuse a venv pip older than 26.2.2 that vendors its own certifi bundle.
+
+    A distribution pip patched onto the system store has no
+    `pip/_vendor/certifi/cacert.pem` and is still used. A pre-release of
+    26.2.2, such as 26.2.2rc1, is older than 26.2.2. The way forward is
+    uv 0.13.4 or newer, which this install prefers when it is on PATH.
+    """
+    probe = _run([str(python_bin), "-c", _PIP_TRUST_PROBE], env=env)
+    if probe.returncode != 0:
+        detail = (probe.stderr or probe.stdout).strip()
+        extra = f": {detail}" if detail else ""
+        raise EngineBuildError(
+            f"could not check the venv pip{extra}. "
+            "Install uv 0.13.4 or newer and re-run."
+        )
+    lines = [ln.strip() for ln in probe.stdout.splitlines() if ln.strip()]
+    if len(lines) != 2 or lines[1] not in ("vendored", "system"):
+        raise EngineBuildError(
+            "could not check the venv pip. Install uv 0.13.4 or newer and re-run."
+        )
+    if lines[1] != "vendored":
+        return
+    if _pip_version_older_than(lines[0], _PIP_FLOOR):
+        raise EngineBuildError(
+            f"venv pip {lines[0]} is older than 26.2.2 and vendors "
+            "pip/_vendor/certifi/cacert.pem. Install uv 0.13.4 or newer and re-run."
+        )
+
+
 def _install_strata_requirements(
     checkout: Path,
     venv_dir: Path,
@@ -2674,7 +2824,10 @@ def _install_strata_requirements(
     """Create the venv at its final path and install `terminal/requirements.txt`.
 
     `uv pip install --python` is used when `uv` is on PATH, otherwise the venv
-    pip, and the install is never editable so it cannot write into the checkout.
+    pip. That pip is refused before the install when it is older than 26.2.2
+    and vendors `pip/_vendor/certifi/cacert.pem`. A pre-release of 26.2.2,
+    such as 26.2.2rc1, is older. A distribution pip with no vendored bundle
+    is used. The install is never editable, so it cannot write into the checkout.
     """
     if venv_dir.is_symlink() or (venv_dir.exists() and not venv_dir.is_dir()):
         raise EngineBuildError(f"refusing unexpected venv path {venv_dir}")
@@ -2701,6 +2854,7 @@ def _install_strata_requirements(
                 str(req),
             ]
         else:
+            _refuse_old_vendored_pip(python_bin, child)
             cmd = [str(python_bin), "-m", "pip", "install", "-r", str(req)]
         installed = _run(cmd, env=child)
         if installed.returncode != 0:
@@ -2798,6 +2952,88 @@ def _strata_already_installed(
     return True
 
 
+def _lock_recipe_entry(
+    data_dir: Path,
+    recipes: Mapping[str, dict[str, Any]],
+    recipe: str,
+) -> dict[str, Any] | None:
+    """Return a copy of `recipes.<recipe>` from the lock, or None."""
+    try:
+        doc = engine_state.read_lock(
+            data_dir, recipes=recipes, recipe_hint=recipe
+        )
+    except engine_state.EngineStateError:
+        return None
+    if not doc:
+        return None
+    entry = (doc.get("recipes") or {}).get(recipe)
+    if not isinstance(entry, dict):
+        return None
+    return copy.deepcopy(entry)
+
+
+def _lock_build_meta(
+    data_dir: Path,
+    recipes: Mapping[str, dict[str, Any]],
+    recipe: str,
+    version: str,
+) -> dict[str, Any] | None:
+    """Return a copy of `recipes.<recipe>.builds[version]`, or None."""
+    entry = _lock_recipe_entry(data_dir, recipes, recipe)
+    if entry is None:
+        return None
+    meta = (entry.get("builds") or {}).get(version)
+    if not isinstance(meta, dict):
+        return None
+    return meta
+
+
+def _recover_strata_tree(
+    *,
+    data_dir: Path,
+    recipes: Mapping[str, dict[str, Any]],
+    recipe: str,
+    version: str,
+    final: Path,
+    previous: Path | None,
+    previous_path: Path,
+    placed: bool,
+    promotion_started: bool,
+    entry_before: dict[str, Any] | None,
+    built_at: str,
+) -> None:
+    """Put the previous Strata tree back unless this attempt recorded it.
+
+    The tree counts as recorded only when `builds[version]` differs from the
+    snapshot taken before promotion, names `final/src`, and carries this
+    attempt's `built_at`. Another recipe's write does not. A rewrite of this
+    entry by another run does not either. `previous_path` is consulted only
+    after this run has started promotion, and never when it is a symlink.
+    """
+    old: Path | None = None
+    if previous is not None and previous.exists() and not previous.is_symlink():
+        old = previous
+    elif (
+        promotion_started
+        and previous_path.exists()
+        and not previous_path.is_symlink()
+    ):
+        old = previous_path
+    current = _lock_build_meta(data_dir, recipes, recipe, version)
+    recorded = (
+        isinstance(current, dict)
+        and current != entry_before
+        and current.get("checkout_dir") == str(final / "src")
+        and current.get("built_at") == built_at
+    )
+    if recorded:
+        if old is not None:
+            _discard_replaced_dir(old)
+        return
+    if old is not None or placed:
+        _restore_replaced_dir(final, old if old is not None and old.exists() else None)
+
+
 def _build_strata(
     *,
     plan: BuildPlan,
@@ -2808,9 +3044,14 @@ def _build_strata(
 ) -> int:
     """Install the pinned checkout and archive, then record the host paths.
 
-    Both digests are checked before promotion. The previous directory stays
-    until the lock write returns; any failure or interrupt removes the
-    half-built tree and puts that directory back.
+    Both digests are checked before promotion. The previous directory is
+    removed only once this attempt's `builds[version]` entry differs from
+    the snapshot taken before promotion, names this install, and carries
+    this attempt's `built_at`. A write by another recipe does not count.
+    Neither does another run rewriting that strata entry. A failure or
+    interrupt before the entry is this attempt's, including between the two
+    renames, removes the half-built tree and puts the previous directory
+    back.
     """
     upstream = rec["upstream"]
     version = _need_str(upstream, "version", "upstream")
@@ -2840,8 +3081,11 @@ def _build_strata(
         shutil.rmtree(stage)
     stage.mkdir()
     previous: Path | None = None
+    previous_path = final.parent / f".old-{os.getpid()}-{final.name}"
     placed = False
-    recorded = False
+    promotion_started = False
+    entry_before: dict[str, Any] | None = None
+    built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     try:
         checkout = stage / "src"
         head_sha = _clone_pinned_commit(
@@ -2870,6 +3114,10 @@ def _build_strata(
             raise EngineBuildError(
                 f"engine binary sha256 {actual_engine} != expected {expected_engine}"
             )
+        entry_before = _lock_build_meta(
+            data_dir, recipes, plan.recipe, version
+        )
+        promotion_started = True
         previous = _promote_staged_dir(stage, final, "strata install directory")
         placed = True
         venv_dir = final / "venv"
@@ -2895,12 +3143,23 @@ def _build_strata(
             checkout_dir=str(final / "src"),
             python_bin=str(python_bin),
             engine_bin=str(engine_bin),
+            built_at=built_at,
         )
-        recorded = True
         _discard_replaced_dir(previous)
     except BaseException:
-        if placed and not recorded:
-            _restore_replaced_dir(final, previous)
+        _recover_strata_tree(
+            data_dir=data_dir,
+            recipes=recipes,
+            recipe=plan.recipe,
+            version=version,
+            final=final,
+            previous=previous,
+            previous_path=previous_path,
+            placed=placed,
+            promotion_started=promotion_started,
+            entry_before=entry_before,
+            built_at=built_at,
+        )
         raise
     finally:
         if (
@@ -3314,8 +3573,10 @@ def _record_lock_build(
     checkout_dir: str | None = None,
     python_bin: str | None = None,
     engine_bin: str | None = None,
+    built_at: str | None = None,
 ) -> dict[str, Any]:
-    built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if built_at is None:
+        built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     entry: dict[str, Any] = {
         "channel": channel,
         "built_at": built_at,
@@ -3580,6 +3841,30 @@ def _execute_pull_and_gate(
         engine_version=engine_version,
     )
     return build_id, final_id, ca_refreshed
+
+
+def _refuse_moved_vllm_tested_tag(rec: Mapping[str, Any], digest: str) -> None:
+    """Refuse a stock vLLM update whose tag is no longer the tested image.
+
+    llama.cpp compares the binary's build and, when the catalog stores one,
+    its commit. Stock vLLM stores neither a version nor a commit for the
+    tested tag, only `upstream.base_digest`. A resolved digest other than
+    that value is not pulled and is not recorded under the tested id.
+    """
+    upstream = rec.get("upstream") or {}
+    tag = upstream.get("tag")
+    stored = upstream.get("base_digest")
+    if isinstance(stored, str) and digest == stored:
+        return
+    stored_text = stored if isinstance(stored, str) else "missing"
+    raise EngineBuildError(
+        f"upstream tag {tag!r} resolved to {digest}, not the tested image "
+        f"{stored_text}. The catalog has no vLLM version or commit to "
+        "compare, so this image is not recorded as the tested build. "
+        "Run `local-build.sh engine build vllm --yes` to pull the stored "
+        "digest, or `local-build.sh engine build vllm --build <tag> --yes` "
+        "to pull another tag under its own id."
+    )
 
 
 def _require_pulled_llama_identity(
@@ -3861,6 +4146,8 @@ def run_update(
         )
     pinned_ref = resolve_manifest_digest(plan.upstream_ref, docker_bin=docker_exe)
     digest = pinned_ref.split("@", 1)[1]
+    if recipe == "vllm":
+        _refuse_moved_vllm_tested_tag(rec, digest)
 
     if lock_doc is not None:
         rec_entry = (lock_doc.get("recipes") or {}).get(recipe) or {}
