@@ -43,7 +43,7 @@ footer { margin-top: 2rem; border-top: 1px solid var(--line); color: var(--muted
 <li><strong>Fedora 44</strong>, kernel 7.3.6, SELinux enforcing, Intel <code>xe</code> driver. Docker came from the Fedora repositories.</li>
 <li><strong>Ubuntu 26.04</strong>, kernel 7.0.0, Intel <code>xe</code> driver, with <code>kernel.apparmor_restrict_unprivileged_userns=1</code>. Docker came from Docker&#x27;s own apt repository, and an Intel graphics PPA (<code>ppa:kobuk-team/intel-graphics-testing</code>) was enabled.</li>
 </ul>
-<p>A version given here is the one <strong>seen on the reference system</strong>. It is not a minimum. The only version requirements stated as such are the ones the code enforces: <code>uv</code> and OpenCode.</p>
+<p>A version given here is the one <strong>seen on the reference system</strong>. It is not a minimum. The only version requirements stated as such are the ones the code enforces: <code>uv</code> (0.13.4 or newer), OpenCode, and, when a Strata install falls back from <code>uv</code> to pip, pip 26.2.2 or newer if that pip vendors its own certificate bundle. A pre-release of 26.2.2, such as 26.2.2rc1, is older than 26.2.2.</p>
 <h2 id="run-delegated-work-with-the-skill">Run delegated work with the skill</h2>
 <p>You need this section, the <a href="#intel-gpu-driver-and-user-space">GPU driver</a>, <a href="#docker-and-compose">Docker</a> and the <a href="#users-and-host-settings">user and host settings</a>.</p>
 <div class="wide"><table>

@@ -954,6 +954,64 @@ def test_8_vllm_default_tested_digest_pull_and_ca_refresh(tmp_path: Path):
     assert b["engine_version"] == "0.11.1"
 
 
+def test_vllm_update_refuses_a_moved_tag_before_pull(tmp_path: Path):
+    upstream_ref = "intel/llm-scaler-vllm:0.26.0-b2"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={upstream_ref: DIGEST_2},
+        pull_map={
+            f"intel/llm-scaler-vllm@{DIGEST_2}": {
+                "image_id": DIGEST_3,
+                "vllm_version": "9.9.9",
+                "compromised_ca": False,
+            }
+        },
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    res = _run_engine(env, "update", "vllm", "--yes")
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert DIGEST_2 in res.stderr
+    assert VLLM_TESTED_DIGEST in res.stderr
+    assert "local-build.sh engine build vllm --yes" in res.stderr
+    assert "engine build vllm --build <tag> --yes" in res.stderr
+    assert not any(call[:1] == ["pull"] for call in _docker_calls(log_path))
+    assert not (Path(env["A770B_DATA"]) / "engines.lock.json").exists()
+
+
+def test_vllm_update_records_the_tested_id_when_the_tag_digest_matches(tmp_path: Path):
+    upstream_ref = "intel/llm-scaler-vllm:0.26.0-b2"
+    pinned = f"intel/llm-scaler-vllm@{VLLM_TESTED_DIGEST}"
+    bin_dir, log_path, _, _ = _setup_fake_docker(
+        tmp_path,
+        manifests={upstream_ref: VLLM_TESTED_DIGEST},
+        pull_map={
+            pinned: {
+                "image_id": DIGEST_2,
+                "vllm_version": "0.11.1",
+                "compromised_ca": False,
+                "repo_digests": [pinned],
+            }
+        },
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    res = _run_engine(env, "update", "vllm", "--yes")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert ["pull", pinned] in _docker_calls(log_path)
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=engine_state.known_recipes())
+    assert lock is not None
+    assert lock["recipes"]["vllm"]["active_build"] == "0.26.0-b2"
+    assert lock["recipes"]["vllm"]["builds"]["0.26.0-b2"]["base_digest"] == VLLM_TESTED_DIGEST
+    assert "9.9.9" not in lock["recipes"]["vllm"]["builds"]
+
+
+def test_vllm_update_refuses_when_the_catalog_stores_no_digest():
+    with pytest.raises(engine_build.EngineBuildError, match="engine build vllm --yes"):
+        engine_build._refuse_moved_vllm_tested_tag(
+            {"upstream": {"tag": "0.26.0-b2"}},
+            DIGEST_1,
+        )
+
+
 def test_9_engine_update_idempotent_noop_when_active_digest_matches_locally(tmp_path: Path):
     upstream_ref = "ghcr.io/ggml-org/llama.cpp:full-vulkan"
     bin_dir, log_path, _, _ = _setup_fake_docker(
@@ -1312,7 +1370,8 @@ def test_14_end_to_end_local_build_engine_cli_and_serve_compose_gate(tmp_path: P
 
 _ENGINE_USAGE = (
     "engine (list [--json] | build <recipe> [--build tested|latest|<n>] "
-    "[--yes] [--plan] | update <recipe> [--yes] [--plan])"
+    "[--sycl-target <t>] [--yes] [--plan] | update <recipe> "
+    "[--sycl-target <t>] [--yes] [--plan])"
 )
 
 
@@ -1323,6 +1382,9 @@ def test_usage_line_groups_engine_subcommands():
     assert "qualify start" in usage_lines[0]
     assert _ENGINE_USAGE in usage_lines[0]
     assert _ENGINE_USAGE in text.splitlines()[7]
+    serve = SERVE_COMPOSE_SH.read_text(encoding="utf-8")
+    assert "The SGLang image is not built here" not in serve
+    assert "engine build sglang" in serve
 
 
 def test_resolve_manifest_digest_timeout_falls_back_to_registry(monkeypatch: pytest.MonkeyPatch):
@@ -2078,6 +2140,8 @@ def test_sglang_build_stages_overlay_and_keeps_byo_precedence(tmp_path: Path):
         "EXL3_LIB=/opt/trellis-serve/xpu/exl3xpu/_C_sgl.so",
         "TORCHINDUCTOR_COMPILE_THREADS=1",
         "kernels/moe-a8/build.sh",
+        "MOE_EXACT=1",
+        "test -s /opt/qwen-b70/kernels/moe-a8/_moe_a8x.so",
         'N108_TARGETS="${SYCL_TARGET}"',
         "kernels/n107-qsa/csrc/build_sycl.sh",
         "exact_miss.py",
@@ -2089,13 +2153,26 @@ def test_sglang_build_stages_overlay_and_keeps_byo_precedence(tmp_path: Path):
         "torch.ops.load_library(os.environ['EXL3_LIB'])",
         "torch.ops.load_library(os.environ['EXL3_MOE_LIB'])",
         "exl3xpu_ngram_nvme.so",
-        "torch.ops.load_library('/opt/qwen-b70/kernels/moe-a8/_moe_a8.so')",
+        "EXL3_MOE_LIB=/opt/qwen-b70/kernels/moe-a8/_moe_a8.so",
         "torch.ops.load_library('/opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so')",
         "exl3xpu libraries load",
         "qwen-b70 libraries load",
+        "import exl3xpu.nvtier as n",
+        "_async_step_admit",
     ):
         assert needle in text, needle
-    assert "_moe_a8x.so" not in text
+    copy_at = text.index("cp /opt/qwen-b70/plugin/exl3xpu/nvtier.py $P/nvtier.py")
+    assert text.index("import exl3xpu.nvtier as n") > copy_at
+    doc = engine_build._sglang_dockerfile.__doc__ or ""
+    assert "does not fetch" not in doc
+    assert "_moe_a8x.so" in doc
+    assert "not built" not in doc
+    assert "EXL3_EXACT_MISS" in doc
+    running = (ROOT / "docs" / "src" / "running.md").read_text(encoding="utf-8")
+    assert "_moe_a8x.so" in running
+    assert "does not build `_moe_a8x.so`" not in running
+    assert "EXL3_EXACT_MISS" in running
+    assert "have not had a full build" in running
     assert "git fetch" not in text
     assert "ENTRYPOINT" not in text
     assert "ai.omarchy" not in text
@@ -2440,6 +2517,15 @@ def _gz_tar(members: list[tuple[str, str, bytes | str]]) -> bytes:
                 info.linkname = str(payload)
                 info.mode = 0o777
                 handle.addfile(info)
+            elif kind == "hardlink":
+                info.type = tarfile.LNKTYPE
+                info.linkname = str(payload)
+                info.mode = 0o644
+                handle.addfile(info)
+            elif kind == "dir":
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                handle.addfile(info)
             else:
                 raise AssertionError(kind)
     return buf.getvalue()
@@ -2463,7 +2549,17 @@ def _hide_tar_data_filter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(engine_build.inspect, "signature", _signature)
 
 
-def _assert_symlink_chain_archive_refused(tmp_path: Path) -> None:
+_NO_DATA_FILTER = (
+    "no data filter; use Python 3.12, or 3.8.17 / 3.9.17 / 3.10.12 / "
+    "3.11.4 or a later patch release"
+)
+
+
+def test_archive_refuses_member_under_earlier_symlink(tmp_path: Path):
+    """With the data filter, a member named under an earlier symlink is refused."""
+    assert "filter" in engine_build.inspect.signature(
+        tarfile.TarFile.extractall
+    ).parameters
     archive = tmp_path / "chain.tar.gz"
     archive.write_bytes(
         _gz_tar(
@@ -2479,14 +2575,106 @@ def _assert_symlink_chain_archive_refused(tmp_path: Path) -> None:
     assert list(tmp_path.rglob("e")) == []
 
 
-def test_archive_refuses_member_under_earlier_symlink(tmp_path: Path):
-    assert "filter" in engine_build.inspect.signature(
-        tarfile.TarFile.extractall
-    ).parameters
-    _assert_symlink_chain_archive_refused(tmp_path)
+def test_archive_without_data_filter_refuses_every_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Every escaping layout and a plain library chain are refused before a write."""
+    _hide_tar_data_filter(monkeypatch)
+    called = {"n": 0}
+
+    def _spy(self, *args, **kwargs):
+        called["n"] += 1
+        raise AssertionError("extractall should not run")
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", _spy)
+    outside = tmp_path / "victim"
+    outside.write_bytes(b"stay\n")
+    outside.chmod(0o644)
+    before = (outside.stat().st_mode, outside.stat().st_ino, outside.stat().st_nlink)
+    cases = (
+        (
+            "review-r3-hardlink-after-later-symlink",
+            [
+                ("sub", "dir", ""),
+                ("sub/x", "symlink", "d/../.."),
+                ("sub/d", "symlink", ".."),
+                ("strata", "hardlink", "sub/x/victim"),
+            ],
+        ),
+        (
+            "review-r3-hardlink-to-symlink",
+            [
+                ("sub/x", "symlink", "d/../../victim"),
+                ("sub/d", "symlink", ".."),
+                ("strata", "hardlink", "sub/x"),
+            ],
+        ),
+        (
+            "review-r2-hardlink-between",
+            [
+                ("sub", "dir", ""),
+                ("sub/d", "symlink", ".."),
+                ("strata", "hardlink", "sub/d/sub/../../victim"),
+            ],
+        ),
+        (
+            "review-r1-dotdot-after-symlink",
+            [
+                ("sub/d", "symlink", ".."),
+                ("sub/out", "symlink", "d/../.."),
+            ],
+        ),
+        (
+            "symlink-through-earlier",
+            [
+                ("sub/d", "symlink", ".."),
+                ("sub/x", "symlink", "d/../../victim"),
+            ],
+        ),
+        (
+            "hardlink-through-earlier",
+            [
+                ("sub/d", "symlink", ".."),
+                ("sub/via", "hardlink", "sub/d/../../victim"),
+            ],
+        ),
+        (
+            "member-under-earlier-symlink",
+            [
+                ("sub/d", "symlink", ".."),
+                ("sub/d/e", "symlink", ".."),
+            ],
+        ),
+        (
+            "member-replacing-earlier-symlink",
+            [
+                ("sub/x", "symlink", "inside"),
+                ("sub/x", "file", b"later\n"),
+            ],
+        ),
+        (
+            "plain-library-chain",
+            [
+                ("rel/libsibling.so", "file", b"lib"),
+                ("rel/libalias.so", "symlink", "libsibling.so"),
+            ],
+        ),
+    )
+    for name, members in cases:
+        archive = tmp_path / f"{name}.tar.gz"
+        archive.write_bytes(_gz_tar(members))
+        dest = tmp_path / f"out-{name}"
+        with pytest.raises(engine_build.EngineBuildError, match=_NO_DATA_FILTER):
+            engine_build._extract_engine_archive(archive, dest)
+        assert not dest.exists()
+    assert called["n"] == 0
+    assert outside.read_bytes() == b"stay\n"
+    assert (outside.stat().st_mode, outside.stat().st_ino, outside.stat().st_nlink) == before
+    assert not outside.is_symlink()
+    assert list(tmp_path.rglob("later")) == []
 
 
-def test_archive_without_data_filter_refuses_member_under_earlier_symlink(
+def test_archive_without_data_filter_extracts_an_archive_with_no_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     _hide_tar_data_filter(monkeypatch)
@@ -2498,24 +2686,60 @@ def test_archive_without_data_filter_refuses_member_under_earlier_symlink(
         return real_extract(self, *args, **kwargs)
 
     monkeypatch.setattr(tarfile.TarFile, "extractall", _spy)
-    bad = tmp_path / "bad"
-    bad.mkdir()
-    _assert_symlink_chain_archive_refused(bad)
-    safe = tmp_path / "safe.tar.gz"
-    safe.write_bytes(
+    archive = tmp_path / "plain.tar.gz"
+    archive.write_bytes(
         _gz_tar(
             [
-                ("rel/libsibling.so", "file", b"lib"),
-                ("rel/libalias.so", "symlink", "libsibling.so"),
+                ("rel/strata", "file", b"engine\n"),
+                ("rel/note.txt", "file", b"ok\n"),
             ]
         )
     )
-    dest = tmp_path / "safe-out"
-    engine_build._extract_engine_archive(safe, dest)
-    alias = dest / "rel" / "libalias.so"
-    assert alias.is_symlink()
-    assert os.readlink(alias) == "libsibling.so"
+    dest = tmp_path / "out"
+    engine_build._extract_engine_archive(archive, dest)
+    assert (dest / "rel" / "strata").read_bytes() == b"engine\n"
+    assert (dest / "rel" / "note.txt").read_bytes() == b"ok\n"
     assert calls and "filter" not in calls[-1]
+
+
+def test_archive_with_data_filter_extracts_soname_and_libdir_links(tmp_path: Path):
+    """The versioned-library chain and the lib -> lib64 layout both extract."""
+    assert "filter" in engine_build.inspect.signature(
+        tarfile.TarFile.extractall
+    ).parameters
+    soname = tmp_path / "soname.tar.gz"
+    soname.write_bytes(
+        _gz_tar(
+            [
+                ("rel/libsycl.so.8.0.0", "file", b"sycl\n"),
+                ("rel/libsycl.so.8", "symlink", "libsycl.so.8.0.0"),
+                ("rel/libsycl.so", "symlink", "libsycl.so.8"),
+            ]
+        )
+    )
+    soname_dest = tmp_path / "soname"
+    engine_build._extract_engine_archive(soname, soname_dest)
+    alias = soname_dest / "rel" / "libsycl.so"
+    assert alias.is_symlink()
+    assert os.readlink(alias) == "libsycl.so.8"
+    assert os.readlink(soname_dest / "rel" / "libsycl.so.8") == "libsycl.so.8.0.0"
+
+    libdir = tmp_path / "libdir.tar.gz"
+    libdir.write_bytes(
+        _gz_tar(
+            [
+                ("lib64/libx.so", "file", b"x\n"),
+                ("lib", "symlink", "lib64"),
+                ("bin/x", "symlink", "../lib/libx.so"),
+            ]
+        )
+    )
+    lib_dest = tmp_path / "libdir"
+    engine_build._extract_engine_archive(libdir, lib_dest)
+    linked = lib_dest / "bin" / "x"
+    assert linked.is_symlink()
+    assert os.readlink(linked) == "../lib/libx.so"
+    assert os.readlink(lib_dest / "lib") == "lib64"
 
 
 def test_strata_pinned_host_install_without_docker(tmp_path: Path):
@@ -2834,3 +3058,674 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_promote_puts_the_old_tree_back_when_interrupted_between_renames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    final = tmp_path / "v0.2.23"
+    final.mkdir()
+    (final / "KEEP").write_text("old\n", encoding="utf-8")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "KEEP").write_text("new\n", encoding="utf-8")
+    real_rename = os.rename
+    calls = {"n": 0}
+
+    def _rename(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise KeyboardInterrupt()
+        real_rename(src, dst)
+
+    monkeypatch.setattr(engine_build.os, "rename", _rename)
+    with pytest.raises(KeyboardInterrupt):
+        engine_build._promote_staged_dir(stage, final, "strata install directory")
+    assert (final / "KEEP").read_text(encoding="utf-8") == "old\n"
+    assert list(tmp_path.glob(".old-*")) == []
+
+
+def _strata_recipe(engine_bytes: bytes):
+    catalog = engine_state.load_engines(ROOT / "config" / "engines.json")
+    rec = json.loads(json.dumps(catalog["recipes"]["strata"]))
+    rec["upstream"]["engine_sha256"] = hashlib.sha256(engine_bytes).hexdigest()
+    rec["upstream"]["engine_asset_sha256"] = "ab" * 32
+    recipes = dict(catalog["recipes"])
+    recipes["strata"] = rec
+    return rec, recipes
+
+
+def _stub_strata_steps(monkeypatch: pytest.MonkeyPatch, engine_bytes: bytes) -> None:
+    def _clone(_git, _repo, commit, checkout, _env):
+        server = checkout / "terminal" / "serve"
+        server.mkdir(parents=True)
+        (server / "server.py").write_text("print('ok')\n", encoding="utf-8")
+        (checkout / "terminal" / "requirements.txt").write_text("#\n", encoding="utf-8")
+        return commit.lower()
+
+    def _download(_url, dest):
+        dest.write_bytes(b"archive")
+        return "ab" * 32
+
+    def _extract(_archive, dest):
+        dest.mkdir()
+        binary = dest / "rel" / "strata"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(engine_bytes)
+        binary.chmod(0o755)
+
+    monkeypatch.setattr(engine_build, "_git_exe", lambda _env: "/bin/git")
+    monkeypatch.setattr(engine_build, "_clone_pinned_commit", _clone)
+    monkeypatch.setattr(engine_build, "_require_clean_terminal", lambda *_a, **_k: None)
+    monkeypatch.setattr(engine_build, "_download_https_file", _download)
+    monkeypatch.setattr(engine_build, "_extract_engine_archive", _extract)
+
+
+def test_strata_interrupt_after_promote_restores_the_previous_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engine_bytes = b"strata-bin\n"
+    rec, recipes = _strata_recipe(engine_bytes)
+    data = tmp_path / "data"
+    plan = engine_build._plan_strata(
+        "strata", rec, build_arg=None, data_dir=data, subcommand="build"
+    )
+    final = data / "engines" / "strata" / "v0.2.23"
+    final.mkdir(parents=True)
+    (final / "KEEP").write_text("old\n", encoding="utf-8")
+    _stub_strata_steps(monkeypatch, engine_bytes)
+    real_promote = engine_build._promote_staged_dir
+
+    def _interrupt(stage, dest, label):
+        real_promote(stage, dest, label)
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(engine_build, "_promote_staged_dir", _interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        engine_build._build_strata(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            data_dir=data,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+    assert (final / "KEEP").read_text(encoding="utf-8") == "old\n"
+    assert not (final / "src").exists()
+    assert list(data.rglob(".old-*")) == []
+    assert list(data.rglob(".tmp-*")) == []
+
+
+def test_strata_interrupt_after_lock_replace_keeps_the_recorded_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engine_bytes = b"strata-bin\n"
+    rec, recipes = _strata_recipe(engine_bytes)
+    data = tmp_path / "data"
+    plan = engine_build._plan_strata(
+        "strata", rec, build_arg=None, data_dir=data, subcommand="build"
+    )
+    final = data / "engines" / "strata" / "v0.2.23"
+    final.mkdir(parents=True)
+    (final / "KEEP").write_text("old\n", encoding="utf-8")
+    _stub_strata_steps(monkeypatch, engine_bytes)
+
+    def _install(_checkout, venv_dir, _env):
+        python_bin = venv_dir / "bin" / "python"
+        python_bin.parent.mkdir(parents=True)
+        python_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        python_bin.chmod(0o755)
+        return python_bin
+
+    monkeypatch.setattr(engine_build, "_install_strata_requirements", _install)
+    monkeypatch.setattr(engine_build, "_probe_offline_python", lambda *_a, **_k: None)
+    real_fsync = engine_state._fsync_dir
+
+    def _fsync(directory):
+        real_fsync(directory)
+        if (Path(directory) / "engines.lock.json").is_file():
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(engine_state, "_fsync_dir", _fsync)
+    with pytest.raises(KeyboardInterrupt):
+        engine_build._build_strata(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            data_dir=data,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+    assert not (final / "KEEP").exists()
+    assert (final / "src" / "terminal" / "serve" / "server.py").is_file()
+    assert list(data.rglob(".old-*")) == []
+    lock = engine_state.read_lock(data, recipes=recipes)
+    assert lock is not None
+    assert lock["recipes"]["strata"]["builds"]["v0.2.23"]["checkout_dir"] == str(
+        final / "src"
+    )
+
+
+def _seed_strata_lock(
+    data: Path,
+    recipes: dict,
+    final: Path,
+    *,
+    built_at: str = "2020-01-01T00:00:00Z",
+    engine_sha256: str = "cd" * 32,
+) -> None:
+    def _mutate(doc: dict) -> dict:
+        rec = doc.setdefault("recipes", {}).setdefault(
+            "strata", {"active_build": None, "builds": {}}
+        )
+        rec["active_build"] = "v0.2.23"
+        rec.setdefault("builds", {})["v0.2.23"] = {
+            "channel": "tested",
+            "built_at": built_at,
+            "ca_refreshed": False,
+            "commit": "a" * 40,
+            "engine_version": "0.1.69",
+            "engine_asset_sha256": "ab" * 32,
+            "engine_sha256": engine_sha256,
+            "checkout_dir": str(final / "src"),
+            "python_bin": str(final / "venv" / "bin" / "python"),
+            "engine_bin": str(final / "engine" / "strata"),
+        }
+        return doc
+
+    engine_state.update_lock(data, _mutate, recipes=recipes)
+
+
+def test_strata_failure_keeps_the_tree_when_another_recipe_rewrites_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engine_bytes = b"strata-bin\n"
+    rec, recipes = _strata_recipe(engine_bytes)
+    data = tmp_path / "data"
+    plan = engine_build._plan_strata(
+        "strata", rec, build_arg=None, data_dir=data, subcommand="build"
+    )
+    final = data / "engines" / "strata" / "v0.2.23"
+    final.mkdir(parents=True)
+    (final / "KEEP").write_text("working\n", encoding="utf-8")
+    _seed_strata_lock(data, recipes, final)
+    _stub_strata_steps(monkeypatch, engine_bytes)
+
+    def _install(_checkout, _venv, _env):
+        def _other(doc: dict) -> dict:
+            doc.setdefault("checks", {})["other"] = {
+                "status": "passed",
+                "checked_at": "2024-06-01T00:00:00Z",
+            }
+            return doc
+
+        engine_state.update_lock(data, _other, recipes=recipes)
+        raise engine_build.EngineBuildError("requirements install failed")
+
+    monkeypatch.setattr(engine_build, "_install_strata_requirements", _install)
+    with pytest.raises(engine_build.EngineBuildError, match="requirements install failed"):
+        engine_build._build_strata(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            data_dir=data,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+    assert (final / "KEEP").read_text(encoding="utf-8") == "working\n"
+    assert not (final / "src").exists()
+    assert list(data.rglob(".old-*")) == []
+    lock = engine_state.read_lock(data, recipes=recipes)
+    assert lock is not None
+    assert lock["checks"]["other"]["checked_at"] == "2024-06-01T00:00:00Z"
+    assert lock["recipes"]["strata"]["builds"]["v0.2.23"]["built_at"] == (
+        "2020-01-01T00:00:00Z"
+    )
+
+
+def test_strata_failure_keeps_the_tree_when_another_run_rewrites_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engine_bytes = b"strata-bin\n"
+    rec, recipes = _strata_recipe(engine_bytes)
+    data = tmp_path / "data"
+    plan = engine_build._plan_strata(
+        "strata", rec, build_arg=None, data_dir=data, subcommand="build"
+    )
+    final = data / "engines" / "strata" / "v0.2.23"
+    final.mkdir(parents=True)
+    (final / "KEEP").write_text("working\n", encoding="utf-8")
+    _seed_strata_lock(data, recipes, final)
+    _stub_strata_steps(monkeypatch, engine_bytes)
+
+    def _install(_checkout, _venv, _env):
+        def _rewrite(doc: dict) -> dict:
+            entry = doc["recipes"]["strata"]["builds"]["v0.2.23"]
+            entry["built_at"] = "2099-01-01T00:00:00Z"
+            entry["engine_sha256"] = "ee" * 32
+            return doc
+
+        engine_state.update_lock(data, _rewrite, recipes=recipes)
+        raise engine_build.EngineBuildError("requirements install failed")
+
+    monkeypatch.setattr(engine_build, "_install_strata_requirements", _install)
+    with pytest.raises(engine_build.EngineBuildError, match="requirements install failed"):
+        engine_build._build_strata(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            data_dir=data,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+    assert (final / "KEEP").read_text(encoding="utf-8") == "working\n"
+    assert not (final / "src").exists()
+    assert list(data.rglob(".old-*")) == []
+    lock = engine_state.read_lock(data, recipes=recipes)
+    assert lock is not None
+    saved = lock["recipes"]["strata"]["builds"]["v0.2.23"]
+    assert saved["built_at"] == "2099-01-01T00:00:00Z"
+    assert saved["engine_sha256"] == "ee" * 32
+    assert saved["checkout_dir"] == str(final / "src")
+
+
+def test_strata_failure_before_promotion_ignores_a_leftover_old_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engine_bytes = b"strata-bin\n"
+    rec, recipes = _strata_recipe(engine_bytes)
+    data = tmp_path / "data"
+    plan = engine_build._plan_strata(
+        "strata", rec, build_arg=None, data_dir=data, subcommand="build"
+    )
+    final = data / "engines" / "strata" / "v0.2.23"
+    final.mkdir(parents=True)
+    (final / "KEEP").write_text("working\n", encoding="utf-8")
+    leftover = final.parent / f".old-{os.getpid()}-{final.name}"
+    leftover.mkdir()
+    (leftover / "KEEP").write_text("leftover\n", encoding="utf-8")
+
+    def _clone(*_args, **_kwargs):
+        raise engine_build.EngineBuildError("clone failed")
+
+    monkeypatch.setattr(engine_build, "_git_exe", lambda _env: "/bin/git")
+    monkeypatch.setattr(engine_build, "_clone_pinned_commit", _clone)
+    with pytest.raises(engine_build.EngineBuildError, match="clone failed"):
+        engine_build._build_strata(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            data_dir=data,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+    assert (final / "KEEP").read_text(encoding="utf-8") == "working\n"
+    assert (leftover / "KEEP").read_text(encoding="utf-8") == "leftover\n"
+
+
+def test_strata_failure_does_not_follow_a_symlinked_old_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engine_bytes = b"strata-bin\n"
+    rec, recipes = _strata_recipe(engine_bytes)
+    data = tmp_path / "data"
+    plan = engine_build._plan_strata(
+        "strata", rec, build_arg=None, data_dir=data, subcommand="build"
+    )
+    final = data / "engines" / "strata" / "v0.2.23"
+    final.mkdir(parents=True)
+    (final / "KEEP").write_text("working\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "KEEP").write_text("linked\n", encoding="utf-8")
+    link = final.parent / f".old-{os.getpid()}-{final.name}"
+    link.symlink_to(outside, target_is_directory=True)
+    _stub_strata_steps(monkeypatch, engine_bytes)
+
+    def _promote(_stage, _dest, _label):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(engine_build, "_promote_staged_dir", _promote)
+    with pytest.raises(BaseException):
+        engine_build._build_strata(
+            plan=plan,
+            rec=rec,
+            recipes=recipes,
+            data_dir=data,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+    assert (final / "KEEP").read_text(encoding="utf-8") == "working\n"
+    assert link.is_symlink()
+    assert (outside / "KEEP").read_text(encoding="utf-8") == "linked\n"
+
+
+def test_sglang_lock_failure_restores_the_previous_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    trellis, trellis_sha, qwen, qwen_sha = _sglang_trees(tmp_path)
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["sglang"]["upstream"].update(
+            {
+                "plugin_repo": f"file://{trellis}",
+                "plugin_commit": trellis_sha,
+                "offload_repo": f"file://{qwen}",
+                "offload_commit": qwen_sha,
+            }
+        ),
+    )
+    bin_dir, _, _, _ = _setup_fake_docker(
+        tmp_path,
+        source_build_cfg={
+            "image_id": DIGEST_3,
+            "sglang_version": "0.5.20",
+            "compromised_ca": True,
+        },
+        refresh_cfg={"image_id": DIGEST_4, "compromised_ca": False},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+    built = _run_engine(env, "build", "sglang", "--sycl-target", "spir64", "--yes")
+    assert built.returncode == 0, built.stdout + built.stderr
+    recipes = engine_state.known_recipes(engines)
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    overlay = Path(
+        lock["recipes"]["sglang"]["builds"]["v0.5.20-xpu-72fd2d4"]["overlay_dir"]
+    )
+    (overlay / "MARKER").write_text("old\n", encoding="utf-8")
+    lock_bytes = (Path(env["A770B_DATA"]) / "engines.lock.json").read_bytes()
+
+    def _boom(**_kwargs):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(engine_build, "_record_lock_build", _boom)
+    with pytest.raises(KeyboardInterrupt):
+        engine_build.run_build(
+            "sglang",
+            yes=True,
+            sycl_target="spir64-alt",
+            project_root=ROOT,
+            data_dir=env["A770B_DATA"],
+            engines_file=engines,
+            docker_bin=env["A770B_DOCKER"],
+            env=env,
+        )
+    assert (overlay / "MARKER").read_text(encoding="utf-8") == "old\n"
+    assert (Path(env["A770B_DATA"]) / "engines.lock.json").read_bytes() == lock_bytes
+    assert list(Path(env["A770B_DATA"]).rglob(".old-*")) == []
+
+
+def _sglang_built(tmp_path: Path):
+    trellis, trellis_sha, qwen, qwen_sha = _sglang_trees(tmp_path)
+    engines = _write_catalog(
+        tmp_path,
+        lambda cat: cat["recipes"]["sglang"]["upstream"].update(
+            {
+                "plugin_repo": f"file://{trellis}",
+                "plugin_commit": trellis_sha,
+                "offload_repo": f"file://{qwen}",
+                "offload_commit": qwen_sha,
+            }
+        ),
+    )
+    bin_dir, _, _, _ = _setup_fake_docker(
+        tmp_path,
+        source_build_cfg={
+            "image_id": DIGEST_3,
+            "sglang_version": "0.5.20",
+            "compromised_ca": True,
+        },
+        refresh_cfg={"image_id": DIGEST_4, "compromised_ca": False},
+    )
+    env = _clean_env(tmp_path, bin_dir)
+    env["A770B_ENGINES_FILE"] = str(engines)
+    built = _run_engine(env, "build", "sglang", "--sycl-target", "spir64", "--yes")
+    assert built.returncode == 0, built.stdout + built.stderr
+    recipes = engine_state.known_recipes(engines)
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    overlay = Path(
+        lock["recipes"]["sglang"]["builds"]["v0.5.20-xpu-72fd2d4"]["overlay_dir"]
+    )
+    return engines, env, recipes, overlay
+
+
+def test_sglang_interrupt_during_docker_rm_keeps_the_previous_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engines, env, _recipes, overlay = _sglang_built(tmp_path)
+    (overlay / "MARKER").write_text("old\n", encoding="utf-8")
+    lock_bytes = (Path(env["A770B_DATA"]) / "engines.lock.json").read_bytes()
+    real_run = engine_build._run
+
+    def _run(argv, env=None, **kwargs):
+        if list(argv[1:3]) == ["rm", "-f"]:
+            raise KeyboardInterrupt()
+        return real_run(argv, env=env, **kwargs)
+
+    monkeypatch.setattr(engine_build, "_run", _run)
+    with pytest.raises(KeyboardInterrupt):
+        engine_build.run_build(
+            "sglang",
+            yes=True,
+            sycl_target="spir64-alt",
+            project_root=ROOT,
+            data_dir=env["A770B_DATA"],
+            engines_file=engines,
+            docker_bin=env["A770B_DOCKER"],
+            env=env,
+        )
+    assert (overlay / "MARKER").read_text(encoding="utf-8") == "old\n"
+    assert (Path(env["A770B_DATA"]) / "engines.lock.json").read_bytes() == lock_bytes
+    assert list(Path(env["A770B_DATA"]).rglob(".old-*")) == []
+
+
+def test_sglang_failure_after_lock_replace_keeps_the_new_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    engines, env, recipes, overlay = _sglang_built(tmp_path)
+    (overlay / "MARKER").write_text("old\n", encoding="utf-8")
+    real_fsync = engine_state._fsync_dir
+
+    def _fsync(directory):
+        real_fsync(directory)
+        lock_path = Path(directory) / "engines.lock.json"
+        if lock_path.is_file() and b"spir64-alt" in lock_path.read_bytes():
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(engine_state, "_fsync_dir", _fsync)
+    with pytest.raises(KeyboardInterrupt):
+        engine_build.run_build(
+            "sglang",
+            yes=True,
+            sycl_target="spir64-alt",
+            project_root=ROOT,
+            data_dir=env["A770B_DATA"],
+            engines_file=engines,
+            docker_bin=env["A770B_DOCKER"],
+            env=env,
+        )
+    assert not (overlay / "MARKER").exists()
+    assert (overlay / "nvtier.py").is_file()
+    assert list(Path(env["A770B_DATA"]).rglob(".old-*")) == []
+    lock = engine_state.read_lock(env["A770B_DATA"], recipes=recipes)
+    assert lock is not None
+    assert (
+        lock["recipes"]["sglang"]["builds"]["v0.5.20-xpu-72fd2d4"]["sycl_target"]
+        == "spir64-alt"
+    )
+
+
+def _pip_fallback_python(tmp_path: Path, version: str, vendored: bool) -> tuple[Path, Path, Path]:
+    site = tmp_path / "site"
+    package = site / "pip"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        f"__version__ = {version!r}\n", encoding="utf-8"
+    )
+    if vendored:
+        bundle = package / "_vendor" / "certifi"
+        bundle.mkdir(parents=True)
+        (bundle / "cacert.pem").write_text("bundle\n", encoding="utf-8")
+    program = tmp_path / "venv-python"
+    program.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "sys.path.insert(0, os.environ['FAKE_SITE'])\n"
+        "if '-m' in sys.argv and 'install' in sys.argv:\n"
+        "    open(os.environ['PIP_LOG'], 'w', encoding='utf-8').write('install\\n')\n"
+        "    raise SystemExit(0)\n"
+        "if '-c' in sys.argv:\n"
+        "    exec(sys.argv[sys.argv.index('-c') + 1])\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    program.chmod(0o755)
+    return program, site, tmp_path / "pip.log"
+
+
+def _install_with_pip_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    version: str,
+    vendored: bool,
+):
+    program, site, log = _pip_fallback_python(tmp_path, version, vendored)
+    real_run = engine_build._run
+
+    def _run(cmd, env=None, **kwargs):
+        if list(cmd[1:3]) == ["-m", "venv"]:
+            bindir = Path(cmd[3]) / "bin"
+            bindir.mkdir(parents=True)
+            target = bindir / "python"
+            target.write_bytes(program.read_bytes())
+            target.chmod(0o755)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        child = dict(env or {})
+        child["FAKE_SITE"] = str(site)
+        child["PIP_LOG"] = str(log)
+        return real_run(cmd, env=child, **kwargs)
+
+    monkeypatch.setattr(engine_build, "_run", _run)
+    checkout = tmp_path / "src"
+    (checkout / "terminal").mkdir(parents=True)
+    (checkout / "terminal" / "requirements.txt").write_text(
+        "example\n", encoding="utf-8"
+    )
+    empty = tmp_path / "no-uv"
+    empty.mkdir()
+    return checkout, tmp_path / "venv", {"PATH": str(empty)}, log
+
+
+def test_strata_pip_fallback_refuses_an_old_vendored_pip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    checkout, venv, env, log = _install_with_pip_fallback(
+        tmp_path, monkeypatch, version="24.0", vendored=True
+    )
+    with pytest.raises(engine_build.EngineBuildError, match="uv 0.13.4"):
+        engine_build._install_strata_requirements(checkout, venv, env)
+    assert not log.exists()
+
+
+def test_strata_pip_fallback_allows_an_old_pip_without_a_vendored_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    checkout, venv, env, log = _install_with_pip_fallback(
+        tmp_path, monkeypatch, version="24.0", vendored=False
+    )
+    python_bin = engine_build._install_strata_requirements(checkout, venv, env)
+    assert python_bin == venv / "bin" / "python"
+    assert log.read_text(encoding="utf-8") == "install\n"
+
+
+def test_strata_pip_fallback_allows_pip_26_2_2_with_a_vendored_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    checkout, venv, env, log = _install_with_pip_fallback(
+        tmp_path, monkeypatch, version="26.2.2", vendored=True
+    )
+    engine_build._install_strata_requirements(checkout, venv, env)
+    assert log.read_text(encoding="utf-8") == "install\n"
+
+
+def test_strata_pip_fallback_refuses_a_26_2_2_release_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    checkout, venv, env, log = _install_with_pip_fallback(
+        tmp_path, monkeypatch, version="26.2.2rc1", vendored=True
+    )
+    with pytest.raises(engine_build.EngineBuildError, match="26.2.2rc1"):
+        engine_build._install_strata_requirements(checkout, venv, env)
+    assert not log.exists()
+
+
+def test_strata_pip_fallback_allows_a_newer_release_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    checkout, venv, env, log = _install_with_pip_fallback(
+        tmp_path, monkeypatch, version="26.2.3rc1", vendored=True
+    )
+    engine_build._install_strata_requirements(checkout, venv, env)
+    assert log.read_text(encoding="utf-8") == "install\n"
+
+
+def test_sglang_dockerfile_loads_nvtier_with_the_upstream_libraries():
+    text = engine_build._sglang_dockerfile(
+        "lmsysorg/sglang@sha256:" + ("ab" * 32)
+    )
+    runs = text.split("\nRUN ")
+    nvtier = [part for part in runs if "import exl3xpu.nvtier as n" in part]
+    assert len(nvtier) == 1
+    step = nvtier[0]
+    assert "torch.ops.load_library(os.environ['EXL3_MOE_LIB'])" in step
+    assert (
+        "torch.ops.load_library("
+        "'/opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so')"
+    ) in step or (
+        "torch.ops.load_library('/opt/qwen-b70/kernels/n107-qsa/build/qsa_row_sycl.so')"
+    ) in step
+    assert "EXL3_MOE_LIB=/opt/qwen-b70/kernels/moe-a8/_moe_a8.so" in step
+    for name in (
+        "EXL3_NVTIER=1",
+        "EXL3_NVTIER_STORE=/nvx/qwen_experts.bin",
+        "EXL3_NVTIER_LAYERS=48",
+        "EXL3_NVTIER_PRIOR=/opt/qwen-b70/serve/qwen_expert_prior.json",
+        "EXL3_NVTIER_SVM_PREFETCH=1",
+        "EXL3_NVTIER_STAGE=1",
+        "EXL3_NVTIER_NO_VICTIM=0",
+        "EXL3_NVTIER_ASYNC=1",
+        "EXL3_NVTIER_STAGE_PROF=0",
+        "EXL3_NVTIER_PREFILL_M=5",
+        "EXL3_NVTIER_KERNEL_PREFILL_M=5",
+        "EXL3_NVTIER_PROF_EVERY=48",
+        "EXL3_NVTIER_FILL_THREADS=32",
+    ):
+        assert name in step, name
+        assert text.count(name) == 1, name
+    assert step.index("torch.ops.load_library") < step.index("import exl3xpu.nvtier")
+    assert "EXL3_MODEL_PATH" not in text
+    loads = [
+        part for part in runs
+        if "load_library" in part and "qsa_row_sycl.so" in part
+    ]
+    assert loads == nvtier
+
+
+def test_sglang_dockerfile_builds_the_exact_moe_library():
+    text = engine_build._sglang_dockerfile(
+        "lmsysorg/sglang@sha256:" + ("ab" * 32)
+    )
+    exact = "MOE_EXACT=1 bash /opt/qwen-b70/kernels/moe-a8/build.sh"
+    probe = "test -s /opt/qwen-b70/kernels/moe-a8/_moe_a8x.so"
+    assert exact in text
+    assert probe in text
+    assert text.index(exact) < text.index(probe)
+    doc = engine_build._sglang_dockerfile.__doc__ or ""
+    running = (ROOT / "docs" / "src" / "running.md").read_text(encoding="utf-8")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    unreleased = changelog.split("## 0.6.12", 1)[0]
+    for label, body in (("doc", doc), ("running", running), ("changelog", unreleased)):
+        assert "does not build `_moe_a8x.so`" not in body, label
+        assert "_moe_a8x.so` is not built" not in body, label
+    assert "have not had a full build" in running
+    assert "No full build of this recipe has been run." in unreleased
+    assert "No full build of this recipe has been run." in running
