@@ -15,18 +15,33 @@ and total and free follow from the card total in config/cards.json. Without a us
 Nor is there one when the fdinfo sum exceeds the percentage by more than two points of the card: the kernel may tell an
 unprivileged caller that nothing is used, so such a percentage is not a device-wide figure.
 
-The /proc, PCI and cards-file paths are parameters of the functions only. No argument or environment variable of this
-command sets them, so a caller of the harness cannot point the cap check at a made-up tree; a test calls the functions, or
-runs a copy of the harness whose constants it rewrote.
+The /proc root, the PCI root and the shipped cards file are constants beside this file. No argument of this command,
+and nothing in the process environment, replaces those three paths, so a caller cannot point the cap check at a made-up
+tree. The local overlay is read by harness/cards.py from the XDG config path and cannot replace a shipped card. A local
+vram_gib is the percentage total only when exactly one PCI device carries that card's id. When mem_info_vram_total is
+present, that value must not be above the file and must not be more than MEM_INFO_MATCH_GIB below it: a smaller total
+would report less used memory than the percentage describes. It is refused when a shipped card's PCI device is present
+and that card's gpu_match is in the nvtop name. That case needs nvtop's byte figures. nvtop's own byte figures are the
+device totals and do not use the local value. A test calls the functions, or runs a copy of the harness whose constants
+it rewrote.
 """
 import json
 import os
 import subprocess
 import sys
+from decimal import Decimal
+from pathlib import Path
+
+import cards
 
 PROC_ROOT = "/proc"
 PCI_ROOT = "/sys/bus/pci/devices"
 CARDS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "config", "cards.json")
+# Empty: cards.py reads the XDG overlay. A copied harness may set a path for a fixture.
+LOCAL_CARDS_FILE = ""
+# A local total this far below mem_info_vram_total still stands. Further below, the
+# percentage fallback would under-report used memory and weaken the cap.
+MEM_INFO_MATCH_GIB = Decimal("0.1")
 _UNITS = {"": 1, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
 
 
@@ -51,16 +66,24 @@ def _percent(value):
     return number if 0 <= number <= 100 else None
 
 
-def card_address(card, cards_file, pci_root=None):
-    """The PCI address of the card's vendor:device, or None unless exactly one device carries it."""
+def _card_set(cards_file, local_file):
+    """The merged card set. local_file replaces the XDG path; the shipped file stays cards_file."""
+    shipped = cards_file or CARDS_FILE
+    chosen = LOCAL_CARDS_FILE if local_file is None and LOCAL_CARDS_FILE else local_file
+    if chosen is None:
+        return cards.load_card_set(shipped)
+    return cards.load_card_set(shipped, local_file=chosen)
+
+
+def _bdfs_for_pci(pci_id, pci_root):
+    """BDFs whose vendor:device is pci_id. Empty when the root cannot be read."""
     root = pci_root or PCI_ROOT
-    try:
-        with open(cards_file, encoding="utf-8") as fh:
-            want = json.load(fh)["cards"][card]["pci"].lower()
-        names = os.listdir(root)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return None
+    want = str(pci_id).lower()
     found = []
+    try:
+        names = os.listdir(root)
+    except (OSError, ValueError):
+        return found
     for name in names:
         ids = []
         try:
@@ -71,7 +94,50 @@ def card_address(card, cards_file, pci_root=None):
             continue
         if ":".join(ids) == want:
             found.append(name)
-    return found[0] if len(found) == 1 else None
+    return found
+
+
+def _local_percentage_refusal(found, card, device, pci_root):
+    """Refuse a local percentage total that would describe a shipped device.
+
+    A family token such as DG2 is not enough. The shipped PCI device has to be
+    present as well. The message does not tell the caller to select that card.
+    """
+    if not card or card in found.shipped_ids:
+        return None
+    name = device.get("device_name", "")
+    if not isinstance(name, str) or not name:
+        return None
+    for sid in sorted(found.shipped_ids):
+        row = found.cards.get(sid)
+        if not isinstance(row, dict):
+            continue
+        token = row.get("gpu_match")
+        pci = row.get("pci")
+        if not isinstance(token, str) or not token or token not in name:
+            continue
+        if not isinstance(pci, str) or not pci:
+            continue
+        if _bdfs_for_pci(pci, pci_root):
+            return (
+                f"local card {card} names a device that carries shipped card {sid} "
+                f"PCI {pci.lower()} (gpu_match {token!r} is in the nvtop name), "
+                f"so its vram_gib cannot be the cap total. "
+                f"Fix: this fallback needs nvtop byte figures for that card. "
+                f"A770B_ALLOW_NO_NVTOP=1 is only for a card that draws no desktop."
+            )
+    return None
+
+
+def card_address(card, cards_file, pci_root=None, *, local_file=None):
+    """The PCI address of the card's vendor:device, or None unless exactly one device carries it."""
+    try:
+        found = _card_set(cards_file, local_file)
+        want = str(found.cards[card]["pci"]).lower()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, cards.CardsError):
+        return None
+    matches = _bdfs_for_pci(want, pci_root)
+    return matches[0] if len(matches) == 1 else None
 
 
 def fdinfo_used(pdev, proc_root=None):
@@ -118,13 +184,18 @@ def _refuse(why):
     print(f"⛔ no VRAM reading: {why}", file=sys.stderr)
 
 
-def reading(match, card, env_gib, proc_root=None, pci_root=None, cards_file=None):
+def reading(match, card, env_gib, proc_root=None, pci_root=None, cards_file=None, local_file=None):
     """{"used", "total", "free", "source"} in bytes (None = unknown) for the one device matching match, else None.
 
     env_gib is the environment's card total; the fallback refuses when it differs from the cards file. "failed" is
     set on byte figures from a `nvtop -s` that exited non-zero.
     """
     if not match:
+        return None
+    try:
+        found_cards = _card_set(cards_file, local_file)
+    except cards.CardsError as exc:
+        _refuse(str(exc))
         return None
     devices, failed = _devices(match)
     if len(devices) != 1:
@@ -139,12 +210,17 @@ def reading(match, card, env_gib, proc_root=None, pci_root=None, cards_file=None
     percent = _percent(device.get("mem_util"))
     if failed or percent is None:
         return None
-    cards = cards_file or CARDS_FILE
+    local = bool(card) and card not in found_cards.shipped_ids
+    if local:
+        clash = _local_percentage_refusal(found_cards, card, device, pci_root)
+        if clash:
+            _refuse(clash)
+            return None
+    row = found_cards.cards.get(card)
     try:
-        with open(cards, encoding="utf-8") as fh:
-            card_gib = float(json.load(fh)["cards"][card]["vram_gib"])
+        card_gib = float(row["vram_gib"])
         total = int(card_gib * 2**30)
-    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+    except (TypeError, ValueError, KeyError, OverflowError):
         return None
     if total <= 0:
         return None
@@ -154,10 +230,38 @@ def reading(match, card, env_gib, proc_root=None, pci_root=None, cards_file=None
         except ValueError:
             same = False
         if not same:
-            _refuse(f"A770B_CARD_VRAM_TOTAL={env_gib} differs from the {card_gib:g} GiB config/cards.json gives card {card}")
+            origin = "config/cards.json" if card in found_cards.shipped_ids else str(found_cards.local_path)
+            _refuse(f"A770B_CARD_VRAM_TOTAL={env_gib} differs from the {card_gib:g} GiB {origin} gives card {card}")
             return None
+    address = card_address(card, cards_file or CARDS_FILE, pci_root, local_file=local_file)
+    if local:
+        if address is None:
+            _refuse(
+                f"local card {card} is not on exactly one PCI device, "
+                "so its vram_gib cannot be the cap total. "
+                "Fix: expose that card's vendor:device once under the PCI root."
+            )
+            return None
+        shown = cards._mem_info_bytes(Path(pci_root or PCI_ROOT) / address)
+        if isinstance(shown, int) and shown > 0:
+            declared = Decimal(str(card_gib))
+            shown_gib = Decimal(shown) / Decimal(2**30)
+            if declared > shown_gib:
+                _refuse(
+                    f"local card {card} vram_gib {card_gib:g} GiB is above the {shown} bytes "
+                    "mem_info_vram_total shows, so it cannot be the cap total. "
+                    "Fix: set vram_gib to the dedicated memory that file reports."
+                )
+                return None
+            if shown_gib - declared > MEM_INFO_MATCH_GIB:
+                _refuse(
+                    f"local card {card} vram_gib {card_gib:g} GiB is more than "
+                    f"{MEM_INFO_MATCH_GIB} GiB below the {shown} bytes "
+                    "mem_info_vram_total shows, so it cannot be the cap total. "
+                    "Fix: set vram_gib to the dedicated memory that file reports."
+                )
+                return None
     found = [(int(total * min(percent + 1, 100) / 100), "mem_util")]
-    address = card_address(card, cards, pci_root)
     try:
         resident = fdinfo_used(address, proc_root) if address else None
     except ValueError as exc:

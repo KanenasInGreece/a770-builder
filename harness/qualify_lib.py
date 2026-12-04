@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 
+import cards
 import profiling_contract
 import prompt_budget
 from compose_override import IMAGE_OPTION_ENV_ALLOWLIST
@@ -2986,6 +2987,24 @@ def _collision(errors: list[str]) -> bool:
     return True
 
 
+def _install_scratch_cards(dest_dir: str) -> None:
+    """Copy the shipped cards file, or the merged document when a local overlay is present.
+
+    No overlay keeps the shipped bytes, so a host without one still checks today's file.
+    A present overlay is validated by the card loader. A bad one stops the export.
+    """
+    dest = os.path.join(dest_dir, "cards.json")
+    local = cards.local_cards_path()
+    if not local.is_symlink() and not local.exists():
+        shutil.copy(os.path.join(PROJECT, "config", "cards.json"), dest)
+        return
+    try:
+        document = cards.merged_document(PROJECT)
+    except cards.CardsError as exc:
+        raise QualifyError(str(exc), 4) from exc
+    _write_private(dest, json.dumps(document, indent=2) + "\n")
+
+
 def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, str]:
     """Write the row and the todo file. The project registry is not touched."""
     plan = _load_json(os.path.join(job, "plan.json"))
@@ -3057,8 +3076,7 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
     if os.path.isdir(scratch):
         shutil.rmtree(scratch)
     os.makedirs(os.path.join(scratch, "config", "registry"), mode=0o700, exist_ok=True)
-    cards_src = os.path.join(PROJECT, "config", "cards.json")
-    shutil.copy(cards_src, os.path.join(scratch, "config", "cards.json"))
+    _install_scratch_cards(os.path.join(scratch, "config"))
     card = row.get("card")
     mode = row.get("mode")
     if not card or not mode:
@@ -3173,11 +3191,11 @@ _SECRET_NAME = re.compile(
 
 
 def iter_forward_env():
-    """PATH, HOME, A770B_*, and allow-listed image-option env vars except non-file secrets."""
+    """PATH, HOME, XDG_CONFIG_HOME, A770B_*, and allow-listed image-option env vars except non-file secrets."""
     chosen = []
     for name in os.environ:
         if (
-            name not in ("PATH", "HOME")
+            name not in ("PATH", "HOME", "XDG_CONFIG_HOME")
             and name not in IMAGE_OPTION_ENV_ALLOWLIST
             and not name.startswith("A770B_")
         ):

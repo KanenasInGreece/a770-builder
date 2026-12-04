@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 
+import cards
 from strata_attach import Endpoint, attach_check, read_key
 
 
@@ -337,8 +338,11 @@ def level_zero_pci_ids():
 
 
 def require_selected_card(selector):
-    cards = json.loads((Path(__file__).resolve().parents[1] / "config/cards.json").read_text())["cards"]
-    card = cards.get(os.environ.get("A770B_CARD"))
+    try:
+        found = cards.load_card_set(Path(__file__).resolve().parents[1] / "config" / "cards.json")
+    except cards.CardsError as exc:
+        raise ValueError(str(exc)) from exc
+    card = found.cards.get(os.environ.get("A770B_CARD"))
     if not card or card.get("gpu_match") != os.environ.get("A770B_GPU_MATCH"):
         raise ValueError("managed Strata needs the selected card's nvtop match from config/cards.json")
     pci = tuple(int(part, 16) for part in card["pci"].split(":"))

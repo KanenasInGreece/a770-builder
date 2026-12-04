@@ -350,14 +350,20 @@ class Page:
 @contextlib.contextmanager
 def _registry_at(root: Path):
     """Point harness/profiles.py's loaders at root for the duration of one build."""
-    saved = profiles.PROJECT_ROOT, profiles.REGISTRY_DIR, profiles.CARDS_FILE
+    saved = (
+        profiles.PROJECT_ROOT, profiles.REGISTRY_DIR, profiles.CARDS_FILE, profiles.READ_LOCAL_CARDS,
+    )
     profiles.PROJECT_ROOT = root
     profiles.REGISTRY_DIR = root / "config" / "registry"
     profiles.CARDS_FILE = root / "config" / "cards.json"
+    # A published page is built from the shipped registry only. A local card stays off the page.
+    profiles.READ_LOCAL_CARDS = False
     try:
         yield
     finally:
-        profiles.PROJECT_ROOT, profiles.REGISTRY_DIR, profiles.CARDS_FILE = saved
+        (
+            profiles.PROJECT_ROOT, profiles.REGISTRY_DIR, profiles.CARDS_FILE, profiles.READ_LOCAL_CARDS,
+        ) = saved
 
 
 CATALOGUE_COLUMNS = (
