@@ -1,6 +1,6 @@
 # Operating-system prerequisites
 
-Everything on this page is an operating-system package or host setting that you install and configure yourself. **The `local-build` skill and this repository do not ship, install or manage them.** The pinned OpenCode release is the only tool a run downloads for you; `local-build.sh engine build` downloads engines when you pass `--yes` ([security.html](security.html#engine-builds)). See [Tools that do not come from the distribution](#tools-that-do-not-come-from-the-distribution). Python packages, such as the benchmark client, are fetched by `uv`.
+Everything on this page is an operating-system package or host setting that you install and configure yourself. **The `local-build` skill and this repository do not ship, install or manage them.** The pinned OpenCode release is the only tool a run downloads for you; `local-build.sh engine build` downloads engines when you pass `--yes` ([security.html](security.html#engine-builds)). `local-build.sh fetch <profile> --yes` downloads that profile's weights. See [Tools that do not come from the distribution](#tools-that-do-not-come-from-the-distribution). Python packages, such as the benchmark client, are fetched by `uv`.
 
 This is an overview of what must be present to run the skill or the kit. Installing and configuring the skill itself is on [running.html](running.html); the packaged coding suite is on [kit-tests.html](kit-tests.html); measuring a model is on [profiling.html](profiling.html).
 

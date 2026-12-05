@@ -51,6 +51,8 @@ What only a start can show is left to `doctor` and `serve`.
 | `reset [<seat>]` | discard every uncommitted and ignored file in the seat |
 | `qualify start\|status\|wait\|result\|export\|stop\|list` | profile a model in a detached job |
 | `engine list [--json]` · `engine build <recipe> [--build tested\|latest\|<id>] [--yes] [--plan] [--sycl-target <t>]` · `engine update <recipe> [--yes] [--plan] [--sycl-target <t>]` | list the catalog and the lock, or pull or build one recipe; detail in `<project>/docs/src/running.md` ("Engine recipes") |
+| `fetch <profile> [--yes]` | print the download plan; download the profile's weights only with `--yes` |
+| `swap in <profile\|name>` · `swap out <name> --yes` | copy storage into the working directory when there is room; remove the working copy only with `--yes`, and only when storage matches |
 | `version` (or `--version`) · `check-update` | versions of this copy and the project · ask for a newer release |
 
 There is no default profile: `serve` and `bench` take one, and `run` needs `--profile` or `"profile"` in the spec.
@@ -162,6 +164,7 @@ review) and before adding an exported row to the registry.
   `bench` and `run --profile` too. Read `<project>/docs/src/running.md` ("Managed native Strata") before using Strata.
 - An attached Strata server (`--engine strata`) must use numeric loopback and report the requested text model loaded
   with enough context for the profile.
+- `fetch <profile>` prints the size, licence, destination and free space, and downloads nothing until `--yes`. A token already on the machine is used and is not printed. A redirect to another host is followed without that token. `swap in` copies a storage file into the working directory when there is room, and a directory that already exists is compared file by file. `swap out <name> --yes` removes the working copy only when a different storage copy has the same sha256 and the file is not being served. Two mounts of one network or fuse export count as one copy. nfs and nfs4 are one filesystem, including a nested export, and so are cifs and smb3. A host named once by address and once by name cannot be detected. A file that differs is left in place and `swap in` exits 2. A Strata `.strata.json` is not copied; regenerate it on this host.
 - `engine build` and `engine update` fetch and build nothing until `--yes`. `--plan` prints the plan and exits 0.
   Without `--yes` the same plan is printed and the command exits 2. Strata has no image variable. The build prints
   `A770B_STRATA_ROOT`, `A770B_STRATA_PYTHON` and `A770B_STRATA_ENGINE_SHA256` and does not export them. Serve reads

@@ -410,7 +410,23 @@ def resolve_name(
     return found.path
 
 
-def _escape_message(link: str, root: str) -> str:
+def _escape_message(link: str, root: str, *, named_absolute: bool) -> str:
+    """Say how to name a file whose symlink leaves the mounted directory.
+
+    A relative name can be replaced with an absolute path. The caller who
+    already passed an absolute path is told to use the link target.
+    """
+    if named_absolute:
+        try:
+            target = os.path.realpath(link)
+        except OSError:
+            target = ""
+        if target:
+            return (
+                f"symlink {link} points outside {root}. "
+                f"Use the link target {target}."
+            )
+        return f"symlink {link} points outside {root}. Use the link target."
     return (
         f"symlink {link} points outside {root}. "
         "Keep the target inside that directory, or set "
@@ -678,6 +694,19 @@ def _files_note(rows: list[dict[str, str]]) -> str:
     return f"mounted {', '.join(parts)}. The parent directory is not mounted."
 
 
+def _refuse_override_directory(path: Path) -> None:
+    """A directory at the override path is not a file compose can read.
+
+    Replacing it would raise from the interpreter. The message names the
+    directory and the next command instead.
+    """
+    if path.is_dir() and not path.is_symlink():
+        raise ResolveError(
+            f"{path} is a directory, so the shard override cannot be written. "
+            "Remove that directory and run the serve or bench command again."
+        )
+
+
 def write_bind_override(dest: str, encoded: list[str]) -> None:
     """Write the compose override that bind-mounts shard files, or remove it.
 
@@ -685,6 +714,7 @@ def write_bind_override(dest: str, encoded: list[str]) -> None:
     `source`, `target`, `volume` separated by the record separator.
     """
     path = Path(dest)
+    _refuse_override_directory(path)
     if path.is_symlink():
         path.unlink()
     volumes: list[dict] = []
@@ -852,9 +882,13 @@ def resolve_mount(
             if os.path.isdir(mount):
                 link = _escape_link(resolved, holding)
                 if link:
-                    raise ResolveError(_escape_message(link, holding))
+                    raise ResolveError(
+                        _escape_message(link, holding, named_absolute=True)
+                    )
             if not _under_root(holding, resolved) and os.path.lexists(resolved):
-                raise ResolveError(_escape_message(resolved, holding))
+                raise ResolveError(
+                    _escape_message(resolved, holding, named_absolute=True)
+                )
         else:
             explicit_outside = True
             resolved_abs = os.path.abspath(resolved)
@@ -877,9 +911,13 @@ def resolve_mount(
         if os.path.isdir(mount):
             link = _escape_link(resolved, mount)
             if link:
-                raise ResolveError(_escape_message(link, mount))
+                raise ResolveError(
+                    _escape_message(link, mount, named_absolute=False)
+                )
         if not _under_root(mount, resolved) and os.path.lexists(resolved):
-            raise ResolveError(_escape_message(resolved, mount))
+            raise ResolveError(
+                _escape_message(resolved, mount, named_absolute=False)
+            )
     mount_target = "/models"
     bound: dict[str, str] = {}
     if file_bind:

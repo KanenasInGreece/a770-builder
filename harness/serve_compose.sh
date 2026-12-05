@@ -56,20 +56,39 @@ _compose(){
   "$A770B_DOCKER" compose "${envf[@]}" -p "$A770B_COMPOSE_PROJECT" "${files[@]}" "$@"
 }
 
+# _bench_drop_stale_shards — a real bench that did not resolve shard binds must
+# not compose an earlier serve's compose-shards.override.json. A dry run leaves
+# the file where it is and reports that this command would not pass it.
+_bench_drop_stale_shards(){
+  local shard="$A770B_DATA/logs/compose-shards.override.json"
+  A770B_SHARD_OVERRIDE=0
+  export A770B_SHARD_OVERRIDE
+  [ "${_BENCH_SHARD_MODE:-write}" = dry ] && return 0
+  if [ -d "$shard" ] && [ ! -L "$shard" ]; then
+    printf '%s\n' "$shard is a directory, so the shard override cannot be written. Remove that directory and run the serve or bench command again." >&2
+    return 2
+  fi
+  if [ -e "$shard" ] || [ -L "$shard" ]; then
+    rm -f -- "$shard"
+  fi
+}
+
 # _bench_prepare_mount <backend> <host-model> <llama-bench args…>
 # bench invokes compose itself. A list in A770B_MODELS is not a bind source.
 # A host path in -m / --model, or the host path passed by bench_speed.sh, is
 # resolved. An inherited A770B_RESOLVED_MODEL is not: that value belongs to
 # whatever exported it. Without a host path, the first directory keeps the
-# envelope parseable and a warning names the fix.
+# envelope parseable and a warning names the fix. _BENCH_SHARD_MODE=dry resolves
+# the mount and does not write or delete the shard override.
 _bench_prepare_mount(){
-  local prev="" arg model="" backend first host_model
+  local prev="" arg model="" backend first host_model mode
   backend="${1:-}"
   host_model="${2:-}"
+  mode="${_BENCH_SHARD_MODE:-write}"
   shift 2
   unset A770B_RESOLVED_MODEL
   if [ -n "$host_model" ] && [ -e "$host_model" ]; then
-    prepare_model_mount "$host_model" "$backend"
+    prepare_model_mount "$host_model" "$backend" "$mode"
     return $?
   fi
   for arg in "$@"; do
@@ -81,18 +100,20 @@ _bench_prepare_mount(){
     prev="$arg"
   done
   if [ -n "$model" ] && [ -e "$model" ]; then
-    prepare_model_mount "$model" "$backend"
+    prepare_model_mount "$model" "$backend" "$mode"
     return $?
   fi
   if [ -n "${A770B_MODEL_MOUNT_DIR:-}" ] && [ "${A770B_MODEL_MOUNT_DIR#*:}" = "$A770B_MODEL_MOUNT_DIR" ]; then
-    return 0
+    _bench_drop_stale_shards
+    return $?
   fi
   first="${A770B_MODELS%%:*}"
   [ -n "$first" ] || first="."
   if [ -d "$first" ]; then
-    prepare_model_mount "$first" "$backend" || return $?
+    prepare_model_mount "$first" "$backend" "$mode" || return $?
   else
     export A770B_MODEL_MOUNT_DIR="$first"
+    _bench_drop_stale_shards || return $?
   fi
   if [ "${A770B_MODELS:-}" != "$first" ]; then
     printf '%s\n' "bench has no host model path; mounted ${A770B_MODEL_MOUNT_DIR}. Pass -m with the host file, or set A770B_MODEL_MOUNT_DIR to the directory that holds the model." >&2
@@ -1007,6 +1028,8 @@ case "${1:-}" in
     done
     [ $# -gt 0 ] || { echo "usage: serve_compose.sh bench [--dry-run] [--host-model PATH] -- <llama-bench args…>" >&2; exit 2; }
     _bench_backend="${A770B_SERVED_BACKEND:-vulkan}"
+    _BENCH_SHARD_MODE="write"
+    [ "$DRY" = 1 ] && _BENCH_SHARD_MODE="dry"
     _bench_prepare_mount "$_bench_backend" "$_bench_host" "$@" || exit $?
     _resolve_image_options "$_bench_backend" || exit 2
     _bench_env_args=()
@@ -1030,8 +1053,11 @@ case "${1:-}" in
       _dry_envf=()
       _dry_files=(-f "$A770B_COMPOSE_FILE")
       [ -f "$A770B_COMPOSE_ENV_FILE" ] && _dry_envf=(--env-file "$A770B_COMPOSE_ENV_FILE")
-      _dry_shard=$(_shard_override || true)
-      [ -n "$_dry_shard" ] && _dry_files+=(-f "$_dry_shard")
+      # Name the shard file this bench would write. Do not read a file an
+      # earlier serve left behind: dry mode did not refresh it.
+      if [ "${A770B_SHARD_OVERRIDE:-0}" = 1 ]; then
+        _dry_files+=(-f "$A770B_DATA/logs/compose-shards.override.json")
+      fi
       _dry_cmd=("$A770B_DOCKER" compose "${_dry_envf[@]}" -p "$A770B_COMPOSE_PROJECT" "${_dry_files[@]}" run --rm --no-deps "${_bench_env_args[@]}" "${_bench_ep_args[@]}" "$@")
       _dry_line=$(printf '%q ' "${_dry_cmd[@]}")
       printf '%s\n' "${_dry_line% }"
@@ -1042,7 +1068,11 @@ case "${1:-}" in
   *) echo "usage: serve_compose.sh plan|start|signature <gguf> [ctx] [extra…] | gate | stop | stop-id <cid> | status | health | bench [--dry-run] [--host-model PATH] -- <llama-bench args…>" >&2; exit 2;;
 esac
 MODE="$1"
-prepare_model_mount "${2:?gguf}" "${A770B_SERVED_BACKEND:-}" || exit $?
+_plan_shard_mode="write"
+if [ "$MODE" = plan ] || [ "$MODE" = signature ]; then
+  _plan_shard_mode="dry"
+fi
+prepare_model_mount "${2:?gguf}" "${A770B_SERVED_BACKEND:-}" "$_plan_shard_mode" || exit $?
 MODEL=$A770B_RESOLVED_MODEL; CTX="${3:-32768}"; shift 3 2>/dev/null || shift $#
 _model_where="A770B_MODELS=$A770B_MODELS"
 if [ -n "${A770B_MODEL_STORE:-}" ]; then
