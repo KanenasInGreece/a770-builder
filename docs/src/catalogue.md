@@ -120,7 +120,7 @@ Use the pinned [ggml-org GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GG
 
 The row's `image_options` unsets `GGML_VK_DISABLE_COOPMAT` for `llama-server` and for `llama-bench`. The Vulkan envelope still defaults that variable to `1` for a row that does not unset it. A value you export, or set in `builder.env`, is recorded as yours and wins over the row on the image the harness starts. On the measurement image below, the wrappers unset the variable unconditionally, so a value you set does not survive there.
 
-The published speeds were measured on 2026-11-30 with cooperative matrices allowed, on that measurement image. Its binaries are the stock llama.cpp b12855 ones, commit `9a278b02b`. The image removes the compromised certificates and adds the wrappers. The same weights on the stock image, with the variable set, prefilled at 221 tok/s at 8k ([measurements.html](measurements.html#trials-without-a-rejection-ruling)). No run of the stock image with the row's unset has been made.
+The published speeds were measured on 2026-11-30 with cooperative matrices allowed, on that measurement image. Its binaries are the stock llama.cpp b12855 ones, commit `9a278b02b`. The image removes the compromised certificates and adds the wrappers. The same weights on the stock image, with the variable set, prefilled at 221 tok/s at 8k ([measurements.html](measurements.html#trials-without-a-rejection-ruling)). On 2026-12-05 the stock image with the row's unset was measured on the B70 at 8k: 589 tok/s prefill and 18.8 tok/s decode ([measurements.html](measurements.html#arc-pro-b70-llamacpp-b10920-sycl-unless-named)).
 
 The measurement image was a derivative of `ghcr.io/ggml-org/llama.cpp@sha256:c9e306707ae452661e0b8f4fff312abec04f5bb67b4b71be3deff1e502a9b824` (amd64). It removed the compromised certificates from both `certifi` bundles, and wrappers for `llama-server` and `llama-bench` unset `GGML_VK_DISABLE_COOPMAT` before the original binaries. That is how the measurement applied the setting. The row now asks the harness for the same unset on the image serve selects. The Dockerfile of that measurement image:
 
@@ -161,7 +161,7 @@ export A770B_TOKENIZER_DIR=/path/to/inkling-tokenizer
 bash skills/local-build/scripts/local-build.sh serve inkling2-mini-iq4nl-vulkan
 ```
 
-`--build tested` selects `b12855` (`full-vulkan-b12855`). The harness then applies the row's unset on that stock image. No run of the stock image with the row's unset has been made.
+`--build tested` selects `b12855` (`full-vulkan-b12855`). The harness then applies the row's unset on that stock image. On 2026-12-05 that image served the row with the unset on the B70. It loaded at 21.4 GiB. At 8k, three llama-benchy runs gave 589 tok/s prefill and 18.8 tok/s decode, and a short coding task passed verify. Other depths, peak VRAM under load, the kit stages and the llama-bench path were not rerun ([measurements.html](measurements.html#arc-pro-b70-llamacpp-b10920-sycl-unless-named)).
 
 ### Qwen3.8-Flash-Next IQ3_S on Strata, B70 (`qwen38-flash-next-iq3s-strata`)
 
