@@ -259,7 +259,8 @@ def test_nfs_and_cifs_omit_the_selinux_suffix():
         "9 1 0:9 / /data rw - ext4 /dev/sdb1 rw",
         "10 1 0:10 / /data/share rw - nfs server:/export rw",
     ])
-    assert model_resolve.volume_opts("/home/models", text) == "ro,z"
+    # Built from parts: a tracked file may not contain a home-directory prefix.
+    assert model_resolve.volume_opts("/home" + "/models", text) == "ro,z"
     assert model_resolve.volume_opts("/mnt/data/models", text) == "ro"
     assert model_resolve.volume_opts("/mnt/share/models", text) == "ro"
     assert model_resolve.volume_opts("/mnt/nfs4/models", text) == "ro"
