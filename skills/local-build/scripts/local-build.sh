@@ -16,7 +16,9 @@
 #   The mode: A770B_CARD_MODE=display (the default, the tested set under a 13.0 cap) or inference (a card that draws no desktop: its own registry under 15.3)
 #   report [--json]   this host's card and mode, which engines are usable here, and which profiles can run now
 #                     (reads local files and runs docker image inspect only; starts, writes and downloads nothing)
-#   check-update      ask GitHub for the latest release and compare it with this copy (on demand only; nothing else ever calls out)
+#   check-update      ask GitHub for the latest release and compare it with this copy (on demand only)
+#   setup-opencode [--yes]   install pinned OpenCode 1.19.6. Without --yes it prints the download and does nothing.
+#   A run does not download OpenCode. check-update and setup-opencode --yes are the calls that fetch.
 # The installed copy finds the project through A770B_PROJECT: the environment, then
 # ${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env, then the default ~/local-ai/A770_Builder. Every other path
 # and knob comes from the project's harness/env.sh (see config/builder.env.example).
@@ -865,15 +867,15 @@ doctor(){
     echo "MISSING offline grader: uv cache is absent at $A770B_UV_CACHE; run bash harness/warm_cache.sh"
     missing=$((missing+1))
   fi
-  _oc_bin=$(a770b_opencode_bin 2>/dev/null || true)
-  if [ -n "$_oc_bin" ] && [ -d "$_oc_bin" ] && [ -x "$_oc_bin/opencode" ] && a770b_require_opencode_v1 >/dev/null 2>&1; then
+  # Selection is local. A run will not install, so a gap names setup-opencode --yes.
+  if a770b_require_opencode_v1 >/dev/null 2>&1; then
+    _oc_bin=$(a770b_opencode_bin 2>/dev/null || true)
     echo "ok   opencode: $_oc_bin/opencode"
-  elif [ -z "${A770B_OPENCODE_BIN:-}" ] && [ -x "$A770B_OPENCODE_HOME/opencode" ] && A770B_OPENCODE_BIN="$A770B_OPENCODE_HOME" a770b_require_opencode_v1 >/dev/null 2>&1; then
-    echo "ok   opencode: $A770B_OPENCODE_HOME/opencode"
-  elif [ -z "${A770B_OPENCODE_BIN:-}" ] && a770b_opencode_pin_supported; then
-    echo "ok   opencode: a profile run installs OpenCode 1.19.6 when PATH is not OpenCode 1"
-  elif [ -n "$_oc_bin" ] && [ -x "$_oc_bin/opencode" ]; then
+  elif [ -n "${A770B_OPENCODE_BIN:-}" ] && [ -x "${A770B_OPENCODE_BIN}/opencode" ]; then
     echo "MISSING opencode: OpenCode 1 is required; 1.19.6 is the qualified release; set A770B_OPENCODE_BIN to that binary's directory"
+    missing=$((missing+1))
+  elif [ -z "${A770B_OPENCODE_BIN:-}" ] && a770b_opencode_pin_supported; then
+    echo "MISSING opencode: OpenCode 1 is required; 1.19.6 is the qualified release; run: local-build.sh setup-opencode --yes"
     missing=$((missing+1))
   else
     echo "MISSING opencode: expected executable at \${A770B_OPENCODE_BIN:-PATH}/opencode; set A770B_OPENCODE_BIN to its directory"
@@ -1373,6 +1375,53 @@ _model_transfer() {
   HOME="${HOME-}" \
   exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" "$@"
 }
+# Print the pinned OpenCode download, or install it with --yes. A run never calls this.
+# The pin file has no byte size, so the plan does not ask the network what the archive weighs.
+setup_opencode(){
+  local yes=0 asset_line url sha name share
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes) yes=1 ;;
+      *) die "unknown arg $1" ;;
+    esac
+    shift
+  done
+  if [ -n "${A770B_OPENCODE_BIN:-}" ]; then
+    if a770b_opencode_v1_ok; then
+      echo "OpenCode 1 is already selected; nothing would be downloaded"
+      return 0
+    fi
+    echo "⛔ OpenCode 1 is required; 1.19.6 is the qualified release; A770B_OPENCODE_BIN must be that binary's directory" >&2
+    return 2
+  fi
+  a770b_select_opencode_v1
+  if a770b_opencode_v1_ok; then
+    echo "OpenCode 1 is already selected; nothing would be downloaded"
+    return 0
+  fi
+  if ! a770b_opencode_pin_supported; then
+    echo "⛔ OpenCode 1 is required; 1.19.6 is the qualified release; this machine has no upstream tarball" >&2
+    return 2
+  fi
+  asset_line=$(python3 "$A770B_PROJECT/harness/opencode_pin.py" asset) || return 2
+  name=$(printf '%s\n' "$asset_line" | sed -n '1p')
+  sha=$(printf '%s\n' "$asset_line" | sed -n '2p')
+  url=$(printf '%s\n' "$asset_line" | sed -n '3p')
+  [ -n "${A770B_OPENCODE_SHA256:-}" ] && sha="$A770B_OPENCODE_SHA256"
+  [ -n "${A770B_OPENCODE_URL:-}" ] && url="$A770B_OPENCODE_URL"
+  share="$A770B_OPENCODE_HOME"
+  if [ "$yes" != 1 ]; then
+    echo "would download: $name"
+    echo "from: $url"
+    echo "sha256: $sha"
+    echo "size: not known"
+    echo "destination: $share"
+    echo "nothing downloaded; run: local-build.sh setup-opencode --yes" >&2
+    return 2
+  fi
+  a770b_prepare_opencode_v1 --fetch || return $?
+  a770b_require_opencode_v1
+}
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
   report) shift; report_records | python3 -B "$A770B_PROJECT/harness/report.py" "$@"; exit "${PIPESTATUS[1]}" ;;
@@ -1419,6 +1468,7 @@ case "${1:-}" in
     A770B_PROFILES_FILE="${A770B_PROFILES_FILE-}" \
     A770B_VRAM_CAP_GIB="${A770B_VRAM_CAP_GIB-}" \
       python3 -B "$A770B_PROJECT/harness/model_list.py" "${_models_args[@]}" ;;
+  setup-opencode) shift; setup_opencode "$@"; exit $? ;;
   menu)
     # menu reads the live server and does not start one. _engine_running_image
     # calls docker ps and, when a container is already up, docker inspect.
@@ -1546,6 +1596,8 @@ case "${1:-}" in
     fi
     # An explicit engine describes the attachment. A named profile selects a managed engine.
     [ -z "$engine" ] || [ -n "$base_url" ] || die "--engine needs --base-url: --engine strata attaches to an externally managed endpoint and never starts a server"
+    # OpenCode is selected offline, before the seat. A missing binary names setup-opencode --yes.
+    a770b_require_opencode_v1 || exit 2
     WT=$(guard_worktree "$WT_RAW") || exit 2                       # BEFORE anything is touched
     guard_seat_config "$WT"                                        # before the run lock and any server start
     mkdir -p "$A770B_DATA/logs"
@@ -1563,7 +1615,7 @@ case "${1:-}" in
       [ -n "$timeout" ] || [ "$spec_timeout" = "-" ] || timeout="$spec_timeout"
     fi
     [ -n "$profile" ] || { if [ -n "$A770B_PROFILES" ]; then die "no profile: pass --profile <name> (there is no default profile) or set \"profile\" in the specification — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }
-    # Before OpenCode is fetched: a refused build must not download a client.
+    # A refused build must not start a server. OpenCode was already selected, with no download.
     # --measure is the same intent as serve --measure. An attachment still proceeds.
     gate_intent=run
     [ "$measure" = 1 ] && gate_intent=measure
@@ -1601,7 +1653,6 @@ if name:
 PY
 ) || { rm -f -- "$SPEC_SNAP"; die "${fit_line:-fit refused}"; }
     fi
-    A770B_OPENCODE_FETCH=1 a770b_require_opencode_v1 || exit 2
     card_lock                                                      # card lock before seat lock (single lock order)
     seat_lock "$WT"                                                # exclusive seat lock on canonical worktree path
     dirty=$(seat_dirty "$WT"); [ -z "$dirty" ] || { printf '%s\n' "$dirty" | head -5 >&2; die "seat $WT is not clean (ignored files count) — nothing from a previous run may pass as this one's; run: local-build.sh reset $WT"; }
@@ -2162,6 +2213,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup-opencode [--yes] | version | check-update" >&2; exit 2 ;;
 esac
 fi

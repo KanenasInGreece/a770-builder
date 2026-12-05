@@ -27,6 +27,8 @@ if [ "${1:-}" = "--timings-only" ]; then
   exit $?
 fi
 LABEL="${1:?label}"; GGUF="${2:?gguf}"; CTX="${3:?ctx}"; shift 3 || shift $#
+# OpenCode is selected before a server starts and before the seat's AGENTS.md moves.
+a770b_require_opencode_v1 || exit 2
 # the seat is guarded HERE, before the AGENTS.md rename below touches it — not left to build_local.sh and
 # capture_task.sh further down, which guard their own argument only after this script has already moved a file
 # in the tree. A protected tree must lose nothing, not even a rename, before it is refused.

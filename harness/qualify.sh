@@ -1382,6 +1382,10 @@ run_phases() {
 
 cmd_run() {
   [ -n "${1:-}" ] || die "run needs a job directory"
+  # The detached runner loads the model. Refuse a missing OpenCode before the card lock.
+  if [ "${A770B_QUALIFY_STUB:-}" != 1 ] && ! command -v a770b-qualify-serve >/dev/null 2>&1; then
+    a770b_require_opencode_v1 || return $?
+  fi
   job=$1
   [ -d "$job" ] && [ ! -L "$job" ] || die "job directory is missing or a symlink"
   INSIDE_RUN=1
@@ -1508,6 +1512,10 @@ cmd_start() {
   if [ "$dry" = 1 ]; then
     "${py[@]}" plan "$@"
     return $?
+  fi
+  # OpenCode is selected offline, before a plan can start a server. A stub replaces that server.
+  if [ "${A770B_QUALIFY_STUB:-}" != 1 ] && ! command -v a770b-qualify-serve >/dev/null 2>&1; then
+    a770b_require_opencode_v1 || return $?
   fi
   # plan creates nothing. A refusal returns before any job directory exists.
   # The payload stays in the shell until the plan is accepted.

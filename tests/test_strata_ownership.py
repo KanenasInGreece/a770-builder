@@ -567,6 +567,11 @@ case "$2" in
 esac
 exec {real_py} "$@"
 """)
+    # The runner refuses before the card when OpenCode 1 is missing. This job is about the owned list.
+    _make_exec(Path(env["PATH"].split(":")[0]) / "opencode",
+               "if [ \"${1:-}\" = --version ]; then echo 1.19.6; exit 0; fi\n"
+               "if [ \"${1:-}\" = run ] && [ \"${2:-}\" = --help ]; then echo '  --dir   directory'; exit 0; fi\n"
+               "exit 0\n")
     got = _run(env, ["run", "--job", str(job)])
     assert got.returncode == 4, got.stdout + got.stderr
     assert (job / "seen").read_text().strip() == str(job / "strata-owned.ids")

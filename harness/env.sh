@@ -224,7 +224,7 @@ export A770B_BUDGET_GATE_RECEIPT
 # ── opencode + sandbox ───────────────────────────────────────────────────────────────────────────────────────
 : "${A770B_OPENCODE_BIN:=}"                              # directory holding `opencode`; empty = PATH, or the qualified install
 : "${A770B_OPENCODE_HOME:=${XDG_DATA_HOME:-$HOME/.local/share}/a770-builder/opencode/1.19.6}"
-: "${A770B_OPENCODE_FETCH:=0}"                           # 1 on a profile entry point: install 1.19.6 when PATH is not OpenCode 1
+: "${A770B_OPENCODE_FETCH:=0}"                           # ignored. A run does not install OpenCode. Install with local-build.sh setup-opencode --yes
 : "${A770B_OPENCODE_MODELS:=$HOME/.cache/opencode/models.json}"
 : "${A770B_PROFILE_TEMPLATE:=$A770B_PROJECT/config/opencode.profile.template.jsonc}"
 : "${A770B_UV_CACHE:=$A770B_DATA/seat-cache/uv}"        # pre-warmed by harness/warm_cache.sh; mounted READ-ONLY, the sandbox has no network
@@ -444,28 +444,41 @@ a770b_opencode_v1_ok(){
   local bin ver token help re_ver re_one re_dir
   bin=$(a770b_opencode_bin 2>/dev/null) || return 1
   [ -n "$bin" ] && [ -d "$bin" ] && [ -x "$bin/opencode" ] || return 1
-  ver=$("$bin/opencode" --version 2>/dev/null | head -n 1 || true)
+  ver=$(OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 "$bin/opencode" --version 2>/dev/null | head -n 1 || true)
   ver=${ver%$'\r'}
   re_ver='(^|[^0-9])([0-9]+\.[0-9]+)'
   re_one='^1\.[0-9]'
   if [[ "$ver" =~ $re_ver ]]; then token=${BASH_REMATCH[2]}; else token=""; fi
   [[ "$token" =~ $re_one ]] || return 1
   re_dir='(^|[[:space:]])--dir([[:space:]]|$)'
-  help=$("$bin/opencode" run --help 2>&1 || true)
+  help=$(OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 "$bin/opencode" run --help 2>&1 || true)
   printf '%s\n' "$help" | grep -Eq "$re_dir"
 }
-# Install 1.19.6 when this call was asked to fetch. An explicit directory is left as given.
-# PATH wins when it already qualifies. The install directory is not ~/.opencode/bin.
-a770b_prepare_opencode_v1(){
-  local share tarball sha url asset_line rc
-  [ "${1:-}" = "--fetch" ] || return 0
-  [ -n "${A770B_OPENCODE_BIN:-}" ] && return 0
-  if a770b_opencode_v1_ok; then return 0; fi
+# Choose a local OpenCode 1. An explicit directory stays. Otherwise PATH, then the harness install.
+# No download: a run must work on a machine that already has the pinned binary.
+a770b_select_opencode_v1(){
+  local share
+  if [ -n "${A770B_OPENCODE_BIN:-}" ]; then
+    return 0
+  fi
+  if a770b_opencode_v1_ok; then
+    return 0
+  fi
   share="$A770B_OPENCODE_HOME"
   if [ -x "$share/opencode" ] && A770B_OPENCODE_BIN="$share" a770b_opencode_v1_ok; then
     export A770B_OPENCODE_BIN="$share"
-    return 0
   fi
+}
+# Install 1.19.6 when this call was asked to fetch. An explicit directory is left as given.
+# PATH, then the harness install, wins when it already qualifies. The install directory is not ~/.opencode/bin.
+a770b_prepare_opencode_v1(){
+  local share tarball sha url asset_line rc
+  [ "${1:-}" = "--fetch" ] || return 0
+  a770b_select_opencode_v1
+  if a770b_opencode_v1_ok; then return 0; fi
+  # An explicit directory is left as given. Nothing is downloaded over it.
+  [ -n "${A770B_OPENCODE_BIN:-}" ] && return 0
+  share="$A770B_OPENCODE_HOME"
   asset_line=$(python3 "$A770B_PROJECT/harness/opencode_pin.py" asset) || {
     echo "⛔ OpenCode 1 is required; 1.19.6 is the qualified release; this machine has no upstream tarball" >&2
     return 2
@@ -501,15 +514,16 @@ a770b_prepare_opencode_v1(){
   return 0
 }
 # OpenCode 2 dropped `run --dir`. A run may start only a 1.x binary whose help still lists that flag.
-# 1.19.6 is the qualified release. The refusal names the selector, never a resolved path.
-# A770B_OPENCODE_FETCH=1 installs that release when PATH is not already OpenCode 1.
+# 1.19.6 is the qualified release. Nothing here downloads; install with local-build.sh setup-opencode --yes.
 a770b_require_opencode_v1(){
   local refused
-  refused="OpenCode 1 is required; 1.19.6 is the qualified release; A770B_OPENCODE_BIN must be that binary's directory"
-  if [ "${A770B_OPENCODE_FETCH:-0}" = 1 ]; then
-    a770b_prepare_opencode_v1 --fetch || return $?
-  fi
+  a770b_select_opencode_v1
   if a770b_opencode_v1_ok; then return 0; fi
+  if [ -n "${A770B_OPENCODE_BIN:-}" ]; then
+    refused="OpenCode 1 is required; 1.19.6 is the qualified release; A770B_OPENCODE_BIN must be that binary's directory"
+  else
+    refused="OpenCode 1 is required; 1.19.6 is the qualified release; run: local-build.sh setup-opencode --yes"
+  fi
   echo "⛔ $refused" >&2
   return 2
 }

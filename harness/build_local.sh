@@ -9,6 +9,8 @@
 # Exit codes: 2 refused (worktree), 3 no model server; the opencode exit code is informational only.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
+# A run does not download OpenCode. Refuse before a marker is cleared or the seat is touched.
+a770b_require_opencode_v1 || exit 2
 _SANDBOX_OOM="$A770B_DATA/logs/sandbox-oom.json"
 _clear_stale_capture_markers_if_unlocked(){
   local lock
@@ -140,8 +142,6 @@ if _leader_proc_gone && [ -f "$A770B_WORKER_PGID_FILE" ]; then
   signal_recorded_worker_group "$A770B_WORKER_PGID_FILE" || true
   rm -f -- "$A770B_WORKER_PGID_FILE"                       # acted on, or not our group; this run's leader publishes a new file
 fi
-# Both arms run opencode. Refuse a binary that is not OpenCode 1 before either of them starts.
-A770B_OPENCODE_FETCH=1 a770b_require_opencode_v1 || exit 2
 _orphan_watch_loop "$$" 7>&- 9>&- >/dev/null 2>>"$LOG" &
 _orphan_watch_pid=$!
 # tee is still running after a SIGKILL of this shell, for as long as the worker holds the pipe.
@@ -157,6 +157,7 @@ else
   echo "⚠ SANDBOX=0: running opencode UNCONFINED (testing only)" | tee -a "$LOG" 7>&- 9>&-
   # Unconfined, the caller's environment would reach OpenCode. These three override the rendered profile.
   ( unset OPENCODE_PERMISSION OPENCODE_CONFIG_CONTENT OPENCODE_CONFIG_DIR
+    export OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1
     cd "$WT" && printf '%s\n' "$BASHPID" > "$RUNPID" && exec_lead "$(a770b_opencode_bin)/opencode" run --dir "$WT" -m "$MODEL" "${AGENT_ARGS[@]}" "$PROMPT" < /dev/null 7>&- 9>&- ) 2>&1 | tee "$LOG" 7>&- 9>&-
 fi
 rc=${PIPESTATUS[0]}

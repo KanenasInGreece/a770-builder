@@ -13,6 +13,8 @@
   // rendered after every allow, so a pattern a run specification adds never outranks it. It is defence in depth:
   // the boundary itself is bubblewrap, the unshared network and the read-only .git.
   "$schema": "https://opencode.ai/config.json",
+  // false: do not download a newer client over the pinned binary.
+  "autoupdate": false,
   "provider": {
     "local-a770": {
       "npm": "@ai-sdk/openai-compatible",

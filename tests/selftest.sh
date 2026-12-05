@@ -7,6 +7,11 @@ here=$(cd "$(dirname "$0")/.." && pwd); fail=0
 for f in "$here"/harness/*.sh "$here"/skills/local-build/scripts/local-build.sh "$here"/release.sh "$here"/sync_local_build.sh; do
   [ -f "$f" ] || continue; bash -n "$f" || { echo "FAIL syntax: $f"; fail=1; }
 done
+# A run must not install OpenCode. The install command is setup-opencode --yes.
+for f in "$here/skills/local-build/scripts/local-build.sh" "$here/harness/ladder.sh" "$here/harness/build_local.sh" "$here/harness/sandbox_run.sh" "$here/harness/measure_overhead.sh"; do
+  if grep -q 'A770B_OPENCODE_FETCH=1' "$f"; then echo "FAIL $f still fetches OpenCode during a run"; fail=1; else echo "ok   offline: $(basename "$f") does not set A770B_OPENCODE_FETCH=1"; fi
+done
+grep -q 'setup-opencode' "$here/skills/local-build/scripts/local-build.sh" && echo "ok   offline: setup-opencode is the install command" || { echo "FAIL setup-opencode is missing"; fail=1; }
 t=$(mktemp -d)
 # The host PATH may be OpenCode 2, which the version gate refuses before the check under test. This stub is OpenCode 1
 # with `run --dir`. _iso drops exported A770B_* names, so the directory is selected by PATH, not A770B_OPENCODE_BIN.

@@ -79,3 +79,7 @@ The fifth piece is open: a third adversarial pass by a model family that has not
 written verdict on what the seat is trusted for. The install-script checksum from the original third piece no longer
 applies to this repository: the install script is local tooling that does not ship, and the public install route copies
 the skill from the repository itself.
+
+A later change stopped a run from downloading OpenCode. The pinned 1.19.6 client is installed only by
+`local-build.sh setup-opencode --yes`. `run`, `build`, `qualify`, the ladder and the sandbox select a binary that is
+already on the machine, and they fail offline when none is usable. `A770B_OPENCODE_FETCH` does not install anything.
