@@ -242,6 +242,10 @@ export A770B_PROJECT A770B_DATA A770B_SEAT A770B_MODELS A770B_MODEL_STORE A770B_
 export A770B_PROFILES
 # exported for the compose envelope's ${…} interpolation (the values this file is the single source of)
 export A770B_SERVE A770B_SERVE_SCRIPT A770B_COMPOSE_FILE A770B_COMPOSE_ENV_FILE A770B_COMPOSE_PROJECT A770B_DOCKER A770B_VK_DEVICE_SELECT A770B_ONEAPI_DEVICE_SELECTOR A770B_CONTAINER_UID A770B_CONTAINER_GID A770B_SERVED_BACKEND A770B_BUDGET_MESSAGE
+# builder.env is sourced with set -a, so every assignment there is exported. These two are not
+# settings for every child. fetch and swap pass the shell values on that command.
+if [ "${A770B_DOWNLOAD_DIR+x}" = x ]; then export -n A770B_DOWNLOAD_DIR; fi
+if [ "${A770B_MODELS_LOCK_TIMEOUT_S+x}" = x ]; then export -n A770B_MODELS_LOCK_TIMEOUT_S; fi
 # qualify.sh sets this so a dry run or a refused start creates nothing.
 if [ "${A770B_DEFER_DATA_DIRS:-}" != 1 ]; then
   mkdir -p "$A770B_DATA/logs" "$A770B_DATA/results" 2>/dev/null || true
