@@ -1058,7 +1058,10 @@ def _split_export(fstype: str, source: str) -> tuple[str, str, str] | None:
 
     nfs and nfs4 are one family. cifs and smb3 are one family. A host named
     once by address and once by name is not the same string, and this cannot
-    tell that those two names are one machine.
+    tell that those two names are one machine. CIFS and SMB are case-insensitive
+    for the whole location: host, share, and the path below the share. A false
+    same only refuses a removal, so folding is the safe direction. An NFS path
+    stays case-sensitive.
     """
     if fstype in ("nfs", "nfs4"):
         if source.startswith("["):
@@ -1080,7 +1083,12 @@ def _split_export(fstype: str, source: str) -> tuple[str, str, str] | None:
         host, sep, share = source[2:].partition("/")
         if not host or not sep or not share:
             return None
-        return ("cifs", host, "/" + share)
+        share_name, _, rest = share.partition("/")
+        host_key = host.casefold()
+        share_key = share_name.casefold()
+        rest_key = rest.casefold()
+        export = "/" + share_key + (("/" + rest_key) if rest else "")
+        return ("cifs", host_key, export)
     return None
 
 
@@ -1110,7 +1118,10 @@ def _net_identity(fstype: str, source: str, within: str):
             return ("unsure", fstype, within)
         return ("net", fstype, source, within)
     family, host, export = parsed
-    return ("net", family, host, _export_location(export, within))
+    location = _export_location(export, within)
+    if family == "cifs":
+        location = location.casefold()
+    return ("net", family, host, location)
 
 
 def _mount_identity(path: str, table: str):

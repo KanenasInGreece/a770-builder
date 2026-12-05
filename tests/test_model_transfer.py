@@ -1357,6 +1357,53 @@ def test_nested_nfs_export_matches_nfs4(tmp_path):
     assert (store / "model.gguf").is_file()
 
 
+def test_cifs_host_and_share_case_is_one_directory(tmp_path):
+    work, store, env = _pair(tmp_path)
+    table = (
+        f"22 1 0:40 / {work} rw - cifs //NAS/Pool rw\n"
+        f"23 1 0:99 / {store} rw - cifs //nas/pool rw\n"
+    )
+    with pytest.raises(TransferError, match="mountinfo"):
+        _out("model.gguf", env, yes=True, mountinfo_text=table)
+    assert (work / "model.gguf").is_file()
+    assert (store / "model.gguf").is_file()
+
+
+def test_nfs_export_path_case_is_not_folded(tmp_path):
+    work, store, env = _pair(tmp_path)
+    table = (
+        f"22 1 0:40 / {work} rw - nfs nas:/Pool rw\n"
+        f"23 1 0:99 / {store} rw - nfs nas:/pool rw\n"
+    )
+    assert _out("model.gguf", env, yes=True, mountinfo_text=table) == 0
+    assert not (work / "model.gguf").exists()
+    assert (store / "model.gguf").is_file()
+
+
+def test_cifs_path_under_the_share_is_one_directory(tmp_path):
+    work, store, env = _pair(tmp_path)
+    table = (
+        f"22 1 0:40 / {work} rw - cifs //nas/Share/Models rw\n"
+        f"23 1 0:99 / {store} rw - cifs //nas/share/models rw\n"
+    )
+    with pytest.raises(TransferError, match="mountinfo"):
+        _out("model.gguf", env, yes=True, mountinfo_text=table)
+    assert (work / "model.gguf").is_file()
+    assert (store / "model.gguf").is_file()
+
+
+def test_cifs_path_under_the_mount_is_folded(tmp_path):
+    work, store, env = _pair(tmp_path)
+    table = (
+        f"22 1 0:40 /Models {work} rw - cifs //nas/share rw\n"
+        f"23 1 0:99 /models {store} rw - smb3 //NAS/Share rw\n"
+    )
+    with pytest.raises(TransferError, match="mountinfo"):
+        _out("model.gguf", env, yes=True, mountinfo_text=table)
+    assert (work / "model.gguf").is_file()
+    assert (store / "model.gguf").is_file()
+
+
 def test_nested_cifs_and_smb3_exports_are_one_directory(tmp_path):
     pool, work, store, env = _nested_pair(tmp_path)
     table = (

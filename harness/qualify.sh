@@ -1251,7 +1251,7 @@ run_phases() {
   else
     copy_profiles || serve_rc=$?
     if [ "$serve_rc" = 0 ]; then
-      if ! run_tool_locked serve bash "$A770B_PROJECT/skills/local-build/scripts/local-build.sh" serve "$PROFILE_NAME"; then
+      if ! run_tool_locked serve bash "$A770B_PROJECT/skills/local-build/scripts/local-build.sh" serve "$PROFILE_NAME" --measure; then
         serve_rc=$?
       fi
     fi

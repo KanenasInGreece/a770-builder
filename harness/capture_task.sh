@@ -160,6 +160,17 @@ print(body.get("oom", "unknown"))' \
 else
   echo "not recorded"
 fi
+# The label is read from the lock at capture time. It is not stored on the live server.
+if [ -n "${PROFILE:-}" ]; then
+  echo
+  echo "## engine"
+  _engine_label=$(python3 -B "$A770B_PROJECT/harness/engine_check.py" labels --profile "$PROFILE" --running-image "${A770B_RUNNING_IMAGE:-}" --strata-commit "${A770B_STRATA_COMMIT:-}" 2>/dev/null || true)
+  if [ -n "$_engine_label" ]; then
+    printf '%s\n' "$_engine_label"
+  else
+    echo "none"
+  fi
+fi
 } > "$OUT" 2>&1
 rm -f -- "$TMPLOG"
 rm -f -- "$DIFF"

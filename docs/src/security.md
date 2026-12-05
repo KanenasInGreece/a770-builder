@@ -6,6 +6,8 @@ This page says what the sandbox gives the local model, what the harness does on 
 
 Builds and `verify` phases run inside `bubblewrap`, set up by [harness/sandbox_run.sh](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/sandbox_run.sh). Before anything is mounted, the script judges the working tree by the harness's path policy: it refuses to run while `A770B_REFUSE` is empty, and refuses a tree that is, contains or lies inside a protected checkout, an agent home, `~/.config`, `~/.ssh`, the harness's own project or its logs, results, hidden tests and cache. It also refuses a missing tree or client configuration, or a missing `bwrap`, `socat`, `uv` or `setpriv`. For a model run it also refuses a seat that holds [project configuration](#project-configuration-in-the-seat).
 
+`check` runs the model's one-file reply with `sandbox_run.sh --code-only`. That path does not install OpenCode, does not download, and has no network. Only the temporary directory is writable. The default sandbox path is unchanged.
+
 ### What is mounted
 
 The sandbox has a private, empty home directory held in memory, private `/tmp` and `/run`, and its own `/proc` and `/dev`. Beyond those, it sees:
