@@ -203,10 +203,11 @@ def _recipe_of(row: dict, env: dict[str, str]) -> str:
 
 
 def _compose_env_file(backend: str, env: dict[str, str]) -> str:
-    """The env file serve would read. An explicit path wins, as it does for serve."""
-    explicit = _present(env.get("A770B_COMPOSE_ENV_FILE"))
-    if explicit:
-        return explicit if os.path.isfile(explicit) else ""
+    """The ``.env`` beside the compose file ``select_serve_envelope`` assigns.
+
+    Serve replaces ``A770B_COMPOSE_ENV_FILE`` with that sibling before it reads
+    an image. A value already set does not choose a different file.
+    """
     names = {
         "vulkan": "a770-vulkan.env",
         "sycl": "a770-sycl.env",

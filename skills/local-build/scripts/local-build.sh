@@ -3,18 +3,19 @@
 #   run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]]     (no worktree = the default seat, A770B_SEAT)
 #   verify <label|patch> [<worktree>] [--test "<cmd>"] [--timeout S]   re-run a capture's tests inside a fresh sandbox
 #   reset [<worktree>]                                          discard everything in the seat that is not committed (ignored files too)
-#   serve <profile> [--accept-build] [--override-check] [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | stop | stop-run (end the run in progress by its own pid) | version (--version)
+#   serve <profile> [--accept-build] [--override-check] [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | models [--json] | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
 #   engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan])
 #   check <profile> [--accept-build]   load, tool call, one sandboxed edit, depth, then 8k speed (speed never fails the check)
 #   fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes
 #   Image recipes use Docker. strata is a pinned host checkout and does not.
 #   profiles [--name N]   the registry card (config/registry/<card>.<mode>.json) with the served values, for a caller choosing a profile
-#   menu              ready / also / the cold full slice as JSON, for a caller picking a row
-#   doctor            what this machine lacks to run the seat, one line per check; exit 1 when anything is missing
+#   menu              eligible rows as JSON: ready / also / the cold slice, each with needs and state
+#   models [--json]   each profile's state for this card and mode; an estimate does not refuse
+#   doctor            host gaps exit 1 (host not configured); weights not downloaded are info and exit 0
 #   The mode: A770B_CARD_MODE=display (the default, the tested set under a 13.0 cap) or inference (a card that draws no desktop: its own registry under 15.3)
 #   report [--json]   this host's card and mode, which engines are usable here, and which profiles can run now
-#                     (reads local files and local image listings only; starts, writes and downloads nothing)
+#                     (reads local files and runs docker image inspect only; starts, writes and downloads nothing)
 #   check-update      ask GitHub for the latest release and compare it with this copy (on demand only; nothing else ever calls out)
 # The installed copy finds the project through A770B_PROJECT: the environment, then
 # ${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env, then the default ~/local-ai/A770_Builder. Every other path
@@ -80,6 +81,10 @@ fi
 [ "${1:-}" != qualify ] || export A770B_DEFER_DATA_DIRS=1
 # report changes nothing: no data directories, and no bytecode cache from the python the loaders run.
 [ "${1:-}" != report ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+# models is a listing: it does not create data directories or a hash cache.
+[ "${1:-}" != models ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+# menu lists rows and reads a server that is already up. It does not create data directories.
+[ "${1:-}" != menu ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
 # engine defers data directory creation so read-only list/--plan/refused calls create nothing.
 [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
 . "$A770B_PROJECT/harness/env.sh" || { [ "${1:-}" = "doctor" ] || exit 2; }; . "$A770B_PROJECT/harness/guard.sh"
@@ -844,7 +849,7 @@ status(){ local c cid strata_rc=0; c=$(current); version 2>&1
 # doctor — what this machine lacks to run the seat, one line per check; never stops at the first MISSING.
 # No run lock, no server, no pull and no write of the lock. Image resolution only reads it.
 doctor(){
-  local missing=0 t p m mp n warn_list w u hint _cap_default _vsel_n _envfile_ok _v _img _oc_bin _doc_be _lock_err _lock_errf
+  local missing=0 not_downloaded=0 t p m mp n warn_list w u hint _cap_default _vsel_n _envfile_ok _v _img _oc_bin _doc_be _lock_err _lock_errf
   command -v python3 >/dev/null 2>&1 && echo "ok   python3: on PATH" || { echo "MISSING python3: install Python 3 (the registry, the renderer and the capture use it)"; missing=$((missing+1)); }
   for t in bwrap socat uv curl git flock timeout; do
     command -v "$t" >/dev/null 2>&1 && echo "ok   $t: on PATH" || { echo "MISSING $t: install $t"; missing=$((missing+1)); }
@@ -1079,8 +1084,24 @@ doctor(){
     echo "MISSING registry: $(basename "$A770B_PROFILES_FILE") does not check (python3 harness/profiles.py check says why)"; missing=$((missing+1))
   fi
   for p in $A770B_PROFILES; do
-    m=$(a770b_profile_var "$p" MODEL); mp=$(a770b_model_path "$m")
-    if [ -r "$mp" ]; then echo "ok   model for $p: $mp"; else echo "MISSING model for $p: $mp not found; download it (docs/src/running.md) or set A770B_$(printf '%s' "$p" | tr 'a-z-' 'A-Z_')_MODEL"; missing=$((missing+1)); fi
+    m=$(a770b_profile_var "$p" MODEL)
+    mp=""
+    mp=$(a770b_model_path "$m") || mp=""
+    if [ -n "$mp" ] && [ -r "$mp" ]; then
+      echo "ok   model for $p: $mp"
+    else
+      # fetch can plan a download only when the row's artifact is complete.
+      # Otherwise the next command is the profile's model variable, not fetch.
+      # A770B_PROFILES_FILE is assigned in env.sh and is not on its export list.
+      if A770B_PROFILES_FILE="${A770B_PROFILES_FILE-}" \
+          python3 -B "$A770B_PROJECT/harness/model_list.py" --can-fetch "$p" >/dev/null 2>&1; then
+        echo "info   model for $p: not downloaded. Next: local-build.sh fetch $p"
+      else
+        _model_var=$(printf '%s' "$p" | tr 'a-z-' 'A-Z_')
+        echo "info   model for $p: not downloaded. Next: set A770B_${_model_var}_MODEL to a readable file"
+      fi
+      not_downloaded=$((not_downloaded + 1))
+    fi
   done
   warn_list=$(python3 "$A770B_PROJECT/harness/profiles.py" card --file "$A770B_PROFILES_FILE" --served 2>/dev/null | python3 -c 'import json,sys; [print(w) for w in json.load(sys.stdin).get("warnings", [])]' 2>/dev/null)
   if [ -n "$warn_list" ]; then
@@ -1159,7 +1180,12 @@ doctor(){
   _a770b_doctor_input A770B_UBATCH "512" "ubatch, kept under the GPU reset watchdog"
 
   [ -d "$A770B_UV_CACHE" ] && echo "ok   uv cache at $A770B_UV_CACHE" || { echo "MISSING uv cache at $A770B_UV_CACHE: run bash harness/warm_cache.sh once (the sandbox has no network)"; missing=$((missing+1)); }
-  if [ "$missing" = 0 ]; then echo "ok   doctor: all checks passed"; return 0; else echo "MISSING doctor: $missing missing"; return 1; fi
+  if [ "$not_downloaded" -gt 0 ]; then
+    echo "info   models not downloaded: $not_downloaded"
+  fi
+  if [ "$missing" = 0 ]; then echo "ok   doctor: all checks passed"; return 0; fi
+  echo "MISSING doctor: $missing missing — host not configured"
+  return 1
 }
 # report_records — what harness/report.py judges, one tab-separated record per line, read through the same loaders
 # serve uses: env.sh's profile variables, _profile_engine, select_serve_envelope and _value_for. Only the named
@@ -1377,9 +1403,31 @@ case "${1:-}" in
   reset)  WT=$(guard_worktree "${2:-$A770B_SEAT}") || exit 2; seat_lock "$WT"; reset_worktree "$WT" ;;
   status) status ;;
   profiles) if [ -n "$A770B_PROFILES" ]; then shift; python3 "$A770B_PROJECT/harness/profiles.py" card --file "$A770B_PROFILES_FILE" --served "$@"; else empty_registry_line; fi ;;
+  models)
+    shift
+    _models_json=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --json) _models_json=1 ;;
+        *) die "unknown arg $1" ;;
+      esac
+      shift
+    done
+    _models_args=()
+    [ "$_models_json" = 1 ] && _models_args+=(--json)
+    # These two are assigned in env.sh and are not exported. The listing reads them.
+    A770B_PROFILES_FILE="${A770B_PROFILES_FILE-}" \
+    A770B_VRAM_CAP_GIB="${A770B_VRAM_CAP_GIB-}" \
+      python3 -B "$A770B_PROJECT/harness/model_list.py" "${_models_args[@]}" ;;
   menu)
+    # menu reads the live server and does not start one. _engine_running_image
+    # calls docker ps and, when a container is already up, docker inspect.
     if [ -n "$A770B_PROFILES" ]; then
       _menu_image=$(_engine_running_image)
+      # The cap and the card total are assigned in env.sh and are not on its export list.
+      # --file already names the registry, so that path is not repeated here.
+      A770B_VRAM_CAP_GIB="${A770B_VRAM_CAP_GIB-}" \
+      A770B_CARD_VRAM_TOTAL="${A770B_CARD_VRAM_TOTAL-}" \
       python3 "$A770B_PROJECT/harness/profiles.py" menu --file "$A770B_PROFILES_FILE" --sidecar "$A770B_DATA/logs/live-backend.json" --pidfile "$A770B_DATA/logs/llamacpp-a770.pid" --data-dir "$A770B_DATA" --running-image "$_menu_image"
     else
       python3 "$A770B_PROJECT/harness/profiles.py" menu --card "${A770B_CARD:-}" --mode "$A770B_CARD_MODE"
@@ -2114,6 +2162,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | version | check-update" >&2; exit 2 ;;
 esac
 fi

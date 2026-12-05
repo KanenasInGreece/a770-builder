@@ -25,22 +25,27 @@ On an unknown host run `doctor` first. Run `status` before `run` or `serve`: it 
 |---|---|
 | Hand a coding task or a large read to a local model | [Delegate a task](#delegate-a-task) |
 | Measure a model so it can earn a profile | [Qualify a model](#qualify-a-model) |
-| Know what can run here, or what is missing | `report` (add `--json` to parse it) |
+| Know what can run here, or what is missing | `report` (add `--json` to parse it), or `models` for each row's state |
 | Handle the server itself | [Commands](#commands) |
 
 `report` lists which engines are usable on this host and why not, the profiles that can run now, the profiled models
 whose weights are not downloaded, and the downloaded weights no profile names. A profile whose engine recipe belongs
-to another backend says that recipe was ignored and names both backends. It starts, writes and downloads nothing.
-What only a start can show is left to `doctor` and `serve`.
+to another backend says that recipe was ignored and names both backends. `models` and `menu` use that same per-row
+check. A row is ready only when the check would call it runnable: `docker image inspect` finds the image serve would
+start, a Strata config is one serve accepts, and the device variables serve needs are set. When docker cannot be
+asked, the row is not ready. The env file is the `.env` beside that backend's compose file, the same path
+`select_serve_envelope` assigns. An `A770B_COMPOSE_ENV_FILE` already set does not replace the other backends. Each
+reason is one line. Unset variables of one env file share that line. It starts, writes and downloads nothing. What only a start can show is left to `doctor` and `serve`.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `doctor` | one line per host, card, registry and seat check; exit 1 when anything is missing |
+| `doctor` | one line per host, card, registry and seat check. A host gap exits 1 (`host not configured`). Weights that are not downloaded are an `info` line and the command still exits 0. `fetch` is suggested only when that profile's artifact can be fetched |
 | `status` | server, health, VRAM against the cap, locks, active run, seat |
-| `report [--json]` | engines, runnable profiles, missing weights, unprofiled weights |
-| `menu` | profiles to pick from: ready on the live server, or needing a reload; the cold list when none is up |
+| `report [--json]` | engines, runnable profiles, missing weights, unprofiled weights. A private registry is named by its file name. Each reason is one line. Unset variables of one env file share that line. The env file is the `.env` beside that backend's compose file. It runs `docker image inspect` and starts nothing |
+| `menu` | eligible profiles: ready on the live server, or needing a reload; the cold list when none is up. A loaded profile that misses the task bar stays, labelled `loaded, not eligible`. Each row adds `needs` and `state`. `ready`, `also` and `slice` stay. Readiness is the same per-row check as `report`. Reads the live image with `docker ps` and `docker inspect`, may run `docker image inspect`, and creates nothing |
+| `models [--json]` | each profile's state for this card and mode, with `reasons` that name the next command. `not eligible`, then `does not fit`, then `needs engine`, then the rest. No usable engine stays `needs engine` when the weights are also absent. `engine build` is the next command only when no image and no build exist. A missing setting names the variable and the file. Docker not answering says to start docker. An image that is not local, or one serve refuses, follows that image's source: `env` says to pull it or unset the variable, and a pull is the user's decision; `lock` says `local-build.sh engine build <recipe> --build <active>`; `row` or `legacy` says `engine build <recipe>` or to correct the pin, and names where the pin is. When a setting and the image are both missing, that line names both. A missing device setting stays `needs engine`. A refused Strata config says none applies. A `does not fit` row says none applies and does not suggest `serve`. `ready` is the same per-row result as `report`. A failed check names the tested build or `serve --override-check`, not `check`. A file outside every configured directory is not called a working directory. An estimate of fit only reports and does not refuse. Weights no profile names are `qualify only`, with the path and `qualify start`. A private registry is named by its file name |
 | `profiles [--name <profile>]` | full registry rows, with `use_for` and warnings |
 | `run [<seat>] <brief.md> --profile <profile> [--spec <spec.json>] [--timeout <s>] [--accept-build] [--override-check] [--measure]` | start or switch the server, run the task in the sandbox, capture, reset the seat. The build gate matches `serve` and runs before OpenCode is fetched. The kit builder passes `--measure`. When that skips a refusal, the label says the gate was skipped and names a failed check that was passed over |
 | `run [<seat>] <brief.md> --profile <profile> --base-url http://127.0.0.1:<port>/v1 --served-model-name <id> [--engine strata]` | the same against a server you manage; nothing is started or stopped |
@@ -63,7 +68,7 @@ Details of every command, attaching and configuration: `<project>/docs/src/runni
 
 1. Write the brief: name the exact files (never directories), the exact test command, and a stop condition
    (`<project>/briefs/TEMPLATE.md`).
-2. Pick a profile from `local-build.sh menu`; it lists only what is measured on this machine's card and mode (`A770B_CARD_MODE`:
+2. Pick a profile from `local-build.sh menu`; it lists what is eligible on this machine's card and mode (`A770B_CARD_MODE`:
    `display` or `inference`). Compare the brief's edit scope and the size of the files it names with each row's
    `use_for`, useful window and speed. Take a smaller, faster profile for ordinary edits, tests and reads that fit its
    window, and a larger one when the deliverable is larger than the brief or spans several files. `profiles --name`
@@ -165,7 +170,7 @@ review) and before adding an exported row to the registry.
   `bench` and `run --profile` too. Read `<project>/docs/src/running.md` ("Managed native Strata") before using Strata.
 - An attached Strata server (`--engine strata`) must use numeric loopback and report the requested text model loaded
   with enough context for the profile.
-- `check <profile>` records the installed build. It does not download. Speed is printed and does not fail the check. It takes the card lock before it looks for a server, and it stops the server it started. `serve` and `run` refuse a differing build until it is accepted, the check passes, or `--override-check` is passed. A failed check of the build the row was measured on is labelled and does not refuse. `--override-check` also runs a differing build that was never checked, and the message names that flag. The label on `status`, `menu` and the task capture is computed from the lock when you read it. `status` and `menu` do not hash a weight file. Build, commit, and base digest count only when both sides state them. Commits match by prefix.
+- `check <profile>` records the installed build. It does not download. Speed is printed and does not fail the check. It takes the card lock before it looks for a server, and it stops the server it started. `serve` and `run` refuse a differing build until it is accepted, the check passes, or `--override-check` is passed. A failed check of the build the row was measured on is labelled and does not refuse. `--override-check` also runs a differing build that was never checked, and the message names that flag. The label on `status`, `menu`, `models` and the task capture is the same decision `serve` makes, computed from the lock when you read it. `models` and `menu` call a row `ready` only when `report` would call it runnable: a local `docker image inspect` finds the image, a Strata config is one serve accepts, and the device variables serve needs are set. When docker cannot be asked, the row is not ready. The env file is the `.env` beside that backend's compose file, the same path `select_serve_envelope` assigns. An `A770B_COMPOSE_ENV_FILE` already set does not replace the other backends. Each reason is one line. Unset variables of one env file share that line. A missing device setting stays `needs engine`. A `does not fit` row does not suggest `serve`. A check that failed names the tested build or `serve <profile> --override-check`, not `check`. A file outside every configured directory is not called a working directory. `status`, `menu` and `models` do not hash a weight file. A cached hash is the only one they read. Build, commit, and base digest count only when both sides state them. Commits match by prefix.
 - `fetch <profile>` prints the size, licence, destination and free space, and downloads nothing until `--yes`. A token already on the machine is used and is not printed. A redirect to another host is followed without that token. `swap in` copies a storage file into the working directory when there is room, and a directory that already exists is compared file by file. `swap out <name> --yes` removes the working copy only when a different storage copy has the same sha256 and the file is not being served. Two mounts of one network or fuse export count as one copy. nfs and nfs4 are one filesystem, including a nested export, and so are cifs and smb3. CIFS and SMB compare the whole location without regard to case: host, share, and the path below the share. An NFS path stays case-sensitive. A host named once by address and once by name cannot be detected. A file that differs is left in place and `swap in` exits 2. A Strata `.strata.json` is not copied; regenerate it on this host.
 - `engine build` and `engine update` fetch and build nothing until `--yes`. `--plan` prints the plan and exits 0.
   Without `--yes` the same plan is printed and the command exits 2. Strata has no image variable. The build prints

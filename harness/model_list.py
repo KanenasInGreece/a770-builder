@@ -1,0 +1,775 @@
+#!/usr/bin/env python3
+"""List the active card's profiles and the weights no profile names.
+
+Read-only. A listing does not hash a weight, does not download, and does not
+write. An estimate of fit is reported. It does not change this command's exit.
+
+The VRAM figures are the ones harness/serve_compose.sh enforces after a load:
+llama.cpp stops at A770B_VRAM_CAP_GIB, vLLM at 0.9 of A770B_CARD_VRAM_TOTAL,
+SGLang at the card total. Strata has no image; it uses the same cap. Host RAM
+is ram_gb_extra against MemTotal from host_memory.read_meminfo. A770B_MEMINFO,
+when set, is that file. The default is /proc/meminfo.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+import cards
+import engine_check
+import engine_state
+import host_memory
+import model_resolve
+import model_transfer
+import profiles
+
+FITNESS = {"reading": "not measured", "drafting": "not measured"}
+SERVE_LIMITS = "harness/serve_compose.sh"
+RAM_SOURCE = "host_memory.read_meminfo"
+LISTED_ENGINES = ("llama.cpp", "vllm", "sglang", "strata")
+
+
+def _decimal(value):
+    """A finite number, or None when the value is missing or not numeric."""
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        number = Decimal(str(value))
+    except Exception:
+        return None
+    if not number.is_finite():
+        return None
+    return number
+
+
+def _mem_total_gib(env: dict) -> Decimal | None:
+    """Host MemTotal in GiB. A missing line stays unknown and is not treated as zero."""
+    path = env.get("A770B_MEMINFO") or "/proc/meminfo"
+    info = host_memory.read_meminfo(path)
+    kib = info.get("mem_total")
+    if not isinstance(kib, int) or isinstance(kib, bool):
+        return None
+    return Decimal(kib) / Decimal(1024 ** 2)
+
+
+def fit_rules(env: dict) -> dict:
+    """The limit each engine is compared with, and the file that defines it."""
+    cap = env.get("A770B_VRAM_CAP_GIB") or ""
+    total = env.get("A770B_CARD_VRAM_TOTAL") or ""
+    mem = _mem_total_gib(env)
+    return {
+        "llama.cpp": {
+            "limit": "A770B_VRAM_CAP_GIB",
+            "source": SERVE_LIMITS,
+            "value": cap or None,
+        },
+        "strata": {
+            "limit": "A770B_VRAM_CAP_GIB",
+            "source": SERVE_LIMITS,
+            "value": cap or None,
+            "note": "Strata has no image. It uses the llama.cpp cap.",
+        },
+        "vllm": {
+            "limit": "0.9 * A770B_CARD_VRAM_TOTAL",
+            "source": SERVE_LIMITS,
+            "value": total or None,
+        },
+        "sglang": {
+            "limit": "A770B_CARD_VRAM_TOTAL",
+            "source": SERVE_LIMITS,
+            "value": total or None,
+        },
+        "ram": {
+            "limit": "ram_gb_extra against MemTotal",
+            "source": RAM_SOURCE,
+            "value": None if mem is None else format(mem, "f"),
+            "note": "An estimate only reports. It does not refuse the listing.",
+        },
+    }
+
+
+def _vram_limit(engine: str, cap: Decimal | None, total: Decimal | None):
+    """Return (limit GiB or None, the expression, the source file)."""
+    if engine in ("llama.cpp", "strata"):
+        return cap, "A770B_VRAM_CAP_GIB", SERVE_LIMITS
+    if engine == "vllm":
+        if total is None:
+            return None, "0.9 * A770B_CARD_VRAM_TOTAL", SERVE_LIMITS
+        return Decimal("0.9") * total, "0.9 * A770B_CARD_VRAM_TOTAL", SERVE_LIMITS
+    if engine == "sglang":
+        return total, "A770B_CARD_VRAM_TOTAL", SERVE_LIMITS
+    return None, "", ""
+
+
+def _fit(prof: dict, env: dict) -> tuple[list[str], bool]:
+    """Reasons about fit, and whether the row is over a known limit.
+
+    A missing input is named and is not treated as over the limit. Equality fits.
+    """
+    engine = engine_check._engine_of(prof)
+    cap = _decimal(env.get("A770B_VRAM_CAP_GIB"))
+    total = _decimal(env.get("A770B_CARD_VRAM_TOTAL"))
+    reasons: list[str] = []
+    over = False
+    limit, expression, source = _vram_limit(engine, cap, total)
+    if "vram_gib_after_load" not in prof:
+        reasons.append("fit not estimated: vram_gib_after_load is absent")
+    else:
+        used = _decimal(prof.get("vram_gib_after_load"))
+        if used is None:
+            reasons.append("fit not estimated: vram_gib_after_load is not a number")
+        elif limit is None:
+            label = expression or "the VRAM limit"
+            reasons.append(f"fit not estimated: {label} is unset ({source})")
+        elif used > limit:
+            over = True
+            reasons.append(
+                f"vram_gib_after_load {used} GiB is above the {engine} limit "
+                f"{limit} GiB ({expression} from {source})"
+            )
+    skip_ram = (
+        engine in profiles.NO_HOST_BUFFER_ENGINES and "ram_gb_extra" not in prof
+    )
+    if not skip_ram:
+        if "ram_gb_extra" not in prof:
+            reasons.append("fit not estimated: ram_gb_extra is absent")
+        else:
+            ram = _decimal(prof.get("ram_gb_extra"))
+            mem = _mem_total_gib(env)
+            if ram is None:
+                reasons.append("fit not estimated: ram_gb_extra is not a number")
+            elif mem is None:
+                reasons.append(
+                    "fit not estimated: MemTotal was not read (host_memory.read_meminfo)"
+                )
+            elif ram > mem:
+                over = True
+                reasons.append(
+                    f"ram_gb_extra {ram} GiB is above MemTotal {mem} GiB "
+                    "(host_memory.read_meminfo). The estimate does not refuse this listing."
+                )
+    return reasons, over
+
+
+def _weight_place(model, models: str | None, store: str | None) -> str:
+    """working, store, or absent. An empty expected hash set does not read the file."""
+    if not isinstance(model, str) or not model:
+        return "absent"
+    try:
+        found = model_resolve.locate(model, models or "", store or "", set(), [])
+    except model_resolve.ResolveError:
+        return "absent"
+    path = found.path
+    if not path or not os.path.exists(path):
+        return "absent"
+    real = os.path.realpath(path)
+    for _index, kind, _raw, root_real in model_resolve.iter_roots(models, store):
+        if not root_real:
+            continue
+        if real == root_real or real.startswith(root_real + os.sep):
+            return kind
+    return "outside"
+
+
+def _can_fetch(name: str, prof: dict) -> bool:
+    """True when the row's artifact is complete enough for fetch to plan a download."""
+    if model_transfer._artifact_problems(name, prof):
+        return False
+    artifact = prof.get("artifact")
+    if not isinstance(artifact, dict):
+        return False
+    if artifact.get("repo") == "local":
+        return False
+    return True
+
+
+def _assess(name: str, env: dict):
+    """The engine situation, or None when the lock cannot be read. No hash is written."""
+    try:
+        return engine_check.assess(name, env, hash_write=False), ""
+    except engine_check.CheckError as exc:
+        return None, f"engine state could not be read: {exc}"
+    except engine_state.EngineStateError as exc:
+        return None, str(exc)
+
+
+def _model_var(name: str) -> str:
+    """A770B_<PROFILE>_MODEL, the same spelling a770b_profile_var uses."""
+    chars = []
+    for ch in name:
+        if "a" <= ch <= "z":
+            chars.append(ch.upper())
+        elif ch == "-":
+            chars.append("_")
+        else:
+            chars.append(ch)
+    return "A770B_" + "".join(chars) + "_MODEL"
+
+
+def _resolved_model(name: str, prof: dict, env: dict) -> tuple[str, str]:
+    """The model serve and doctor open, and the override variable when it differs.
+
+    env.sh exports A770B_<PROFILE>_MODEL from the row only when that variable is
+    unset. A value already in the environment is the file serve loads. It is
+    labelled when it is not the row's model. It does not refuse the row.
+    """
+    registry = prof.get("model") if isinstance(prof.get("model"), str) else ""
+    override = env.get(_model_var(name)) or ""
+    if not isinstance(override, str):
+        override = ""
+    override = override.strip()
+    if override and override != registry:
+        return override, _model_var(name)
+    if override:
+        return override, ""
+    return registry, ""
+
+
+def _row_recipe(prof: dict) -> str:
+    """engine_tested.recipe, the recipe report's profile record carries."""
+    tested = prof.get("engine_tested") if isinstance(prof.get("engine_tested"), dict) else {}
+    recipe = tested.get("recipe") if isinstance(tested.get("recipe"), str) else ""
+    return recipe
+
+
+def _opened_model(model: str, env: dict) -> str:
+    """The path report opens, or "" when the name cannot be resolved."""
+    if not isinstance(model, str) or not model:
+        return ""
+    try:
+        return model_resolve.locate(
+            model, env.get("A770B_MODELS"), env.get("A770B_MODEL_STORE"), set(), [],
+        ).path
+    except model_resolve.ResolveError:
+        return ""
+
+
+_IMAGE_VARS = {"A770B_LLAMA_IMAGE", "A770B_VLLM_IMAGE", "A770B_SGLANG_IMAGE"}
+_IMAGE_VAR_FOR = {"vulkan": "A770B_LLAMA_IMAGE", "sycl": "A770B_LLAMA_IMAGE",
+                  "vllm": "A770B_VLLM_IMAGE", "sglang": "A770B_SGLANG_IMAGE"}
+
+
+def _image_absent(item: str) -> str:
+    """The image name in a 'not present locally' reason, or ""."""
+    prefix, suffix = "image ", " is not present locally"
+    if item.startswith(prefix) and item.endswith(suffix):
+        return item[len(prefix):-len(suffix)]
+    return ""
+
+
+def _unset_groups(reasons: list[str]) -> tuple[list[tuple[str, list[str]]], list[str], list[str]]:
+    """Device settings, bare variables, and image variables named as unset."""
+    files: list[tuple[str, list[str]]] = []
+    bare: list[str] = []
+    images: list[str] = []
+    for item in reasons:
+        marker = " or the environment: "
+        single = " is not set in "
+        if marker in item and item.startswith("not set in "):
+            file, names = item.split(marker, 1)
+            file = file[len("not set in "):]
+            found = [part.strip().rstrip(",") for part in names.split(",") if part.strip()]
+        elif single in item and item.endswith(" or the environment"):
+            name, file = item.split(single, 1)
+            file = file[: -len(" or the environment")]
+            found = [name.strip()]
+        elif " is not set" in item:
+            name = item.split(" is not set", 1)[0].strip()
+            if name in _IMAGE_VARS:
+                images.append(name)
+            elif name.startswith("A770B_"):
+                bare.append(name)
+            continue
+        else:
+            continue
+        kept = [name for name in found if name not in _IMAGE_VARS]
+        images.extend(name for name in found if name in _IMAGE_VARS)
+        if kept:
+            files.append((file, kept))
+    return files, bare, images
+
+
+def _setting_clause(files: list[tuple[str, list[str]]], bare: list[str]) -> str:
+    parts = [f"set {', '.join(names)} in {file}" for file, names in files]
+    parts += [f"set {name}" for name in bare]
+    return "; ".join(parts)
+
+
+def _image_unusable(reasons: list[str]) -> bool:
+    return any(_image_absent(item) or "serve refuses it" in item for item in reasons)
+
+
+def _unusable_image_action(resolved: dict, recipe: str, name: str, profiles_file: str) -> str:
+    """What to do with the image resolve_image chose. A pull is not run."""
+    source = resolved.get("source") or ""
+    image = resolved.get("image") or "the image"
+    var = resolved.get("var") or "the image variable"
+    use_recipe = resolved.get("recipe") or recipe
+    build = f"local-build.sh engine build {use_recipe}" if use_recipe else "local-build.sh engine build"
+    if source == "env":
+        return f"pull {image} or unset {var}. A pull is your decision."
+    if source == "lock":
+        active = resolved.get("build_id") or ""
+        return f"{build} --build {active}" if active else build
+    if source == "row":
+        where = profiles_file or "the registry"
+        return f"{build} or correct the pin, vllm_image of {name} in {where}"
+    if source == "legacy":
+        where = resolved.get("env_file") or "the env file"
+        return f"{build} or correct the pin, {var} in {where}"
+    return f"pull {image} or unset {var}. A pull is your decision."
+
+
+def _engine_next(reasons: list[str], recipe: str, has_build: bool, _backend: str,
+                 resolved: dict | None = None, name: str = "", profiles_file: str = "") -> str:
+    """The next line for a needs-engine row. A pull is not run.
+
+    An unusable image follows resolve_image's source, for a missing image and
+    for one serve refuses. A missing setting and a missing image are both named.
+    ``engine build`` without a source is only the case with no image and no build.
+    """
+    for item in reasons:
+        if "could not list images" in item:
+            return "Next: start docker"
+    for item in reasons:
+        if "is not on PATH" in item:
+            command = item.split(" is not on PATH", 1)[0].strip() or "docker"
+            return f"Next: put {command} on PATH"
+    files, bare, image_names = _unset_groups(reasons)
+    setting = _setting_clause(files, bare)
+    if _image_unusable(reasons):
+        action = _unusable_image_action(resolved or {}, recipe, name, profiles_file)
+        return f"Next: {action}; {setting}" if setting else f"Next: {action}"
+    for item in reasons:
+        if "prepared config refused" in item or "could not be read as a JSON object" in item:
+            return "Next: none applies; regenerate the Strata config on this host."
+    build = ""
+    if image_names and not has_build:
+        build = f"local-build.sh engine build {recipe}" if recipe else "local-build.sh engine build"
+    parts = [part for part in (setting, build) if part]
+    if parts:
+        return "Next: " + "; ".join(parts)
+    return "Next: local-build.sh report"
+
+
+def _next_command(state: str, name: str, prof: dict, recipe: str, model: str, sit=None,
+                  blocked: list[str] | None = None, resolved: dict | None = None,
+                  profiles_file: str = "") -> str:
+    """The command that moves this state. Every state names one."""
+    engine = engine_check._engine_of(prof) if prof else "llama.cpp"
+    if engine not in LISTED_ENGINES:
+        engine = "llama.cpp"
+    if state == "needs engine":
+        backend = prof.get("backend") if isinstance(prof, dict) else ""
+        if not isinstance(backend, str) or not backend:
+            backend = "vulkan"
+        return _engine_next(
+            blocked or [], recipe, bool((sit or {}).get("build")) if isinstance(sit, dict) else False,
+            backend, resolved, name, profiles_file,
+        )
+    if state == "needs check":
+        found = sit.get("check") if isinstance(sit, dict) else None
+        if isinstance(found, dict) and found.get("status") == "failed":
+            tested_row = sit.get("tested") if isinstance(sit.get("tested"), dict) else {}
+            tested = tested_row.get("build") or ""
+            use_recipe = sit.get("recipe") or recipe
+            lines = []
+            if use_recipe and tested:
+                lines.append(f"Next: local-build.sh engine build {use_recipe} --build {tested}")
+            lines.append(f"Next: local-build.sh serve {name} --override-check")
+            return "\n".join(lines)
+        return f"Next: local-build.sh check {name}"
+    if state == "in storage":
+        return f"Next: local-build.sh swap in {name}"
+    if state == "downloadable":
+        return f"Next: local-build.sh fetch {name}"
+    if state == "not downloadable":
+        return f"Next: set {_model_var(name)} to a readable file"
+    if state in ("not eligible", "qualify only"):
+        shown = model or name
+        return f"Next: local-build.sh qualify start --engine {engine} --model {shown}"
+    if state == "does not fit":
+        # The estimate reports the limit. No command changes it, and serve is not one.
+        return "Next: none applies. The recorded use is over this mode's limit."
+    if state == "ready":
+        return f"Next: local-build.sh serve {name}"
+    return "Next: local-build.sh report"
+
+
+def _row(name: str, state: str, reasons: list[str], needs: list[str], label: str) -> dict:
+    return {
+        "name": name,
+        "state": state,
+        "reasons": reasons,
+        "needs": needs,
+        "fitness": dict(FITNESS),
+        "engine_label": label,
+    }
+
+
+def classify_profile(name: str, prof: dict, env: dict, judge=None) -> dict:
+    """One profile row. The state is the highest matching gate. reasons keeps each one.
+
+    Ready requires the same per-row result as ``report``: no missing weights and
+    no reason from ``ServeJudge.blocks``. The check gate is still
+    engine_check.decide for a serve that does not accept or override.
+    """
+    reasons: list[str] = []
+    needs: list[str] = []
+    if not profiles._builder_class(prof):
+        reasons.append("the task bar is not met")
+        needs.append("kit")
+    fit_reasons, over = _fit(prof, env)
+    reasons.extend(fit_reasons)
+    if over:
+        needs.append("fit")
+    model, override_var = _resolved_model(name, prof, env)
+    if override_var:
+        reasons.append(f"{override_var} overrides the profile's model")
+    engine = engine_check._engine_of(prof)
+    sit, note = _assess(name, env)
+    label = ""
+    proceed = True
+    refusal = ""
+    if sit is not None:
+        proceed, label, refusal = engine_check.decide(
+            sit, intent="serve", accept=False, override=False, attached=False,
+        )
+    elif note:
+        proceed = False
+        refusal = note
+    else:
+        sit = {}
+    recipe = ""
+    if isinstance(sit, dict):
+        recipe = sit.get("recipe") or ""
+    if not recipe:
+        recipe = engine_check._recipe_of(prof, env)
+    place = _weight_place(model, env.get("A770B_MODELS"), env.get("A770B_MODEL_STORE"))
+    if place == "working":
+        weight = "ready"
+        reasons.append("weights are in a working directory")
+    elif place == "outside":
+        weight = "ready"
+        reasons.append("weights are outside every configured directory")
+    elif place == "store":
+        weight = "in storage"
+        reasons.append("weights are only in storage")
+        needs.append("weights")
+    elif _can_fetch(name, prof):
+        weight = "downloadable"
+        reasons.append("the artifact can be fetched")
+        needs.append("weights")
+    else:
+        weight = "not downloadable"
+        reasons.append("weights are absent and the artifact cannot be fetched")
+        needs.append("weights")
+    if judge is None:
+        import report
+        judge = report.ServeJudge.from_env(env)
+    opened = _opened_model(model, env)
+    block = judge.blocks({
+        "name": name,
+        "engine": engine,
+        "backend": prof.get("backend") or "vulkan",
+        "model": opened,
+        "image": prof.get("vllm_image") if isinstance(prof.get("vllm_image"), str) else "",
+        "recipe": _row_recipe(prof),
+    })
+    reasons.extend(block["reasons"])
+    # An unusable engine outranks a missing weight. The weight reason stays.
+    # report still files missing weights under weights_missing, so the row is
+    # not ready either way.
+    if block["reasons"]:
+        needs.append("engine")
+    no_image = any(
+        "is not set in" in item or "is not present locally" in item or "could not list images" in item
+        for item in block["reasons"]
+    )
+    if ("engine" in needs or no_image) and recipe and not (sit or {}).get("build"):
+        reasons.append(f"recipe {recipe} has no active build")
+    if not proceed and refusal:
+        # decide's refusal already names check, qualify, engine build and serve.
+        # A failed check must stay "check failed", not "not checked".
+        reasons.append(refusal)
+    if not profiles._builder_class(prof):
+        state = "not eligible"
+    elif over:
+        state = "does not fit"
+    elif "engine" in needs:
+        state = "needs engine"
+    elif place in ("working", "outside") and not proceed:
+        state = "needs check"
+        needs.append("check")
+    else:
+        state = weight
+    if state == "ready":
+        needs = []
+    reasons.append(_next_command(
+        state, name, prof, recipe, model, sit, blocked=list(reasons),
+        resolved=block.get("resolved") if isinstance(block, dict) else {},
+        profiles_file=env.get("A770B_PROFILES_FILE") or "",
+    ))
+    return _row(name, state, _flatten(reasons), needs, label)
+
+
+def _flatten(items: list[str]) -> list[str]:
+    found: list[str] = []
+    for item in items:
+        for line in str(item).splitlines():
+            text = line.strip()
+            if text:
+                found.append(text)
+    return found
+
+
+def menu_fields(name: str, prof: dict, env: dict, judge=None) -> dict:
+    """needs, state and fitness for one eligible menu row."""
+    row = classify_profile(name, prof, env, judge=judge)
+    return {"needs": row["needs"], "state": row["state"], "fitness": row["fitness"]}
+
+
+def env_for_menu(file_path: str, data_dir: str) -> dict:
+    """The environment a menu classification reads. The lock is the passed data dir."""
+    env = dict(os.environ)
+    if file_path:
+        env["A770B_PROFILES_FILE"] = str(file_path)
+    if data_dir:
+        env["A770B_DATA"] = data_dir
+    else:
+        env.pop("A770B_DATA", None)
+    return env
+
+
+def private_basename(path: str, card: str, mode: str, project: str) -> str:
+    """The file's base name when it is not the shipped registry, else ""."""
+    return profiles.private_registry_name(path, card, mode, project)
+
+
+def _load_profiles(path: str) -> tuple[dict, str]:
+    if not path or not Path(path).is_file():
+        return {}, ""
+    data, err = profiles._load(Path(path))
+    if err:
+        return {}, err
+    rows = data.get("profiles") if isinstance(data, dict) else None
+    if not isinstance(rows, dict):
+        return {}, f"{path} has no profiles object"
+    return rows, ""
+
+
+def _local_card_without_shipped_rows(env: dict) -> bool:
+    """True when the active card is only in the local overlay and has no shipped file."""
+    card = env.get("A770B_CARD") or ""
+    mode = env.get("A770B_CARD_MODE") or ""
+    project = env.get("A770B_PROJECT") or ""
+    if not card or not mode or not project:
+        return False
+    shipped_cards = Path(project) / "config" / "cards.json"
+    config_home = env.get("XDG_CONFIG_HOME") or None
+    try:
+        loaded = cards.load_card_set(shipped_cards, config_home=config_home)
+    except cards.CardsError:
+        return False
+    if card in loaded.shipped_ids or card not in loaded.cards:
+        return False
+    shipped = Path(project) / "config" / "registry" / f"{card}.{mode}.json"
+    return not shipped.is_file()
+
+
+def _suggestions(env: dict, already: set[str]) -> list[dict]:
+    """Shipped profiles of this mode that can be qualified on a card with no shipped rows.
+
+    A row whose recorded VRAM is over this card's known limit is left out. A missing
+    limit keeps the row and says the fit was not estimated. The state stays qualify only.
+    """
+    project = env.get("A770B_PROJECT") or ""
+    mode = env.get("A770B_CARD_MODE") or ""
+    if not project or not mode:
+        return []
+    found = []
+    registry = Path(project) / "config" / "registry"
+    for path in sorted(registry.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict) or data.get("mode") != mode:
+            continue
+        profiles_doc = data.get("profiles")
+        if not isinstance(profiles_doc, dict):
+            continue
+        source = str(data.get("card") or "")
+        for name in sorted(profiles_doc):
+            prof = profiles_doc[name]
+            if not isinstance(prof, dict) or name in already:
+                continue
+            engine = engine_check._engine_of(prof)
+            if engine not in LISTED_ENGINES:
+                continue
+            fit_reasons, over = _fit(prof, env)
+            if over:
+                continue
+            model = prof.get("model") if isinstance(prof.get("model"), str) else ""
+            reasons = [
+                "no shipped row for this card; the profile is not measured here",
+            ]
+            reasons.extend(item for item in fit_reasons if item.startswith("fit not estimated"))
+            reasons.append(_next_command("qualify only", name, prof, "", model))
+            row = _row(name, "qualify only", reasons, ["qualify"], "")
+            row["source_card"] = source
+            row["path"] = model
+            found.append(row)
+    found.sort(key=lambda item: (item.get("source_card") or "", item["name"]))
+    return found
+
+
+def _used_paths(rows: dict, env: dict) -> set[str]:
+    """Real paths of profile weights that are present. Nothing is hashed."""
+    used = set()
+    models = env.get("A770B_MODELS")
+    store = env.get("A770B_MODEL_STORE")
+    for name, prof in rows.items():
+        if not isinstance(prof, dict):
+            continue
+        model, _var = _resolved_model(name, prof, env)
+        if _weight_place(model, models, store) == "absent":
+            continue
+        try:
+            found = model_resolve.locate(model, models or "", store or "", set(), [])
+        except model_resolve.ResolveError:
+            continue
+        if found.path and os.path.exists(found.path):
+            used.add(os.path.realpath(found.path))
+    return used
+
+
+def _unprofiled(rows: dict, env: dict) -> list[dict]:
+    used = _used_paths(rows, env)
+    listed = []
+    for path in model_resolve.scan_configured(
+        env.get("A770B_MODELS"), env.get("A770B_MODEL_STORE")
+    ):
+        if _path_used(path, used):
+            continue
+        name = os.path.basename(path.rstrip(os.sep))
+        row = _row(
+            name,
+            "qualify only",
+            [
+                "no profile names this weight",
+                _next_command("qualify only", name, {}, "", path),
+            ],
+            ["qualify"],
+            "",
+        )
+        row["path"] = path
+        listed.append(row)
+    return listed
+
+
+def _path_used(path: str, used: set[str]) -> bool:
+    real = os.path.realpath(path)
+    return any(
+        real == item or real.startswith(item + os.sep) or item.startswith(real + os.sep)
+        for item in used
+    )
+
+
+def build_listing(env: dict | None = None) -> tuple[dict, str]:
+    """The listing document, and an error string when the registry cannot be read."""
+    environ = dict(os.environ if env is None else env)
+    path = environ.get("A770B_PROFILES_FILE") or ""
+    rows, err = _load_profiles(path)
+    if err:
+        return {}, err
+    card = environ.get("A770B_CARD") or ""
+    mode = environ.get("A770B_CARD_MODE") or ""
+    project = environ.get("A770B_PROJECT") or ""
+    # One walk for every locate and scan this listing does. Pop even when a
+    # row raises, so the next command does not reuse a stale tree.
+    token = model_resolve.push_listing_index(
+        environ.get("A770B_MODELS"), environ.get("A770B_MODEL_STORE"),
+    )
+    try:
+        import report
+        judge = report.ServeJudge.from_env(environ)
+        listed = [
+            classify_profile(name, prof, environ, judge=judge)
+            for name, prof in rows.items() if isinstance(prof, dict)
+        ]
+        if _local_card_without_shipped_rows(environ):
+            listed.extend(_suggestions(environ, {item["name"] for item in listed}))
+        listed.extend(_unprofiled(rows, environ))
+    finally:
+        model_resolve.pop_listing_index(token)
+    return {
+        "card": card,
+        "mode": mode,
+        "registry": path,
+        "private_registry": private_basename(path, card, mode, project),
+        "fit_rules": fit_rules(environ),
+        "rows": listed,
+    }, ""
+
+
+def render_text(doc: dict) -> str:
+    """One block: the fit rules, then each row's state and reasons."""
+    lines = [
+        f"card: {doc.get('card') or '(not set)'} · mode {doc.get('mode') or '(not set)'}",
+        f"registry: {doc.get('registry') or '(none)'}",
+    ]
+    private = doc.get("private_registry") or ""
+    if private:
+        lines.append(f"private registry: {private}")
+    lines.append(
+        "fit: llama.cpp and strata use A770B_VRAM_CAP_GIB, the cap in "
+        "harness/serve_compose.sh. Strata has no image and uses that cap. "
+        "vLLM uses 0.9 * A770B_CARD_VRAM_TOTAL. SGLang uses A770B_CARD_VRAM_TOTAL. "
+        "ram_gb_extra is compared with MemTotal from host_memory.read_meminfo. "
+        "An estimate only reports. It does not refuse this listing."
+    )
+    for row in doc.get("rows") or []:
+        lines.append(f"  {row['name']}: {row['state']}")
+        for reason in row.get("reasons") or []:
+            for line in str(reason).splitlines():
+                text = line.strip()
+                if text:
+                    lines.append(f"    - {text}")
+        label = row.get("engine_label") or ""
+        if label:
+            lines.append(f"    label: {label}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="List models for the active card and mode")
+    parser.add_argument("--json", action="store_true", help="Print the listing as JSON")
+    parser.add_argument("--can-fetch", default="", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.can_fetch:
+        # doctor asks this before it suggests fetch. Exit 0 only when fetch can plan
+        # that profile. Nothing is printed and nothing is downloaded.
+        rows, err = _load_profiles(os.environ.get("A770B_PROFILES_FILE") or "")
+        prof = rows.get(args.can_fetch) if not err else None
+        if not isinstance(prof, dict) or not _can_fetch(args.can_fetch, prof):
+            return 1
+        return 0
+    doc, err = build_listing(os.environ)
+    if err:
+        print(f"models: {err}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        print(render_text(doc))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

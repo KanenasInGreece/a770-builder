@@ -534,14 +534,15 @@ def detect_discrete_arc(pci_root, nvtop_devices=None) -> dict:
 
     The size is mem_info_vram_total, else nvtop mem_total. The PCI BAR is not read
     and is not a size. Without either size the device stays unverified. A nvtop
-    row with no bus id is used only when it is the only Intel-named row. The
-    integrated address is excluded. No sudo.
+    row with no bus id is used only when it is the only Intel-named row and no
+    Intel display device sits at the integrated address. No sudo.
     """
     root = Path(pci_root)
     devices = list(nvtop_devices or [])
     used_nvtop = set()
     verified = []
     unverified = []
+    integrated_display = False
     try:
         names = sorted(os.listdir(root))
     except OSError:
@@ -549,6 +550,14 @@ def detect_discrete_arc(pci_root, nvtop_devices=None) -> dict:
     pending = []
     for name in names:
         if name.lower() == INTEGRATED_GRAPHICS_BDF:
+            # The integrated device is not a discrete card. Its class is recorded
+            # so a lone nvtop row is not treated as this card's size.
+            vendor = _hex_file((root / name) / "vendor")
+            class_code = _hex_file((root / name) / "class")
+            if vendor == PCI_VENDOR_INTEL and class_code is not None:
+                masked = class_code & PCI_CLASS_MASK
+                if masked in (PCI_CLASS_VGA, PCI_CLASS_DISPLAY):
+                    integrated_display = True
             continue
         device = root / name
         vendor = _hex_file(device / "vendor")
@@ -590,15 +599,16 @@ def detect_discrete_arc(pci_root, nvtop_devices=None) -> dict:
         and _nvtop_bdf(item) is None
     ]
     # A row with no bus id is used only when it is the only Intel-named row
-    # among every nvtop row. Another Intel row, including an integrated
-    # "Intel Arc Graphics" row, must not supply this card's size. A row already
-    # matched by bus id must not leave its neighbour to be guessed.
+    # among every nvtop row. Another Intel row must not supply this card's size.
+    # An Intel display device at the integrated address blocks that fallback:
+    # nvtop often omits the bus id, so the leftover row would be a guess.
     intel_rows = [
         index for index, item in enumerate(devices)
         if isinstance(item, dict) and _nvtop_names_intel(item)
     ]
     lone_index = leftover[0] if len(leftover) == 1 else None
-    if not used_nvtop and len(pending) == 1 and intel_rows == [lone_index]:
+    would_lone = not used_nvtop and len(pending) == 1 and intel_rows == [lone_index]
+    if would_lone and not integrated_display:
         item = pending[0]
         verified.append({
             "bdf": item["bdf"], "pci": item["pci"],
@@ -612,7 +622,12 @@ def detect_discrete_arc(pci_root, nvtop_devices=None) -> dict:
         gib = Decimal(item["vram_bytes"]) / GIB
         text = format(gib, "f").rstrip("0").rstrip(".")
         item["vram_gib"] = text
-    return {"devices": verified, "unverified": unverified}
+    return {
+        "devices": verified,
+        "unverified": unverified,
+        "integrated_display": integrated_display,
+        "lone_row_blocked": bool(would_lone and integrated_display),
+    }
 
 
 def _gib(value, label) -> Decimal:
@@ -721,6 +736,114 @@ def _shipped_ids(project) -> set[str]:
     return set(cards)
 
 
+def _nvtop_gap(devices) -> str:
+    """Name the nvtop fields a size would need. An empty snapshot has neither."""
+    rows = [item for item in devices if isinstance(item, dict)]
+    if not rows:
+        return "nvtop supplied no rows, so there is no bus id and no mem_total."
+    parts = []
+    if not any(_nvtop_bdf(item) for item in rows):
+        parts.append("nvtop rows have no bus id.")
+    if not any(_nvtop_total(item) for item in rows):
+        parts.append("nvtop rows have no mem_total.")
+    return " ".join(parts)
+
+
+def _shipped_roles() -> dict[str, str]:
+    """Card id to the role filed in config/cards.json. A missing role is builder."""
+    path = Path(__file__).resolve().parents[1] / "config" / "cards.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    rows = doc.get("cards") if isinstance(doc, dict) else None
+    if not isinstance(rows, dict):
+        return {}
+    found = {}
+    for card_id, row in rows.items():
+        if isinstance(row, dict):
+            found[str(card_id)] = str(row.get("role") or "builder")
+    return found
+
+
+def _shipped_pci_to_card() -> dict[str, str]:
+    """PCI id to card id from the shipped cards file. A local overlay is not consulted."""
+    path = Path(__file__).resolve().parents[1] / "config" / "cards.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return {}
+    rows = doc.get("cards") if isinstance(doc, dict) else None
+    if not isinstance(rows, dict):
+        return {}
+    found = {}
+    for card_id, row in rows.items():
+        if isinstance(row, dict) and isinstance(row.get("pci"), str) and row["pci"]:
+            found[row["pci"].lower()] = str(card_id)
+    return found
+
+
+def _unverified_message(found, nvtop_devices, pci_root=None) -> str:
+    """Say which size input is missing and the next command.
+
+    A device whose PCI id is a shipped card already has a measured cap, so the
+    next command is to set A770B_CARD. propose refuses those ids. An unknown PCI
+    id still names propose. Sysfs shows the vendor, the class and the address
+    without raised privileges. It does not show the dedicated size once
+    mem_info_vram_total is absent, and a nvtop row with no bus id cannot be tied
+    to one device while the integrated display device is present. The PCI BAR
+    is not a size.
+    """
+    listed = ", ".join(found["unverified"])
+    parts = [
+        f"dedicated VRAM size was not verified for {listed}.",
+        "mem_info_vram_total is missing.",
+    ]
+    gap = _nvtop_gap(nvtop_devices)
+    if gap:
+        parts.append(gap)
+    if found.get("integrated_display"):
+        # Named whenever the device is present. A bus-id-less nvtop row is a guess
+        # once that display device exists, even when the row also lacks mem_total.
+        parts.append(
+            "an Intel display device at 0000:00:02.0 is present, "
+            "so a lone nvtop row is not used."
+        )
+    parts.append("The PCI BAR is not read and is not a size.")
+    shipped = _shipped_pci_to_card()
+    roles = _shipped_roles()
+    named = False
+    unknown = False
+    root = Path(pci_root) if pci_root else None
+    for bdf in found.get("unverified") or []:
+        if root is None:
+            unknown = True
+            continue
+        vendor = _hex_file(root / bdf / "vendor")
+        device_id = _hex_file(root / bdf / "device")
+        if vendor is None or device_id is None:
+            unknown = True
+            continue
+        card_id = shipped.get(f"{vendor:04x}:{device_id:04x}")
+        if not card_id:
+            unknown = True
+            continue
+        named = True
+        role = roles.get(card_id, "builder")
+        if role != "builder":
+            parts.append(
+                f"Next: set A770B_CARD={card_id} for {bdf} and A770B_CARD_ROLE=builder."
+            )
+        else:
+            parts.append(f"Next: set A770B_CARD={card_id} for {bdf}.")
+    if unknown or not named:
+        parts.append(
+            "Next: python3 harness/cards.py propose --card <id> --mode inference "
+            "--total-gib <GiB> --idle-gib <GiB>."
+        )
+    return " ".join(parts)
+
+
 def _cmd_detect(args) -> int:
     blob = []
     if args.nvtop_json:
@@ -752,14 +875,7 @@ def _cmd_detect(args) -> int:
     choices = found["devices"]
     if not choices:
         if found["unverified"]:
-            listed = ", ".join(found["unverified"])
-            print(
-                f"dedicated VRAM size was not verified for {listed}. "
-                "The PCI BAR is not read and is not a size. "
-                "Fix: expose mem_info_vram_total, pass an nvtop snapshot with mem_total, "
-                "or pass --total-gib to propose.",
-                file=sys.stderr,
-            )
+            print(_unverified_message(found, blob, args.pci_root), file=sys.stderr)
         else:
             print(
                 f"no discrete Arc card under {args.pci_root}. "
@@ -775,8 +891,7 @@ def _cmd_detect(args) -> int:
             if want in {item.lower() for item in found["unverified"]}:
                 print(
                     f"--card-bdf {args.card_bdf} has no verified VRAM size. "
-                    "The PCI BAR is not read and is not a size. "
-                    "Fix: pass --total-gib to propose.",
+                    + _unverified_message(found, blob, args.pci_root),
                     file=sys.stderr,
                 )
                 return 2

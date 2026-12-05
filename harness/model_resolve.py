@@ -19,6 +19,7 @@ directory of such a file is not a mount.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import os
 import re
@@ -28,6 +29,12 @@ from pathlib import Path
 
 SCAN_DEPTH = 4
 SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+# One listing walks each configured directory once. locate and scan_configured
+# reuse that walk while the token is set, and walk again when it is not, so a
+# later command still sees a file added after the previous listing.
+_LISTING_INDEX: contextvars.ContextVar = contextvars.ContextVar(
+    "listing_index", default=None,
+)
 _NO_RELABEL = frozenset({"nfs", "nfs4", "cifs", "smb3", "9p"})
 _STRATA_FIELDS = ("exe", "cwd", "tokenizer")
 
@@ -320,6 +327,117 @@ def _fallback(models: str, store: str, name: str) -> Found:
     return Found(fallback, first or None, 0, 0, name)
 
 
+class _ListingIndex:
+    """Names and model paths from one walk of the directories a listing was given."""
+
+    def __init__(self, models: str, store: str):
+        self.models = models
+        self.store = store
+        self.by_root: dict[str, list[tuple[str, str, str]]] = {}
+        self.scan_paths: list[str] = []
+
+    def add_name(self, root_real: str, path: str, rel: str) -> None:
+        self.by_root.setdefault(root_real, []).append((os.path.basename(path), path, rel))
+
+    def hits(self, root_real: str, name: str, raw: str, root_index: int) -> list[Found]:
+        found: list[Found] = []
+        seen: set[str] = set()
+        for base, path, rel in self.by_root.get(root_real, []):
+            if base != name:
+                continue
+            _add_unique(found, Found(path, raw, root_index, 1, rel), seen)
+        return found
+
+
+def _index_active(models: str, store: str) -> _ListingIndex | None:
+    index = _LISTING_INDEX.get()
+    if index is None or index.models != models or index.store != store:
+        return None
+    return index
+
+
+def _walk_for_index(root: str, index: _ListingIndex) -> None:
+    """Record name hits and the scan_tree paths in one walk.
+
+    A model directory is a scan hit and is not scanned inside, matching
+    scan_tree. The name index still descends into it, because a profile can
+    name a file that sits inside that directory.
+    """
+    root_real = os.path.realpath(root)
+    visited: set[str] = set()
+
+    def walk(directory: str, depth: int, under_model: bool) -> None:
+        if depth > SCAN_DEPTH:
+            return
+        real = os.path.realpath(directory)
+        if real in visited or not _inside(root_real, real):
+            return
+        visited.add(real)
+        try:
+            entries = sorted(os.scandir(directory), key=lambda item: item.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_symlink() and not _inside(root_real, os.path.realpath(entry.path)):
+                continue
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
+                continue
+            if is_dir:
+                try:
+                    names = os.listdir(entry.path)
+                except OSError:
+                    continue
+                model_dir = (
+                    entry.name.endswith(".strata")
+                    or "config.json" in names
+                    or any(item.endswith(".safetensors") or item.endswith(".strata") for item in names)
+                )
+                if model_dir and not under_model:
+                    index.scan_paths.append(entry.path)
+                if model_dir:
+                    # A plain directory is not a name hit. A model directory is.
+                    index.add_name(root_real, entry.path, _rel_to(root, entry.path))
+                if model_dir:
+                    walk(entry.path, depth + 1, True)
+                else:
+                    walk(entry.path, depth + 1, under_model)
+                continue
+            if not entry.is_file(follow_symlinks=True):
+                continue
+            index.add_name(root_real, entry.path, _rel_to(root, entry.path))
+            if under_model:
+                continue
+            if not (entry.name.endswith(".strata.json") or entry.name.endswith(".gguf")):
+                continue
+            match = SHARD_RE.search(entry.name)
+            if not match or int(match.group(1)) == 1:
+                index.scan_paths.append(entry.path)
+
+    walk(root, 0, False)
+
+
+def push_listing_index(models: str | None, store: str | None):
+    """Walk once. locate and scan_configured reuse it until pop_listing_index."""
+    models, store = _settings(models, store)
+    index = _ListingIndex(models, store)
+    seen: set[str] = set()
+    for _index, _kind, raw, real in iter_roots(models, store):
+        if real is None or real in seen:
+            continue
+        seen.add(real)
+        index.by_root.setdefault(real, [])
+        _walk_for_index(raw, index)
+    return _LISTING_INDEX.set(index)
+
+
+def pop_listing_index(token) -> None:
+    _LISTING_INDEX.reset(token)
+
+
 def _first_contained(models: str, store: str, name: str, notes: list[str]) -> Found | None:
     """The first directory that holds `name`, without reading a later directory.
 
@@ -347,10 +465,18 @@ def _first_contained(models: str, store: str, name: str, notes: list[str]) -> Fo
             rel = _rel_to(raw, exact) or name
             return _finish(Found(exact, raw, index, 0, rel), notes)
         if os.sep not in name:
-            found: list[Found] = []
-            _search_root(raw, index, name, found, set())
-            if found:
-                return _finish(_choose(found, set(), notes), notes)
+            cached = _index_active(models, store)
+            if cached is not None:
+                # The exact path was already missed. The index is that one walk,
+                # so a nested copy is taken from it and this root is not walked again.
+                hits = cached.hits(real, name, raw, index)
+                if hits:
+                    return _finish(_choose(hits, set(), notes), notes)
+            else:
+                found: list[Found] = []
+                _search_root(raw, index, name, found, set())
+                if found:
+                    return _finish(_choose(found, set(), notes), notes)
         index += 1
     return None
 
@@ -1031,6 +1157,9 @@ def scan_tree(root: str) -> list[str]:
 def scan_configured(models: str | None = None, store: str | None = None) -> list[str]:
     """Scan every existing working directory, then every existing storage directory."""
     models, store = _settings(models, store)
+    cached = _index_active(models, store)
+    if cached is not None:
+        return list(cached.scan_paths)
     found: list[str] = []
     seen: set[str] = set()
     for _index, _kind, raw, real in iter_roots(models, store):
