@@ -1193,6 +1193,27 @@ report_records(){ local var p m be
     )
   done
 }
+# Passed on this command only, not added to env.sh's export list. A770B_PROFILES_FILE stays unexported so a
+# child that sources env.sh in another mode resolves that mode's registry. The download directory and the
+# lock timeout are read only here. Data directory, docker and compose project are the values serve uses;
+# model_transfer.py's own docker and project defaults would miss the containers serve started. Strata state
+# is $A770B_DATA/logs/strata-instance.json, the file the Strata serve path writes.
+_model_transfer() {
+  A770B_PROFILES_FILE="${A770B_PROFILES_FILE-}" \
+  A770B_DOWNLOAD_DIR="${A770B_DOWNLOAD_DIR-}" \
+  A770B_MODELS_LOCK_TIMEOUT_S="${A770B_MODELS_LOCK_TIMEOUT_S-}" \
+  A770B_DATA="${A770B_DATA-}" \
+  A770B_MODELS="${A770B_MODELS-}" \
+  A770B_MODEL_STORE="${A770B_MODEL_STORE-}" \
+  A770B_DOCKER="${A770B_DOCKER-}" \
+  A770B_COMPOSE_PROJECT="${A770B_COMPOSE_PROJECT-}" \
+  HF_TOKEN="${HF_TOKEN-}" \
+  HUGGING_FACE_HUB_TOKEN="${HUGGING_FACE_HUB_TOKEN-}" \
+  HF_TOKEN_PATH="${HF_TOKEN_PATH-}" \
+  HF_HOME="${HF_HOME-}" \
+  HOME="${HOME-}" \
+  exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" "$@"
+}
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
   report) shift; report_records | python3 -B "$A770B_PROJECT/harness/report.py" "$@"; exit "${PIPESTATUS[1]}" ;;
@@ -1205,12 +1226,12 @@ case "${1:-}" in
   doctor) doctor ;;
   qualify) shift; exec bash "$A770B_PROJECT/harness/qualify.sh" "$@" ;;
   engine) shift; exec python3 -B "$A770B_PROJECT/harness/engine_build.py" "$@" ;;
-  fetch) shift; exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" fetch "$@" ;;
+  fetch) shift; _model_transfer fetch "$@" ;;
   swap)
     shift
     case "${1:-}" in
-      out) card_lock; exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" swap "$@" ;;
-      in) exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" swap "$@" ;;
+      out) card_lock; _model_transfer swap "$@" ;;
+      in) _model_transfer swap "$@" ;;
       *) echo "swap: in <profile|name> | out <name> --yes" >&2; exit 2 ;;
     esac ;;
   stop)
