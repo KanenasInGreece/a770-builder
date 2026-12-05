@@ -42,8 +42,10 @@ services:
       - source: "${A770B_DRM_RENDER}"
         target: "${A770B_SGLANG_RENDER_NODE}"
         permissions: "rwm"
+    # The mount is the model path, or the common ancestor inside the one configured directory
+    # when a symlink stays in that directory but leaves the model directory. nfs needs no :z here.
     volumes:
-      - "${A770B_SGLANG_MODEL_DIR}:/models/${A770B_SGLANG_MODEL_NAME}:ro"
+      - "${A770B_MODEL_MOUNT_DIR:-${A770B_SGLANG_MODEL_DIR}}:${A770B_SGLANG_MOUNT_SPEC:-/models/${A770B_SGLANG_MODEL_NAME}:ro}"
       - "${A770B_SGLANG_PACK}:/xfs:ro"
       - "${A770B_SGLANG_PLUGIN}:/opt/trellis-serve/xpu/exl3xpu/sglang_plugin.py:ro"
       - "${A770B_SGLANG_NVTIER}:/opt/trellis-serve/xpu/exl3xpu/nvtier.py:ro"

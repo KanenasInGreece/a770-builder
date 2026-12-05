@@ -75,7 +75,7 @@ When qualifying models on a card that has no rows in the registry, do not measur
 
 ## Submit a profile
 
-1. Put the GGUF in `A770B_MODELS`; `doctor` must report all ok.
+1. Put the GGUF in a directory named by `A770B_MODELS` (or `A770B_MODEL_STORE`); `doctor` must report all ok.
 2. Run `local-build.sh qualify start`, then `qualify result` and `qualify export`. Fill the exported row's `__TODO__` fields by hand. Merging the row is deliberate. Debug one rung with `harness/ladder.sh` when a result is not enough; that script is not the default.
 3. Paste the row under `profiles.<name>` in the card's own file, `config/registry/<card>.<mode>.json` — a new card's
    first row creates that file, with its top-level `card` and `mode` keys — then `python3 harness/profiles.py check`

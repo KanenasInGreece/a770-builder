@@ -104,7 +104,7 @@ command-line flag wins over a spec key, and a spec cannot lower the sandbox's fl
 `qualify` serves the model, measures it and runs the coding kit, in a job that continues after you exit. It takes the
 card for hours, so agree the timing with the user. It never adds a profile; its verdict is always `needs-review`.
 
-1. Name the model: a registry profile on any engine; or a GGUF directly under `A770B_MODELS` with `--ctx`, a tokenizer
+1. Name the model: a registry profile on any engine; or a GGUF under `A770B_MODELS` or `A770B_MODEL_STORE` with `--ctx`, a tokenizer
    (`--tokenizer` or `A770B_TOKENIZER_DIR`) and `--backend vulkan|sycl` (llama.cpp only); or, for a new model on vLLM,
    SGLang or Strata, a candidate row in a file outside the project passed with `--profiles-file`.
 2. Check the plan with `--dry-run`, then start without it. `start` prints the job id and its directory.

@@ -71,7 +71,7 @@ Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is
 |---|---|
 | `doctor` | Checks every host, envelope, card, registry and seat prerequisite (see [First checks](#first-checks)). |
 | `status` | Prints versions, server `/health`, card, VRAM, profiles, locks, active run and seat state. |
-| `report [--json]` | Prints the target card and card mode, which serving engines are usable on this host and why not, and the profiles grouped as runnable now, weights present but engine not usable, and weights not present (with the path expected), plus weights under `A770B_MODELS` that no profile names. A profile whose engine recipe belongs to another backend says that recipe was ignored and names both backends. It reads local files and local image listings only: it starts, writes and downloads nothing and takes no lock, so what only a start can show is left to `doctor` and `serve`. |
+| `report [--json]` | Prints the target card and card mode, which serving engines are usable on this host and why not, and the profiles grouped as runnable now, weights present but engine not usable, and weights not present (with the path expected), plus weights under `A770B_MODELS` or `A770B_MODEL_STORE` that no profile names. A profile whose engine recipe belongs to another backend says that recipe was ignored and names both backends. It reads local files and local image listings only: it starts, writes and downloads nothing and takes no lock, so what only a start can show is left to `doctor` and `serve`. |
 | `menu` | Prints JSON for picking a profile: `ready` (on the live backend) and `also` (needs a backend reload, with its cost) when a server is up, or the cold `slice` when none is. |
 | `profiles [--name <profile>]` | Prints the active registry, with effective `served_*` overrides, the computed `builder_class` and `comparable_with`, and warnings. |
 | `serve <profile>` | Takes the card lock, selects the envelope or managed Strata, runs the trust and budget gates, starts or switches the server, enforces the post-load VRAM limit, and writes the serve evidence. |
@@ -269,7 +269,7 @@ With no reading, a server start is refused. `A770B_ALLOW_NO_NVTOP=1` is only for
 
 ### Paths, server, key and gates
 
-- `A770B_PROJECT`, `A770B_DATA` (`$HOME/local-ai`), `A770B_SEAT`, `A770B_MODELS` (`$HOME/LLM/tested`), `A770B_HIDDEN_ROOT`, `A770B_PROFILES_FILE`, `A770B_UV_CACHE`.
+- `A770B_PROJECT`, `A770B_DATA` (`$HOME/local-ai`), `A770B_SEAT`, `A770B_MODELS` (`$HOME/LLM/tested`, one directory or a colon-separated list), `A770B_MODEL_STORE` (optional storage directories, searched after the working directories), `A770B_HIDDEN_ROOT`, `A770B_PROFILES_FILE`, `A770B_UV_CACHE`.
 - `A770B_HOST` (`127.0.0.1`), `A770B_PORT` (`7890`), `A770B_ALIAS` (`local-builder`).
 - `A770B_API_KEY_FILE` (`${XDG_CONFIG_HOME:-~/.config}/a770-builder/api.key`): created on first `serve`, mode `0600`. Delete it to rotate; the next `serve` makes a new key and restarts the server.
 - `A770B_MIN_AVAIL_MB` (default 20000) and `A770B_MIN_VRAM_MB` (default 3000): the budget gate's floors for available host memory and free VRAM. For containers the memory floor is checked before launch and is a page-cache floor, not a budget for weights held in host RAM; managed Strata checks it throughout serving. Before serving a model that keeps weights or experts in host RAM (`--n-cpu-moe`, SGLang tiers, Strata's host mirror), check free memory and keep memory-heavy work off the machine.
@@ -324,13 +324,17 @@ What `qualify export` copies from a row, and the shape of `artifact`, `engine_te
 
 ### Downloading and placing weights
 
-Each profile's file and source are in its registry row (`model`, `source`) and on [catalogue.html](catalogue.html). A GGUF quant label names only the weight encoding; activations stay at the engine's working precision unless the checkpoint quantises them. Download public weights into `A770B_MODELS`:
+Each profile's file and source are in its registry row (`model`, `source`) and on [catalogue.html](catalogue.html). A GGUF quant label names only the weight encoding; activations stay at the engine's working precision unless the checkpoint quantises them. Download public weights into a directory named by `A770B_MODELS` or `A770B_MODEL_STORE`:
 
 ```bash
 uvx --from huggingface_hub hf download <org>/<repo> [<filename>] --local-dir ~/LLM/tested
 ```
 
-For containerized llama.cpp, set `A770B_MODELS` to the directory containing the intended GGUF and use its file name in the profile; the container sees only that directory, by file name. A read-only share can be that directory. For vLLM, place the checkpoint directory beneath the mounted models root. The sandbox never mounts `A770B_MODELS`. For `bench` and the ladder, keep `tokenizer.json` or `tokenizer_config.json` beside the weights or in `A770B_TOKENIZER_DIR`.
+`A770B_MODELS` is one working directory, or several separated by colons. A single value is that same directory. A file in a subdirectory is found by its file name, four directories down, which covers `snapshots/<rev>/file`. A name that already contains a slash, such as `Qwen/Qwen3-32B`, is that path under the directory: llama.cpp passes the last component, and vLLM passes the path under the mount.
+
+The container mounts only the one configured directory that holds the model, at `/models`, not the other directories in the list. A working directory or a storage directory on a local disk is relabelled with the SELinux `:z` suffix when it is that mount. nfs, nfs4, cifs, smb3, 9p and fuse are mounted `ro` without `:z`, because those filesystems cannot relabel a file. The same `ro` is used when one of those filesystems is mounted inside the directory, so a relabel of the parent does not reach it. A symlink below the mounted directory whose target leaves that directory is refused, and the message names the fix. A symlink that is a parent of the directory is not an escape. A symlink that points at a file in another configured directory is skipped, and the copy in that directory is used. An absolute model path is still accepted. When that path, as written, is under a configured directory, that directory is the mount, and a symlink below it whose target leaves it is refused. When it is a file outside the lists, that file is the mount, read-only, with `:z` when the filesystem can relabel the file. A split GGUF mounts each shard file the same way, and the other shards are added by a compose override. The parent directory is not mounted. When it is a directory outside the lists, that directory is the mount. It is not relabelled when it is the home directory, when it contains the home directory, or when another filesystem is mounted inside it. The sandbox never mounts these directories. For `bench` and the ladder, keep `tokenizer.json` or `tokenizer_config.json` beside the weights or in `A770B_TOKENIZER_DIR`.
+
+`A770B_MODEL_SHA256` is an optional colon-separated list of 64-character sha256 hex digests. When it is set, a copy whose weight hash matches is preferred over an earlier directory. A value that is not those digests is ignored, and the message says to unset it or correct it. One bad value does not fail every lookup. `--sha256` on the resolver does the same match for that one command, and a bad `--sha256` fails that command.
 
 ### Containerized backends
 

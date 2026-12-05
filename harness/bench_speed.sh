@@ -38,13 +38,14 @@ CARD_FLASH_ATTENTION=$(printf '%s' "$CARD" | python3 -c 'import json,sys; print(
 CARD_EXTRA=$(printf '%s' "$CARD" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("extra",""))')
 
 MODEL_NAME=$(a770b_profile_var "$PROFILE" MODEL)
-MODEL=$(a770b_model_path "$MODEL_NAME")
 KV=$(a770b_profile_var "$PROFILE" KV)
 KV_V=$(a770b_profile_var "$PROFILE" KV_V); KV_V="${KV_V:-$KV}"
 # -fa: A770B_<P>_FA if env.sh (or builder.env, or the caller) prints one, else the registry's own flash_attention
 FA=$(a770b_profile_var "$PROFILE" FA); FA="${FA:-$CARD_FLASH_ATTENTION}"
 IMAGE_OPTIONS=$(a770b_profile_var "$PROFILE" IMAGE_OPTIONS)
 BACKEND=$(a770b_profile_var "$PROFILE" BACKEND)
+prepare_model_mount "$MODEL_NAME" "${BACKEND:-vulkan}" || exit $?
+MODEL=$A770B_RESOLVED_MODEL
 
 # a MoE row's --n-cpu-moe N lives in its own `extra` string (the same one serve_compose.sh appends verbatim)
 NCMOE=""
@@ -56,21 +57,21 @@ COMMON=(-ngl 99 -fa "$FA" -ctk "$KV" -ctv "$KV_V" -b "$A770B_BATCH" -ub "$A770B_
 [ -n "$NCMOE" ] && COMMON+=(--n-cpu-moe "$NCMOE")
 
 if [ "$A770B_SERVE" = compose ]; then
-  # the same argv, run as a one-shot in the full-vulkan image; the model is read at /models/<basename>
-  ARGS=(-m "/models/$(basename "$MODEL")" "${COMMON[@]}")
-  CMD_DISPLAY="bash $A770B_SERVE_SCRIPT bench -- -m /models/$(basename "$MODEL") ${COMMON[*]}   (llama-bench one-shot in the $A770B_COMPOSE_PROJECT container; the server must be down)"
+  # the same argv, run as a one-shot in the full-vulkan image; the model is the prepared in-container path
+  ARGS=(-m "$A770B_MODEL_IN_CONTAINER" "${COMMON[@]}")
+  CMD_DISPLAY="bash $A770B_SERVE_SCRIPT bench -- -m $A770B_MODEL_IN_CONTAINER ${COMMON[*]}   (llama-bench one-shot in the $A770B_COMPOSE_PROJECT container; the server must be down)"
   if [ "$DRY_RUN" = 1 ]; then
     A770B_IMAGE_OPTIONS="$IMAGE_OPTIONS" A770B_SERVED_BACKEND="${BACKEND:-vulkan}" \
-      bash "$A770B_SERVE_SCRIPT" bench --dry-run -- "${ARGS[@]}"
+      bash "$A770B_SERVE_SCRIPT" bench --host-model "$MODEL" --dry-run -- "${ARGS[@]}"
     exit 0
   fi
   compose_project_running && { echo "⛔ the compose server is up — one GPU process on the card; stop it first: bash $A770B_SERVE_SCRIPT stop" >&2; exit 2; }
-  [ -r "$MODEL" ] || { echo "⛔ model not readable: $MODEL (A770B_MODELS=$A770B_MODELS)" >&2; exit 2; }
+  [ -r "$MODEL" ] || { echo "⛔ model not readable: $MODEL (A770B_MODELS=$A770B_MODELS${A770B_MODEL_STORE:+; A770B_MODEL_STORE=$A770B_MODEL_STORE})" >&2; exit 2; }
   echo "▶ $CMD_DISPLAY"
   RAW_FILE=$(mktemp)
   trap 'rm -f "$RAW_FILE"' EXIT
   A770B_IMAGE_OPTIONS="$IMAGE_OPTIONS" A770B_SERVED_BACKEND="${BACKEND:-vulkan}" \
-    bash "$A770B_SERVE_SCRIPT" bench -- "${ARGS[@]}" > "$RAW_FILE"
+    bash "$A770B_SERVE_SCRIPT" bench --host-model "$MODEL" -- "${ARGS[@]}" > "$RAW_FILE"
   BUILD_ID="container"
 else
   BENCH_BIN="${A770B_LLAMA_BENCH:-$(dirname "$A770B_LLAMA_BIN")/llama-bench}"
@@ -89,7 +90,7 @@ else
 
   # only past this point does the script touch the GPU — a dry run never refuses
   [ -x "$BENCH_BIN" ] || { echo "⛔ llama-bench not found or not executable: $BENCH_BIN (set A770B_LLAMA_BENCH)" >&2; exit 2; }
-  [ -r "$MODEL" ] || { echo "⛔ model not readable: $MODEL (A770B_MODELS=$A770B_MODELS)" >&2; exit 2; }
+  [ -r "$MODEL" ] || { echo "⛔ model not readable: $MODEL (A770B_MODELS=$A770B_MODELS${A770B_MODEL_STORE:+; A770B_MODEL_STORE=$A770B_MODEL_STORE})" >&2; exit 2; }
 
   echo "▶ $CMD_DISPLAY"
   # The fallbacks only. llama-bench --version prints its build line and exits non-zero on this build; under set -e

@@ -543,9 +543,9 @@ PY
   [ "$strata_rc" = 1 ] || { echo "stop managed Strata before starting another builder engine" >&2; return 2; }
   _envelope_for_backend "$p"
   if [ "$A770B_SERVED_ENGINE" = "vllm" ] || [ "$A770B_SERVED_ENGINE" = "sglang" ]; then
-    [ -r "$gguf" ] || die "model not found: $gguf — put the model file or directory in A770B_MODELS ($A770B_MODELS) or set A770B_${p^^}_MODEL"
+    [ -r "$gguf" ] || die "model not found: $gguf — put the model file or directory in A770B_MODELS ($A770B_MODELS)${A770B_MODEL_STORE:+ or A770B_MODEL_STORE ($A770B_MODEL_STORE)} or set A770B_${p^^}_MODEL"
   else
-    [ -r "$gguf" ] || die "model not found: $gguf — put the GGUF in A770B_MODELS ($A770B_MODELS) or set A770B_${p^^}_MODEL"
+    [ -r "$gguf" ] || die "model not found: $gguf — put the GGUF in A770B_MODELS ($A770B_MODELS)${A770B_MODEL_STORE:+ or A770B_MODEL_STORE ($A770B_MODEL_STORE)} or set A770B_${p^^}_MODEL"
   fi
   _export_live "$p"
   LIVE_PY="$A770B_PROJECT/harness/live_backend.py"
@@ -832,7 +832,7 @@ status(){ local c cid strata_rc=0; c=$(current); version 2>&1
   else
     echo "builder card: $A770B_DEVICE ($A770B_GPU_MATCH) · mode $A770B_CARD_MODE · registry $A770B_PROFILES_FILE · VRAM used $_vram_s GiB$_vram_src · cap $A770B_VRAM_CAP_GIB"
   fi
-  if [ -n "$A770B_PROFILES" ]; then printf 'profiles:'; for p in $A770B_PROFILES; do printf ' %s = %s ctx %s ·' "$p" "$(a770b_profile_var "$p" MODEL)" "$(a770b_profile_var "$p" CTX)"; done; echo " models in $A770B_MODELS"; else empty_registry_line; fi
+  if [ -n "$A770B_PROFILES" ]; then printf 'profiles:'; for p in $A770B_PROFILES; do printf ' %s = %s ctx %s ·' "$p" "$(a770b_profile_var "$p" MODEL)" "$(a770b_profile_var "$p" CTX)"; done; echo " models in $A770B_MODELS${A770B_MODEL_STORE:+; store $A770B_MODEL_STORE}"; else empty_registry_line; fi
   echo "project $A770B_PROJECT · data $A770B_DATA · seat $A770B_SEAT"
   if ! : 9>>"$A770B_DATA/logs/local-build.lock" 2>/dev/null; then echo "run lock: unknown (cannot open $A770B_DATA/logs/local-build.lock)"; elif ( flock -n 9 ) 9>>"$A770B_DATA/logs/local-build.lock"; then echo "run lock: free"; else echo "run lock: HELD — a run, verify, serve or reset is in progress; wait for it"; fi
   if pid=$(run_pid_alive "$A770B_DATA/logs/run.pid"); then echo "run: pid $pid in progress since $(date -r "$A770B_DATA/logs/run.pid" +%H:%M:%S 2>/dev/null || echo "a moment ago") — local-build.sh stop-run ends exactly it"; else echo "run: none"; fi
@@ -1162,7 +1162,7 @@ doctor(){
 # serve uses: env.sh's profile variables, _profile_engine, select_serve_envelope and _value_for. Only the named
 # settings are written as records, and report.py prints no key or token; its process still inherits the environment.
 report_records(){ local var p m be
-  for var in A770B_CARD A770B_CARD_MODE A770B_CARD_VRAM_TOTAL A770B_VRAM_CAP_GIB A770B_MODELS A770B_PROFILES_FILE \
+  for var in A770B_CARD A770B_CARD_MODE A770B_CARD_VRAM_TOTAL A770B_VRAM_CAP_GIB A770B_MODELS A770B_MODEL_STORE A770B_PROFILES_FILE \
       A770B_DOCKER A770B_GPU_MATCH A770B_VK_DEVICE_SELECT A770B_HOST A770B_PORT A770B_FRAMEWORK_PORTS A770B_ALLOW_NO_NVTOP \
       A770B_DATA A770B_PROJECT A770B_ENGINES_FILE; do
     printf 'setting\t%s\t%s\n' "$var" "${!var:-}"

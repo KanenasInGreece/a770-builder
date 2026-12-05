@@ -359,6 +359,13 @@ def _env(tmp_path: Path, bin_=None, **overrides) -> dict:
     models.mkdir(exist_ok=True)
     (models / GGUF).write_text("dummy\n", encoding="utf-8")
     env = dict(os.environ)
+    for _name in (
+        "A770B_MODEL_STORE", "A770B_MODEL_SHA256", "A770B_MODEL_MOUNT_DIR",
+        "A770B_MODEL_VOLUME_OPTS", "A770B_SGLANG_MOUNT_AT", "A770B_SGLANG_MOUNT_SPEC",
+        "A770B_RESOLVED_MODEL",
+        "A770B_MODEL_IN_CONTAINER",
+    ):
+        env.pop(_name, None)
     env.update(
         A770B_PROJECT=str(ROOT),
         A770B_DATA=str(tmp_path / "data"),
@@ -395,6 +402,30 @@ def _env(tmp_path: Path, bin_=None, **overrides) -> dict:
 
 def _run(env, *args):
     return subprocess.run(["bash", str(SERVE), *args], capture_output=True, text=True, cwd=ROOT, env=env)
+
+
+def _record_mount_env(bin_dir: Path, log: Path) -> None:
+    """Wrap the fake docker so each call records the mount variables it received."""
+    real = bin_dir / "docker"
+    target = bin_dir / "docker.real"
+    real.rename(target)
+    wrapper = bin_dir / "docker"
+    wrapper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        f"p = Path({str(log)!r})\n"
+        "rows = json.loads(p.read_text(encoding='utf-8')) if p.exists() else []\n"
+        "rows.append({\n"
+        "    'args': sys.argv[1:],\n"
+        "    'mount': os.environ.get('A770B_MODEL_MOUNT_DIR'),\n"
+        "    'volume': os.environ.get('A770B_MODEL_VOLUME_OPTS'),\n"
+        "})\n"
+        "p.write_text(json.dumps(rows), encoding='utf-8')\n"
+        f"os.execv({str(target)!r}, [{str(target)!r}, *sys.argv[1:]])\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
 
 def _argv_lines(stdout: str):
@@ -644,6 +675,165 @@ def test_bench_is_a_one_shot_llama_bench_in_the_same_image(tmp_path):
     assert "--rm" in run[0] and "--no-deps" in run[0]
 
 
+def test_status_with_two_model_directories_passes_one_mount(tmp_path):
+    first = tmp_path / "a"
+    second = tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    bin_, _log = _fake_runtime(tmp_path, running=False)
+    recorded = tmp_path / "mount-env.json"
+    _record_mount_env(bin_, recorded)
+    done = _run(_env(tmp_path, bin_, A770B_MODELS=f"{first}:{second}"), "status")
+    assert done.returncode == 0, done.stdout + done.stderr
+    rows = json.loads(recorded.read_text(encoding="utf-8"))
+    ps = [row for row in rows if "ps" in row["args"]]
+    assert ps
+    assert ps[0]["mount"] == str(first)
+    assert ":" not in ps[0]["mount"]
+
+
+def test_bench_mounts_the_directory_that_holds_the_host_model(tmp_path):
+    first = tmp_path / "a"
+    second = tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    weight = second / "m.gguf"
+    weight.write_bytes(b"m")
+    bin_, _log = _fake_runtime(tmp_path)
+    recorded = tmp_path / "mount-env.json"
+    _record_mount_env(bin_, recorded)
+    done = _run(_env(tmp_path, bin_, A770B_MODELS=f"{first}:{second}"), "bench", "--", "-m", str(weight))
+    assert done.returncode == 0, done.stdout + done.stderr
+    rows = json.loads(recorded.read_text(encoding="utf-8"))
+    run = [row for row in rows if "run" in row["args"]]
+    assert run
+    assert run[-1]["mount"] == str(second)
+    assert ":" not in run[-1]["mount"]
+
+
+def test_start_mounts_only_the_holding_directory(tmp_path):
+    first = tmp_path / "a"
+    second = tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    (second / GGUF).write_bytes(b"gguf")
+    bin_, _log = _fake_runtime(tmp_path, running=False)
+    recorded = tmp_path / "mount-env.json"
+    _record_mount_env(bin_, recorded)
+    done = _run(_env(tmp_path, bin_, A770B_MODELS=f"{first}:{second}"), "start", GGUF, "8192")
+    assert done.returncode == 0, done.stdout + done.stderr
+    rows = json.loads(recorded.read_text(encoding="utf-8"))
+    ups = [row for row in rows if "up" in row["args"]]
+    assert ups
+    assert ups[-1]["mount"] == str(second)
+    assert ":" not in ups[-1]["mount"]
+
+
+def test_bench_records_the_volume_of_the_holding_directory(tmp_path):
+    models = tmp_path / "nfs-models"
+    models.mkdir()
+    weight = models / "m.gguf"
+    weight.write_bytes(b"m")
+    table = tmp_path / "mountinfo"
+    mounted = os.path.realpath(models)
+    table.write_text(
+        "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+        f"2 1 0:2 / {mounted} rw - nfs server:/export rw\n",
+        encoding="utf-8",
+    )
+    bin_, _log = _fake_runtime(tmp_path)
+    recorded = tmp_path / "mount-env.json"
+    _record_mount_env(bin_, recorded)
+    done = _run(
+        _env(tmp_path, bin_, A770B_MODELS=str(models), A770B_MOUNTINFO=str(table)),
+        "bench", "--", "-m", str(weight),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    rows = json.loads(recorded.read_text(encoding="utf-8"))
+    run = [row for row in rows if "run" in row["args"]]
+    assert run
+    assert run[-1]["mount"] == str(models)
+    sys.path.insert(0, str(ROOT / "harness"))
+    import model_resolve
+    text = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+    assert run[-1]["volume"] == model_resolve.volume_opts(str(models), text)
+    assert model_resolve.volume_opts(str(models), table.read_text(encoding="utf-8")) == "ro"
+
+
+def test_bench_ignores_an_inherited_resolved_model(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    secret = elsewhere / "secret.gguf"
+    secret.write_bytes(b"s")
+    bin_, _log = _fake_runtime(tmp_path)
+    recorded = tmp_path / "mount-env.json"
+    _record_mount_env(bin_, recorded)
+    env = _env(tmp_path, bin_, A770B_RESOLVED_MODEL=str(secret))
+    done = _run(env, "bench", "--", "-p", "1", "-n", "1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    rows = json.loads(recorded.read_text(encoding="utf-8"))
+    run = [row for row in rows if "run" in row["args"]]
+    assert run
+    assert run[-1]["mount"] == env["A770B_MODELS"]
+    assert run[-1]["mount"] != str(secret)
+    assert run[-1]["mount"] != str(elsewhere)
+
+
+def test_bench_host_model_is_what_bench_speed_passes(tmp_path):
+    text = (ROOT / "harness" / "bench_speed.sh").read_text(encoding="utf-8")
+    assert 'bench --host-model "$MODEL"' in text
+    first = tmp_path / "a"
+    second = tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    weight = second / "m.gguf"
+    weight.write_bytes(b"m")
+    inherited = tmp_path / "old.gguf"
+    inherited.write_bytes(b"old")
+    bin_, _log = _fake_runtime(tmp_path)
+    recorded = tmp_path / "mount-env.json"
+    _record_mount_env(bin_, recorded)
+    done = _run(
+        _env(tmp_path, bin_, A770B_MODELS=f"{first}:{second}", A770B_RESOLVED_MODEL=str(inherited)),
+        "bench", "--host-model", str(weight), "--", "-m", "/models/m.gguf",
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    rows = json.loads(recorded.read_text(encoding="utf-8"))
+    run = [row for row in rows if "run" in row["args"]]
+    assert run
+    assert run[-1]["mount"] == str(second)
+    assert str(inherited) not in run[-1]["mount"]
+
+
+def test_bench_mounts_split_shards_and_not_their_parent(tmp_path):
+    models = tmp_path / "models"
+    home = tmp_path / "home-files"
+    models.mkdir()
+    home.mkdir()
+    first = home / "weights-00001-of-00002.gguf"
+    second = home / "weights-00002-of-00002.gguf"
+    first.write_bytes(b"1")
+    second.write_bytes(b"2")
+    (home / "token").write_text("secret\n", encoding="utf-8")
+    bin_, _log = _fake_runtime(tmp_path)
+    recorded = tmp_path / "mount-env.json"
+    _record_mount_env(bin_, recorded)
+    done = _run(
+        _env(tmp_path, bin_, A770B_MODELS=str(models)),
+        "bench", "--", "-m", str(first),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    rows = json.loads(recorded.read_text(encoding="utf-8"))
+    run = [row for row in rows if "run" in row["args"]]
+    assert run
+    assert run[-1]["mount"] == str(first)
+    assert run[-1]["mount"] != str(home)
+    override = tmp_path / "data" / "logs" / "compose-shards.override.json"
+    assert any(str(override) in arg for arg in run[-1]["args"])
+    volumes = json.loads(override.read_text(encoding="utf-8"))["services"]["llama"]["volumes"]
+    assert [item["source"] for item in volumes] == [str(second)]
+
+
 def test_bench_refuses_an_image_that_still_trusts_the_compromised_root(tmp_path):
     bin_, log = _fake_runtime(tmp_path)
     env = _env(
@@ -698,7 +888,7 @@ def test_envelope_sets_the_server_entrypoint_binds_loopback_and_bakes_no_model()
     assert "${A770B_LLAMA_IMAGE}" in text
     assert "${A770B_MODEL}" not in text and "${A770B_CTX}" not in text
     # SELinux: a user-home bind mount is denied without the :z relabel suffix
-    assert "${A770B_MODELS}:/models:ro,z" in text
+    assert "${A770B_MODEL_MOUNT_DIR:-${A770B_MODELS}}:${A770B_MODEL_MOUNT_TARGET:-/models}:${A770B_MODEL_VOLUME_OPTS:-ro,z}" in text
     assert "${A770B_API_KEY_FILE}:/run/a770b/api.key:ro,z" in text
 
 
@@ -735,7 +925,7 @@ def test_sycl_envelope_sets_the_server_entrypoint_and_bakes_no_model():
     assert "127.0.0.1:${A770B_PORT}:8080" in text
     assert "${A770B_LLAMA_IMAGE}" in text
     assert "${A770B_MODEL}" not in text and "${A770B_CTX}" not in text
-    assert "${A770B_MODELS}:/models:ro,z" in text
+    assert "${A770B_MODEL_MOUNT_DIR:-${A770B_MODELS}}:${A770B_MODEL_MOUNT_TARGET:-/models}:${A770B_MODEL_VOLUME_OPTS:-ro,z}" in text
     assert "${A770B_API_KEY_FILE}:/run/a770b/api.key:ro,z" in text
 
 
@@ -845,7 +1035,7 @@ def test_vllm_envelope_sets_the_server_entrypoint_and_bakes_no_model():
     assert "${A770B_VLLM_IMAGE:-a770-builder/llm-scaler-vllm-ca:2026-10-25}" in text
     assert "52218ad85513ab6686d4c090c83c2bd8c5b02423c63aa4dabd41837fe641fe3b" in text
     assert "${A770B_MODEL}" not in text and "${A770B_CTX}" not in text
-    assert "${A770B_MODELS}:/models:ro,z" in text
+    assert "${A770B_MODEL_MOUNT_DIR:-${A770B_MODELS}}:${A770B_MODEL_MOUNT_TARGET:-/models}:${A770B_MODEL_VOLUME_OPTS:-ro,z}" in text
     assert "${A770B_API_KEY_FILE}:/run/a770b/api.key:ro,z" in text
     assert "${A770B_BY_PATH_DIR}:/dev/dri/by-path:ro" in text
 

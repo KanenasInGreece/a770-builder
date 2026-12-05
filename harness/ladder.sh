@@ -19,7 +19,7 @@
 #             [--timeout S] [--seat <path>] [--suite <suite.json>] [--reviewer <profile>] [--fresh] [--dry-run]
 #
 # <profile-or-gguf> is either a name already in the installed card's registry (config/registry/<card>.<mode>.json — every knob
-# comes from the row) or a bare GGUF (in A770B_MODELS) or an absolute path — a model with NO row yet, the case the
+# comes from the row) or a bare GGUF (in A770B_MODELS or A770B_MODEL_STORE) or an absolute path — a model with NO row yet, the case the
 # ladder exists for ("no script computes useful_ctx, grades the depth probe, fills speed.bench, or writes a
 # registry row" — an adversarial review). For a GGUF, --ctx is required; --kv/--kv-v/--extra/--timeout default the
 # way harness/run_suite.sh's own --model flow does (q8_0/q8_0/none/1500s). Rung 3 runs only when given a

@@ -43,8 +43,11 @@ services:
         permissions: "rwm"
     # the trailing `z` relabels the host source for SELinux (Fedora/RHEL): without it the container's container_t
     # cannot read a user-home file, and the API-key (and model) mount is denied. `z` = shared, not exclusive.
+    # A770B_MODEL_MOUNT_DIR is the one configured directory, or the model file when that file is
+    # outside the lists. A770B_MODEL_MOUNT_TARGET is /models, or /models/<file> for that file.
+    # A770B_MODEL_VOLUME_OPTS is ro on nfs, nfs4, cifs, smb3, 9p and fuse, and when one of those is mounted inside a directory.
     volumes:
-      - "${A770B_MODELS}:/models:ro,z"
+      - "${A770B_MODEL_MOUNT_DIR:-${A770B_MODELS}}:${A770B_MODEL_MOUNT_TARGET:-/models}:${A770B_MODEL_VOLUME_OPTS:-ro,z}"
       - "${A770B_API_KEY_FILE}:/run/a770b/api.key:ro,z"
       - "${A770B_BY_PATH_DIR}:/dev/dri/by-path:ro"
     environment:

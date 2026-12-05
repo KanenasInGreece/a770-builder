@@ -118,7 +118,8 @@ export A770B_CARD A770B_CARD_VRAM_TOTAL
 # ── where things are ─────────────────────────────────────────────────────────────────────────────────────────
 : "${A770B_DATA:=$HOME/local-ai}"                       # results/, logs/, seat/, seat-cache/ live here
 : "${A770B_SEAT:=$A770B_DATA/seat}"                     # default worktree: a plain clone of the target repo
-: "${A770B_MODELS:=$HOME/LLM/tested}"                   # where the GGUFs live (the server reads them; the sandbox never sees them)
+: "${A770B_MODELS:=$HOME/LLM/tested}"                   # working directories, colon-separated. One directory is that directory. The server reads the directory that holds the model; the sandbox never sees it.
+: "${A770B_MODEL_STORE:=}"                              # optional storage directories, colon-separated, searched after A770B_MODELS. Empty means none.
 : "${A770B_REFUSE:=}"                                   # REQUIRED: colon-separated live checkouts the seat must never touch (guard refuses to run while empty)
 # flash attention off is the Gemma 4 condition on this card (with it on, prefill collapses with position and the GPU
 # watchdog fires); without it the V cache must be f16, which the sliding window keeps small
@@ -237,7 +238,7 @@ export A770B_BUDGET_GATE_RECEIPT
 : "${A770B_SUMMARY_CORPUS:=$A770B_SEAT/**/*.py}"         # bench_model.sh's judged 17k summary rung: the SEAT's own source, never the kit's generated corpus
 : "${A770B_SERVED_BACKEND:=}"
 : "${A770B_BUDGET_MESSAGE:=budget spent, answer now}"   # the marker llama-server injects when --reasoning-budget cuts thinking off; the one string the truncation detection (bench_model.sh, depth_probe.sh) greps for, and serve_compose.sh passes it so the marker is deterministic
-export A770B_PROJECT A770B_DATA A770B_SEAT A770B_MODELS A770B_REFUSE A770B_PORT A770B_HOST A770B_ALIAS A770B_GPU_MATCH A770B_API_KEY_FILE A770B_CARD_MODE A770B_RESET_PATTERN A770B_CARD A770B_CARD_VRAM_TOTAL
+export A770B_PROJECT A770B_DATA A770B_SEAT A770B_MODELS A770B_MODEL_STORE A770B_REFUSE A770B_PORT A770B_HOST A770B_ALIAS A770B_GPU_MATCH A770B_API_KEY_FILE A770B_CARD_MODE A770B_RESET_PATTERN A770B_CARD A770B_CARD_VRAM_TOTAL
 export A770B_PROFILES
 # exported for the compose envelope's ${…} interpolation (the values this file is the single source of)
 export A770B_SERVE A770B_SERVE_SCRIPT A770B_COMPOSE_FILE A770B_COMPOSE_ENV_FILE A770B_COMPOSE_PROJECT A770B_DOCKER A770B_VK_DEVICE_SELECT A770B_ONEAPI_DEVICE_SELECTOR A770B_CONTAINER_UID A770B_CONTAINER_GID A770B_SERVED_BACKEND A770B_BUDGET_MESSAGE
@@ -245,7 +246,69 @@ export A770B_SERVE A770B_SERVE_SCRIPT A770B_COMPOSE_FILE A770B_COMPOSE_ENV_FILE 
 if [ "${A770B_DEFER_DATA_DIRS:-}" != 1 ]; then
   mkdir -p "$A770B_DATA/logs" "$A770B_DATA/results" 2>/dev/null || true
 fi
-a770b_model_path(){ case "$1" in /*) printf '%s\n' "$1";; *) printf '%s\n' "$A770B_MODELS/$1";; esac; }
+# The one resolver. A single directory still joins the name under it; a list is
+# searched by harness/model_resolve.py, which is also what the mount uses.
+a770b_model_path() {
+  local _out _status
+  _out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/model_resolve.py" path --name "$1") || _status=$?
+  if [ -n "${_status:-}" ]; then
+    return "$_status"
+  fi
+  printf '%s\n' "$_out"
+}
+# Exports the mount, the volume options and the in-container path.
+# Compose reads those variables. A symlink that leaves the chosen directory
+# is refused here, before a container is started. A file outside the configured
+# directories is the mount itself; its shards are written beside the argv override.
+prepare_model_mount() {
+  local _spec _status _key _val _engine _saw_at _py _dest
+  local -a _binds=()
+  _engine=${2:-}
+  _saw_at=0
+  _py="$(dirname "${BASH_SOURCE[0]}")/model_resolve.py"
+  unset A770B_MODEL_MOUNT_TARGET
+  _spec=$(python3 "$_py" resolve --name "$1" --engine "$_engine") || _status=$?
+  if [ -n "${_status:-}" ]; then
+    return "$_status"
+  fi
+  while IFS=$'\t' read -r _key _val; do
+    case "$_key" in
+      resolved) A770B_RESOLVED_MODEL="$_val" ;;
+      mount) A770B_MODEL_MOUNT_DIR="$_val" ;;
+      volume) A770B_MODEL_VOLUME_OPTS="$_val" ;;
+      container) A770B_MODEL_IN_CONTAINER="$_val" ;;
+      mount_target) A770B_MODEL_MOUNT_TARGET="$_val" ;;
+      bind) _binds+=("$_val") ;;
+      sglang_dir) A770B_SGLANG_MODEL_DIR="$_val" ;;
+      sglang_name) A770B_SGLANG_MODEL_NAME="$_val" ;;
+      sglang_at) A770B_SGLANG_MOUNT_SPEC="$_val"; _saw_at=1 ;;
+      note) printf '%s\n' "$_val" >&2 ;;
+      "") ;;
+      *) printf '%s\n' "model resolve returned an unknown field" >&2; return 2 ;;
+    esac
+  done <<<"$_spec"
+  export A770B_RESOLVED_MODEL A770B_MODEL_MOUNT_DIR A770B_MODEL_VOLUME_OPTS A770B_MODEL_IN_CONTAINER A770B_MODEL_MOUNT_TARGET
+  if [ -n "${A770B_DATA:-}" ]; then
+    _dest="$A770B_DATA/logs/compose-shards.override.json"
+    if [ ${#_binds[@]} -eq 0 ]; then
+      python3 "$_py" binds --out "$_dest" || return $?
+    else
+      python3 "$_py" binds --out "$_dest" -- "${_binds[@]}" || return $?
+    fi
+  fi
+  if [ "$_engine" = sglang ]; then
+    if [ -z "${A770B_SGLANG_MODEL_DIR:-}" ] || [ -z "${A770B_SGLANG_MODEL_NAME:-}" ]; then
+      printf '%s\n' "model resolve did not name the sglang mount" >&2
+      return 2
+    fi
+    export A770B_SGLANG_MODEL_DIR A770B_SGLANG_MODEL_NAME
+    if [ "$_saw_at" = 1 ]; then
+      export A770B_SGLANG_MOUNT_SPEC
+    else
+      unset A770B_SGLANG_MOUNT_SPEC
+    fi
+  fi
+}
 # a770b_profile_var <profile> <FIELD> — the value of A770B_<PROFILE>_<FIELD> (name upper-cased, - → _); empty if unset
 a770b_profile_var(){ local n; n=$(printf '%s' "$1" | tr 'a-z-' 'A-Z_'); local v="A770B_${n}_$2"; printf '%s\n' "${!v:-}"; }
 uv_run_no_project(){ UV_CACHE_DIR="$A770B_UV_CACHE" uv run --offline --no-project "$@"; }

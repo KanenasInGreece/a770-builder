@@ -108,6 +108,26 @@ def test_groups_and_expected_paths(host):
     assert missing[GEMMA]["expected"] == [str(host.models / ROWS[GEMMA]["model"])]
     assert missing[GEMMA]["override"] == "A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_MODEL"
     assert report["unprofiled_weights"] == sorted([str(checkpoint), str(spare), str(split)])
+    assert report["model_store"] == ""
+    assert " · store:" not in host.run().stdout
+
+
+def test_storage_is_scanned_and_a_partial_working_list_is_absent(host, tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    weight = store / "stored.gguf"
+    weight.write_text("weights\n", encoding="utf-8")
+    missing = tmp_path / "absent-models"
+    report = host.report(
+        A770B_MODELS=f"{host.models}:{missing}",
+        A770B_MODEL_STORE=str(store),
+    )
+    assert report["models_dir_present"] is False
+    assert report["model_store"] == str(store)
+    assert str(weight) in report["unprofiled_weights"]
+    text = host.run(A770B_MODELS=f"{host.models}:{missing}", A770B_MODEL_STORE=str(store))
+    assert text.returncode == 0, text.stderr
+    assert f" · store: {store}" in text.stdout
 
 
 def test_a_split_model_needs_every_shard(host):
