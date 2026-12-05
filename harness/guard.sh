@@ -759,6 +759,16 @@ compose_interp_exec(){
         export "$_var=$_fallback"
       fi
     done
+    # stop, ps and down do not serve a model. A colon list is not a bind source:
+    # the envelope would interpolate `/a:/b:/models` and compose would reject it.
+    # The first directory is enough for the file to parse. bench does not use
+    # this path; it resolves the directory that holds the model.
+    if [ -z "${A770B_MODEL_MOUNT_DIR:-}" ] && ! _compose_envfile_has_val "$_env_file" "A770B_MODEL_MOUNT_DIR"; then
+      _mount_fallback="${A770B_MODELS:-.}"
+      _mount_fallback="${_mount_fallback%%:*}"
+      [ -n "$_mount_fallback" ] || _mount_fallback="."
+      export A770B_MODEL_MOUNT_DIR="$_mount_fallback"
+    fi
     exec "$A770B_DOCKER" compose "$@"
   )
 }
@@ -772,7 +782,9 @@ compose_project_pids(){
   command -v "$A770B_DOCKER" >/dev/null 2>&1 || return 0
   [ -f "$A770B_COMPOSE_FILE" ] || return 0
   local id seen=" " ov="$A770B_DATA/logs/compose-argv.override.json"
+  local shard="$A770B_DATA/logs/compose-shards.override.json"
   local -a files=(-f "$A770B_COMPOSE_FILE")
+  [ -f "$shard" ] && [ ! -L "$shard" ] && files+=(-f "$shard")
   [ -f "$ov" ] && files+=(-f "$ov")
   while IFS= read -r id; do
     [ -n "$id" ] || continue

@@ -24,6 +24,7 @@ HARNESS = Path(__file__).resolve().parent
 sys.path.insert(0, str(HARNESS))
 
 import engine_state  # noqa: E402
+import model_resolve  # noqa: E402
 
 ENGINES = (("llama.cpp", "vulkan"), ("llama.cpp", "sycl"), ("vllm", "vllm"), ("sglang", "sglang"),
            ("strata", "strata"))
@@ -35,10 +36,10 @@ SGLANG_BINDS = tuple("A770B_SGLANG_" + name for name in (
     "PACK", "PLUGIN", "NVTIER", "MOE_PY", "MOE_SO", "QSA_SO", "HC", "N107QSA", "QSA_BASE", "QSA_OVERLAY", "TCACHE"))
 BACKEND_VALUES = {"vulkan": (), "sycl": (), "vllm": ("A770B_BY_PATH_DIR",),
                   "sglang": ("A770B_SGLANG_CARD_NODE", "A770B_SGLANG_RENDER_NODE") + SGLANG_BINDS}
-SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+SHARD_RE = model_resolve.SHARD_RE
 # Arguments of a prepared Strata config that name weights on disk.
 STRATA_ASSET_FLAGS = ("--native", "--model", "--pack", "--ple-gguf", "--draft-model")
-SCAN_DEPTH = 4
+SCAN_DEPTH = model_resolve.SCAN_DEPTH
 
 
 def read_records(stream):
@@ -291,38 +292,8 @@ def missing_weights(engine, model):
 
 
 def scan_weights(root):
-    """Model files and model directories under A770B_MODELS, a split GGUF counted once."""
-    found, visited = [], set()
-
-    def walk(directory, depth):
-        real = os.path.realpath(directory)
-        if real in visited or depth > SCAN_DEPTH:
-            return
-        visited.add(real)
-        try:
-            entries = sorted(os.scandir(directory), key=lambda e: e.name)
-        except OSError:
-            return
-        for entry in entries:
-            if entry.name.startswith("."):
-                continue
-            if entry.is_dir():
-                try:
-                    names = os.listdir(entry.path)
-                except OSError:
-                    continue
-                if (entry.name.endswith(".strata") or "config.json" in names
-                        or any(n.endswith(".safetensors") for n in names)):
-                    found.append(entry.path)
-                else:
-                    walk(entry.path, depth + 1)
-            elif entry.is_file() and (entry.name.endswith(".strata.json") or entry.name.endswith(".gguf")):
-                match = SHARD_RE.search(entry.name)
-                if not match or int(match.group(1)) == 1:
-                    found.append(entry.path)
-
-    walk(root, 0)
-    return found
+    """Model files and model directories under one directory, a split GGUF counted once."""
+    return model_resolve.scan_tree(root)
 
 
 def _is_used(candidate, used):
@@ -471,7 +442,8 @@ def build_report(host):
         engines.append({"engine": engine, "backend": backend, "usable": not reasons, "reasons": reasons})
 
     models = settings.get("A770B_MODELS", "")
-    present = os.path.isdir(models)
+    store = settings.get("A770B_MODEL_STORE", "")
+    present = model_resolve.working_dirs_present(models)
     return {
         "card": settings.get("A770B_CARD", ""),
         "mode": settings.get("A770B_CARD_MODE", ""),
@@ -480,10 +452,13 @@ def build_report(host):
         "registry": settings.get("A770B_PROFILES_FILE", ""),
         "note": host["note"],
         "models_dir": models,
+        "model_store": store,
         "models_dir_present": present,
         "engines": engines,
         "profiles": groups,
-        "unprofiled_weights": [p for p in scan_weights(models) if not _is_used(p, used)] if present else [],
+        "unprofiled_weights": [
+            p for p in model_resolve.scan_configured(models, store) if not _is_used(p, used)
+        ],
     }
 
 
@@ -496,7 +471,8 @@ def render_text(report):
     out = [f"card: {report['card'] or '(not set)'} · mode {report['mode']} · "
            f"VRAM {report['card_vram_gib'] or '?'} GiB · cap {report['vram_cap_gib'] or '(not set)'}",
            f"registry: {report['registry'] or '(none)'}",
-           f"models: {report['models_dir']}" + ("" if report["models_dir_present"] else " (not a directory)")]
+           f"models: {report['models_dir']}" + ("" if report["models_dir_present"] else " (not a directory)")
+           + (f" · store: {report['model_store']}" if report.get("model_store") else "")]
     if report["note"]:
         out.append(report["note"])
     out += ["", "engines"]

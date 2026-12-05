@@ -199,7 +199,7 @@ If the second command succeeds, nothing needs changing. If it fails with a permi
 
 ### SELinux (Fedora)
 
-The reference system ran with SELinux enforcing. The llama.cpp and vLLM compose files mount the models and the API key with the `z` option, which relabels those host files so that a container may read them; the SGLang file turns label separation off for its container instead. If a container is denied access to a mounted file, check the mode with `getenforce` and look for the denial in `journalctl -k` or the audit log.
+The reference system ran with SELinux enforcing. The llama.cpp and vLLM compose files mount the models and the API key with the `z` option, which relabels those host files so that a container may read them. A model directory on a local disk, including a storage directory that is the one being served, is relabelled that way. nfs, nfs4, cifs, smb3, 9p and fuse omit `z`, and so does a directory that has one of those mounts inside it. An explicit file outside the configured directories is mounted as that file, with `z` when the filesystem can relabel it. A directory that is the home directory, that contains the home directory, or that has another filesystem mounted inside it, is mounted without `z`. The SGLang file turns label separation off for its container instead. If a container is denied access to a mounted file, check the mode with `getenforce` and look for the denial in `journalctl -k` or the audit log.
 
 ## nvtop and cards without memory readings
 

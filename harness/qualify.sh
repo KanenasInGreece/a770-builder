@@ -837,6 +837,17 @@ confirm_switches() {
   "${py[@]}" confirm --job "$job" --host "$A770B_HOST" --port "$A770B_PORT" --log "$log" >/dev/null 2>&1 || true
 }
 
+# One search, the program in harness/model_resolve.py. A caller that extracts
+# this function still resolves a name, because it does not source env.sh.
+model_path() {
+  local _out _status
+  _out=$(python3 "$here/model_resolve.py" path --name "$1") || _status=$?
+  if [ -n "${_status:-}" ]; then
+    return "$_status"
+  fi
+  printf '%s\n' "$_out"
+}
+
 write_engine_evidence() {
   local pointer=$A770B_DATA/logs/serve-evidence.path dest=$job/evidence/engine-evidence.json model target ov_file
   if [ -f "$pointer" ] && [ ! -L "$pointer" ]; then
@@ -859,10 +870,7 @@ write_engine_evidence() {
   esac
   refuse_link "$dest" || return 0
   model=$(pget artifact)
-  case "$model" in
-    /*) ;;
-    *) model=$A770B_MODELS/$model ;;
-  esac
+  model=$(model_path "$model") || return 0
   ov_file=$A770B_DATA/logs/compose-argv.override.json
   if [ -f "$ov_file" ] && [ ! -L "$ov_file" ]; then
     python3 "$here/engine_evidence.py" log --engine "$engine" --log "$job/phases/engine.log" --model "$model" --override "$ov_file" --hash-cache "$A770B_DATA/model-hashes.json" --out "$dest" >/dev/null 2>&1 || true
@@ -1056,14 +1064,6 @@ start_observers() {
   TRACKER=$!
   ( trap - TERM INT EXIT; exec 7>&- 9>&-; exec python3 -I -B "$here/host_memory.py" monitor --out "$job/evidence/host-memory.jsonl" --interval 5 --owner-pid "$$" --pid-file "$job/evidence/serving.pid" ) &
   MEM=$!
-}
-
-model_path() {
-  local name=$1
-  case "$name" in
-    /*) printf '%s\n' "$name" ;;
-    *) printf '%s\n' "$A770B_MODELS/$name" ;;
-  esac
 }
 
 resolve_alias() {

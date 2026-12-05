@@ -624,10 +624,12 @@ def _parser() -> argparse.ArgumentParser:
 def _model_host_path(name: str) -> str:
     if not name:
         return ""
-    if os.path.isabs(name):
-        return name
-    models = os.environ.get("A770B_MODELS") or ""
-    return os.path.join(models, name) if models else name
+    import model_resolve
+
+    try:
+        return model_resolve.resolve_name(name)
+    except model_resolve.ResolveError as exc:
+        raise QualifyError(str(exc)) from exc
 
 
 def _directory_tokenizer(path: str) -> str | None:
@@ -1393,10 +1395,16 @@ def preflight(job: str) -> dict:
         )
     weights = "not-a-gguf"
     if plan.get("gguf"):
-        models = os.environ.get("A770B_MODELS") or ""
-        weights = os.path.join(models, os.path.basename(plan["model"]))
+        import model_resolve
+
+        try:
+            # The mount check refuses a symlink a container would follow outside
+            # the configured directory. A host-only lookup does not.
+            weights = str(model_resolve.resolve_mount(os.path.basename(plan["model"]))["resolved"])
+        except model_resolve.ResolveError as exc:
+            raise QualifyError(str(exc)) from exc
         if not os.path.isfile(weights) or os.path.islink(weights):
-            raise QualifyError(f"weights are not a regular file under the models directory")
+            raise QualifyError("weights are not a regular file under the models directory")
     report = {
         "free_gib": round(free, 3),
         "floor_gib": floor,

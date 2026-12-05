@@ -6,7 +6,7 @@
 #   serve_compose.sh start <gguf> <ctx> [extra…]   recreate the container, wait for /health, enforce the cap, sidecar
 #   serve_compose.sh stop | stop-id <full-container-id> | status | health
 #   serve_compose.sh gate                                   the trust check start and bench run; no server
-#   serve_compose.sh bench [--dry-run] -- <llama-bench args…>   one-shot llama-bench in the same image (speed rung)
+#   serve_compose.sh bench [--dry-run] [--host-model PATH] -- <llama-bench args…>   one-shot llama-bench in the same image (speed rung)
 #
 # The profile row (model, ctx, kv, extra, thinking) reaches this script through env.sh exactly as it reaches the
 # host server; the container ENVELOPE (devices, groups, MESA pin, coopmat, mounts, port, entrypoint) is
@@ -28,27 +28,84 @@ KCONTAINER="/run/a770b/api.key"        # where the envelope mounts the key, read
 
 # _compose_base <subcommand…> — base compose invocation without any runtime argv override.
 # One-shot bench uses this so it never inherits a stale serve override file.
+# Shard files outside the configured directories are extra binds. The file is
+# absent when the model is a directory mount. A symlink is not followed.
+_shard_override(){
+  local shard="$A770B_DATA/logs/compose-shards.override.json"
+  if [ -f "$shard" ] && [ ! -L "$shard" ]; then
+    printf '%s\n' "$shard"
+  fi
+}
 _compose_base(){
-  local -a envf=()
+  local -a envf=() files=(-f "$A770B_COMPOSE_FILE") shard
+  shard=$(_shard_override || true)
   [ -f "$A770B_COMPOSE_ENV_FILE" ] && envf=(--env-file "$A770B_COMPOSE_ENV_FILE")
-  "$A770B_DOCKER" compose "${envf[@]}" -p "$A770B_COMPOSE_PROJECT" -f "$A770B_COMPOSE_FILE" "$@"
+  [ -n "$shard" ] && files+=(-f "$shard")
+  "$A770B_DOCKER" compose "${envf[@]}" -p "$A770B_COMPOSE_PROJECT" "${files[@]}" "$@"
 }
 
 # _compose <global opts…> <subcommand…> — the one place the compose invocation is assembled (project, envelope,
 # optional gitignored env file, and the argv override once that file exists). A container started with both
 # files is invisible to a yaml-only ps or down.
 _compose(){
-  local -a envf=() files=(-f "$A770B_COMPOSE_FILE")
+  local -a envf=() files=(-f "$A770B_COMPOSE_FILE") shard
+  shard=$(_shard_override || true)
   [ -f "$A770B_COMPOSE_ENV_FILE" ] && envf=(--env-file "$A770B_COMPOSE_ENV_FILE")
+  [ -n "$shard" ] && files+=(-f "$shard")
   [ -f "$OVERRIDE" ] && files+=(-f "$OVERRIDE")
   "$A770B_DOCKER" compose "${envf[@]}" -p "$A770B_COMPOSE_PROJECT" "${files[@]}" "$@"
+}
+
+# _bench_prepare_mount <backend> <host-model> <llama-bench args…>
+# bench invokes compose itself. A list in A770B_MODELS is not a bind source.
+# A host path in -m / --model, or the host path passed by bench_speed.sh, is
+# resolved. An inherited A770B_RESOLVED_MODEL is not: that value belongs to
+# whatever exported it. Without a host path, the first directory keeps the
+# envelope parseable and a warning names the fix.
+_bench_prepare_mount(){
+  local prev="" arg model="" backend first host_model
+  backend="${1:-}"
+  host_model="${2:-}"
+  shift 2
+  unset A770B_RESOLVED_MODEL
+  if [ -n "$host_model" ] && [ -e "$host_model" ]; then
+    prepare_model_mount "$host_model" "$backend"
+    return $?
+  fi
+  for arg in "$@"; do
+    if [ "$prev" = "-m" ] || [ "$prev" = "--model" ]; then
+      case "$arg" in
+        /*) model="$arg" ;;
+      esac
+    fi
+    prev="$arg"
+  done
+  if [ -n "$model" ] && [ -e "$model" ]; then
+    prepare_model_mount "$model" "$backend"
+    return $?
+  fi
+  if [ -n "${A770B_MODEL_MOUNT_DIR:-}" ] && [ "${A770B_MODEL_MOUNT_DIR#*:}" = "$A770B_MODEL_MOUNT_DIR" ]; then
+    return 0
+  fi
+  first="${A770B_MODELS%%:*}"
+  [ -n "$first" ] || first="."
+  if [ -d "$first" ]; then
+    prepare_model_mount "$first" "$backend" || return $?
+  else
+    export A770B_MODEL_MOUNT_DIR="$first"
+  fi
+  if [ "${A770B_MODELS:-}" != "$first" ]; then
+    printf '%s\n' "bench has no host model path; mounted ${A770B_MODEL_MOUNT_DIR}. Pass -m with the host file, or set A770B_MODEL_MOUNT_DIR to the directory that holds the model." >&2
+  fi
 }
 
 # _compose_query <subcommand…> — read-only/teardown compose invocation (ps, down) routed
 # through compose_interp_exec so missing lock/env vars never block status or teardown.
 _compose_query(){
-  local -a envf=() files=(-f "$A770B_COMPOSE_FILE")
+  local -a envf=() files=(-f "$A770B_COMPOSE_FILE") shard
+  shard=$(_shard_override || true)
   [ -f "$A770B_COMPOSE_ENV_FILE" ] && envf=(--env-file "$A770B_COMPOSE_ENV_FILE")
+  [ -n "$shard" ] && files+=(-f "$shard")
   [ -f "$OVERRIDE" ] && files+=(-f "$OVERRIDE")
   compose_interp_exec "${envf[@]}" -p "$A770B_COMPOSE_PROJECT" "${files[@]}" "$@"
 }
@@ -938,10 +995,19 @@ case "${1:-}" in
   plan|start|signature) ;;
   bench)
     shift
-    DRY=0; [ "${1:-}" = "--dry-run" ] && { DRY=1; shift; }
-    [ "${1:-}" = "--" ] && shift
-    [ $# -gt 0 ] || { echo "usage: serve_compose.sh bench [--dry-run] -- <llama-bench args…>" >&2; exit 2; }
+    DRY=0
+    _bench_host=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --dry-run) DRY=1; shift ;;
+        --host-model) _bench_host="${2:?--host-model needs a path}"; shift 2 ;;
+        --) shift; break ;;
+        *) break ;;
+      esac
+    done
+    [ $# -gt 0 ] || { echo "usage: serve_compose.sh bench [--dry-run] [--host-model PATH] -- <llama-bench args…>" >&2; exit 2; }
     _bench_backend="${A770B_SERVED_BACKEND:-vulkan}"
+    _bench_prepare_mount "$_bench_backend" "$_bench_host" "$@" || exit $?
     _resolve_image_options "$_bench_backend" || exit 2
     _bench_env_args=()
     for _kv in "${RESOLVED_ENV_PAIRS[@]}"; do
@@ -962,25 +1028,28 @@ case "${1:-}" in
     _trust_gate
     if [ "$DRY" = 1 ]; then
       _dry_envf=()
+      _dry_files=(-f "$A770B_COMPOSE_FILE")
       [ -f "$A770B_COMPOSE_ENV_FILE" ] && _dry_envf=(--env-file "$A770B_COMPOSE_ENV_FILE")
-      _dry_cmd=("$A770B_DOCKER" compose "${_dry_envf[@]}" -p "$A770B_COMPOSE_PROJECT" -f "$A770B_COMPOSE_FILE" run --rm --no-deps "${_bench_env_args[@]}" "${_bench_ep_args[@]}" "$@")
+      _dry_shard=$(_shard_override || true)
+      [ -n "$_dry_shard" ] && _dry_files+=(-f "$_dry_shard")
+      _dry_cmd=("$A770B_DOCKER" compose "${_dry_envf[@]}" -p "$A770B_COMPOSE_PROJECT" "${_dry_files[@]}" run --rm --no-deps "${_bench_env_args[@]}" "${_bench_ep_args[@]}" "$@")
       _dry_line=$(printf '%q ' "${_dry_cmd[@]}")
       printf '%s\n' "${_dry_line% }"
       exit 0
     fi
     _compose_base run --rm --no-deps "${_bench_env_args[@]}" "${_bench_ep_args[@]}" "$@"
     exit 0;;
-  *) echo "usage: serve_compose.sh plan|start|signature <gguf> [ctx] [extra…] | gate | stop | stop-id <cid> | status | health | bench [--dry-run] -- <llama-bench args…>" >&2; exit 2;;
+  *) echo "usage: serve_compose.sh plan|start|signature <gguf> [ctx] [extra…] | gate | stop | stop-id <cid> | status | health | bench [--dry-run] [--host-model PATH] -- <llama-bench args…>" >&2; exit 2;;
 esac
 MODE="$1"
-MODEL=$(a770b_model_path "${2:?gguf}"); CTX="${3:-32768}"; shift 3 2>/dev/null || shift $#
-[ -r "$MODEL" ] || { echo "⛔ model not readable: $MODEL  (A770B_MODELS=$A770B_MODELS)" >&2; exit 2; }
-if [ "${A770B_SERVED_BACKEND:-}" = "vllm" ]; then
-  _rel="${MODEL#"${A770B_MODELS%/}"/}"
-  MODEL_IN_CONTAINER="/models/$_rel"
-else
-  MODEL_IN_CONTAINER="/models/$(basename "$MODEL")"
+prepare_model_mount "${2:?gguf}" "${A770B_SERVED_BACKEND:-}" || exit $?
+MODEL=$A770B_RESOLVED_MODEL; CTX="${3:-32768}"; shift 3 2>/dev/null || shift $#
+_model_where="A770B_MODELS=$A770B_MODELS"
+if [ -n "${A770B_MODEL_STORE:-}" ]; then
+  _model_where="$_model_where; A770B_MODEL_STORE=$A770B_MODEL_STORE"
 fi
+[ -r "$MODEL" ] || { echo "⛔ model not readable: $MODEL  ($_model_where)" >&2; exit 2; }
+MODEL_IN_CONTAINER=$A770B_MODEL_IN_CONTAINER
 
 ENTRYPOINT=""
 case "${A770B_SERVED_BACKEND:-}" in
@@ -1074,10 +1143,8 @@ fi
 # sglang checks run before any compose call. A later `down` is already docker.
 if [ "${A770B_SERVED_BACKEND:-}" = "sglang" ]; then
   _sglang_preflight
-  # The profile model is the bind. EXL3_MODEL_PATH is that same in-container path.
-  A770B_SGLANG_MODEL_NAME="$(basename "$MODEL")"
-  A770B_SGLANG_MODEL_DIR="$MODEL"
-  EXL3_MODEL_PATH="/models/${A770B_SGLANG_MODEL_NAME}"
+  # prepare_model_mount already bounded the bind. EXL3_MODEL_PATH is that in-container path.
+  EXL3_MODEL_PATH="$A770B_MODEL_IN_CONTAINER"
   export A770B_SGLANG_MODEL_NAME A770B_SGLANG_MODEL_DIR EXL3_MODEL_PATH
   export A770B_SGLANG_LAUNCHER="$A770B_PROJECT/harness/sglang_launch.py"
 fi
