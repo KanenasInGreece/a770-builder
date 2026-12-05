@@ -10,6 +10,9 @@
 #
 #   depth_probe.sh <target_tokens> [--bench <llama-bench results.json>] [--gen <N>]
 #                  [--base-url URL] [--model NAME] [--tokenize llama|openai] [--tokenizer DIR]
+#                  [--content-only] [--temperature N] [--top-p N]
+# --temperature defaults to 0 and --top-p is omitted unless passed, so existing callers stay unchanged.
+# --content-only grades the content field alone. The default still reads reasoning_content when content is empty.
 #
 # The target is REAL TOKENS, measured with the server's own tokeniser (harness/prompt_budget.py fit). The request has
 # no time limit unless the caller sets A770B_PROBE_MAX_TIME (seconds). --bench is accepted and not read.
@@ -25,6 +28,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 URL="http://$A770B_HOST:$A770B_PORT"
 want=""; GEN=320; BASE_URL=""; MODEL_NAME="local-builder"; TOKENIZE="llama"; TOKENIZER=""
+CONTENT_ONLY=0; TEMPERATURE=0; TOP_P=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --bench) : "${2:?path to a llama-bench results file}"; shift 2 ;;
@@ -33,6 +37,9 @@ while [ $# -gt 0 ]; do
     --model) MODEL_NAME="${2:?served model name}"; shift 2 ;;
     --tokenize) TOKENIZE="${2:?llama or openai}"; shift 2 ;;
     --tokenizer) TOKENIZER="${2:?tokenizer directory}"; shift 2 ;;
+    --content-only) CONTENT_ONLY=1; shift ;;
+    --temperature) TEMPERATURE="${2:?temperature}"; shift 2 ;;
+    --top-p) TOP_P="${2:?top_p}"; shift 2 ;;
     *) want="$1"; shift ;;
   esac
 done
@@ -78,10 +85,13 @@ Q='You have just read a large body of Python source. Answer three questions, eac
 1. What does the function orbital_checksum_v7 compute, step by step, and what is the default salt?
 2. Which modulus does it reduce by, and what comment does it give for that number?
 3. Name three distinct functions or classes defined in the source you read that are NOT orbital_checksum_v7, with one clause each on what they do.'
-python3 - "$T/prompt" "$Q" "$GEN" "$MODEL_NAME" > "$T/body" <<'PY'
+python3 - "$T/prompt" "$Q" "$GEN" "$MODEL_NAME" "$TEMPERATURE" "$TOP_P" > "$T/body" <<'PY'
 import json,sys
 t=open(sys.argv[1], encoding="utf-8", errors="ignore").read(); q=sys.argv[2]; gen=int(sys.argv[3])
-print(json.dumps({"model":sys.argv[4],"max_tokens":gen,"temperature":0,"messages":[{"role":"user","content":"SOURCE:\n\n"+t+"\n\nQUESTIONS:\n"+q}]}))
+body={"model":sys.argv[4],"max_tokens":gen,"temperature":float(sys.argv[5]),"messages":[{"role":"user","content":"SOURCE:\n\n"+t+"\n\nQUESTIONS:\n"+q}]}
+if sys.argv[6] != "":
+    body["top_p"]=float(sys.argv[6])
+print(json.dumps(body))
 PY
 # 0 is no limit, as curl reads it
 limit="${A770B_PROBE_MAX_TIME:-0}"
@@ -92,7 +102,7 @@ t0=$(date +%s); crc=0; R=$(a770b_curl -s --max-time "$limit" -H 'Content-Type: a
 kill $VP 2>/dev/null; wait $VP 2>/dev/null
 # counts and rates come from the module, not from a parser in this script; an unreadable reply leaves it empty
 REC=$(printf '%s' "$R" | python3 "$A770B_PROJECT/harness/engine_record.py" completion 2>/dev/null || true)
-python3 - "$R" "$((t1-t0))" "$(grep -E '^[0-9]+(\.[0-9]+)?$' "$T/vram" 2>/dev/null | sort -n | tail -1 || true)" "$(kernel_resets_since '-1min')" "$b0" "$T/prompt" "$want" "$limit" "$REC" "$crc" <<'PY'
+python3 - "$R" "$((t1-t0))" "$(grep -E '^[0-9]+(\.[0-9]+)?$' "$T/vram" 2>/dev/null | sort -n | tail -1 || true)" "$(kernel_resets_since '-1min')" "$b0" "$T/prompt" "$want" "$limit" "$REC" "$crc" "$CONTENT_ONLY" <<'PY'
 import json, os, re, sys
 
 def _num(v, unit=""):
@@ -129,7 +139,8 @@ def _rate(rec, key, spec):
         return "not measured"
 
 
-r_raw, wall, vram_max, after, before, corpus_path, want, limit, rec_raw, crc = sys.argv[1:11]
+r_raw, wall, vram_max, after, before, corpus_path, want, limit, rec_raw, crc, content_only = sys.argv[1:12]
+content_only = content_only == "1"
 try:
     rec = json.loads(rec_raw)
 except ValueError:
@@ -145,8 +156,9 @@ try:
     content = msg.get("content")
     answered = isinstance(content, str)
     answer = (content or "").strip()
-    # a server that splits the trace can leave content empty and put the reply on the reasoning channel
-    if not answer:
+    # a server that splits the trace can leave content empty and put the reply on the reasoning channel.
+    # --content-only does not copy that channel: the grade then sees the empty content.
+    if not answer and not content_only:
         rc_answer = msg.get("reasoning_content") or msg.get("reasoning") or ""
         if isinstance(rc_answer, str) and rc_answer.strip():
             answer = rc_answer.strip()

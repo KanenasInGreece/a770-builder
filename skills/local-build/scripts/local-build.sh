@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # local-build.sh — the A770 builder seat, serving the profiles of the card mode's own registry. Installed as a skill in every agent's skill dir (copies).
-#   run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]]     (no worktree = the default seat, A770B_SEAT)
+#   run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]]     (no worktree = the default seat, A770B_SEAT)
 #   verify <label|patch> [<worktree>] [--test "<cmd>"] [--timeout S]   re-run a capture's tests inside a fresh sandbox
 #   reset [<worktree>]                                          discard everything in the seat that is not committed (ignored files too)
-#   serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | stop | stop-run (end the run in progress by its own pid) | version (--version)
+#   serve <profile> [--accept-build] [--override-check] [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
 #   engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan])
+#   check <profile> [--accept-build]   load, tool call, one sandboxed edit, depth, then 8k speed (speed never fails the check)
 #   fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes
 #   Image recipes use Docker. strata is a pinned host checkout and does not.
 #   profiles [--name N]   the registry card (config/registry/<card>.<mode>.json) with the served values, for a caller choosing a profile
@@ -834,6 +835,7 @@ status(){ local c cid strata_rc=0; c=$(current); version 2>&1
     echo "builder card: $A770B_DEVICE ($A770B_GPU_MATCH) · mode $A770B_CARD_MODE · registry $A770B_PROFILES_FILE · VRAM used $_vram_s GiB$_vram_src · cap $A770B_VRAM_CAP_GIB"
   fi
   if [ -n "$A770B_PROFILES" ]; then printf 'profiles:'; for p in $A770B_PROFILES; do printf ' %s = %s ctx %s ·' "$p" "$(a770b_profile_var "$p" MODEL)" "$(a770b_profile_var "$p" CTX)"; done; echo " models in $A770B_MODELS${A770B_MODEL_STORE:+; store $A770B_MODEL_STORE}"; else empty_registry_line; fi
+  _engine_status_labels
   echo "project $A770B_PROJECT · data $A770B_DATA · seat $A770B_SEAT"
   if ! : 9>>"$A770B_DATA/logs/local-build.lock" 2>/dev/null; then echo "run lock: unknown (cannot open $A770B_DATA/logs/local-build.lock)"; elif ( flock -n 9 ) 9>>"$A770B_DATA/logs/local-build.lock"; then echo "run lock: free"; else echo "run lock: HELD — a run, verify, serve or reset is in progress; wait for it"; fi
   if pid=$(run_pid_alive "$A770B_DATA/logs/run.pid"); then echo "run: pid $pid in progress since $(date -r "$A770B_DATA/logs/run.pid" +%H:%M:%S 2>/dev/null || echo "a moment ago") — local-build.sh stop-run ends exactly it"; else echo "run: none"; fi
@@ -1193,6 +1195,137 @@ report_records(){ local var p m be
     )
   done
 }
+# _engine_gate <intent> <profile> [attached] — print the build label. Exit 2 when serve or run must not start.
+# bench calls serve() directly and is not gated. check is allowed to start so it can record the build.
+# intent measure is the serve and run commands' own --measure flag (qualify's serve, the kit reviewer, and the kit builder run). It is not an environment variable.
+_engine_gate(){
+  local intent="$1" profile="$2" attached="${3:-0}" rc=0 line
+  local -a args
+  args=(python3 -B "$A770B_PROJECT/harness/engine_check.py" gate --profile "$profile" --intent "$intent")
+  [ "${A770B_ACCEPT_BUILD:-0}" = 1 ] && args+=(--accept-build)
+  [ "${A770B_OVERRIDE_CHECK:-0}" = 1 ] && args+=(--override-check)
+  [ "$attached" = 1 ] && args+=(--attached)
+  line=$("${args[@]}") || rc=$?
+  [ -n "$line" ] && printf '%s\n' "$line"
+  return "$rc"
+}
+_engine_running_image(){
+  local cid=""
+  [ "${A770B_SERVE:-}" = compose ] || return 0
+  cid=$(_compose_container_id 2>/dev/null) || return 0
+  [ -n "$cid" ] || return 0
+  "$A770B_DOCKER" inspect -f '{{.Image}}' "$cid" 2>/dev/null || true
+}
+_engine_status_labels(){
+  local image="" line name label
+  image=$(_engine_running_image)
+  while IFS=$'\t' read -r name label; do
+    [ -n "$name" ] || continue
+    if [ "$name" = "*" ]; then
+      printf 'engine: %s\n' "$label"
+    else
+      printf 'engine: %s: %s\n' "$name" "$label"
+    fi
+  done < <(python3 -B "$A770B_PROJECT/harness/engine_check.py" labels --all --running-image "$image" 2>/dev/null || true)
+}
+# A server this check did not start is left running. The message names stop.
+_check_already_up(){
+  local strata_rc=0 cid="" health=""
+  bash "$A770B_PROJECT/harness/serve_strata.sh" id >/dev/null 2>&1 || strata_rc=$?
+  if [ "$strata_rc" = 0 ]; then
+    echo "⛔ a managed Strata server is already up — local-build.sh stop" >&2
+    return 0
+  fi
+  if [ "$strata_rc" != 1 ]; then
+    echo "⛔ managed Strata ownership could not be read — local-build.sh stop" >&2
+    return 0
+  fi
+  cid=$(_compose_container_id) || { echo "⛔ the container could not be read — local-build.sh stop" >&2; return 0; }
+  if [ -n "$cid" ]; then
+    echo "⛔ a server is already up — local-build.sh stop" >&2
+    return 0
+  fi
+  health=$(bash "$SERVE" health 2>/dev/null || true)
+  if [ "$health" = ready ]; then
+    echo "⛔ a server is already up — local-build.sh stop" >&2
+    return 0
+  fi
+  return 1
+}
+_check_stop_server(){
+  [ "${_check_started:-0}" = 1 ] || return 0
+  _check_started=0
+  local strata_rc=0
+  bash "$A770B_PROJECT/harness/serve_strata.sh" id >/dev/null 2>&1 || strata_rc=$?
+  case "$strata_rc" in
+    0) bash "$A770B_PROJECT/harness/serve_strata.sh" stop || true ;;
+    1) bash "$SERVE" stop || true ;;
+    *) echo "⛔ managed Strata ownership could not be read; not stopping a server this check did not identify. local-build.sh stop" >&2 ;;
+  esac
+}
+# A trapped signal is deferred while a foreground child runs. The step runs in its own
+# process group so INT or TERM can stop that step, then the server this check started.
+_check_step_pid=""
+_check_step_pgid=""
+_check_kill_step(){
+  local pid="${_check_step_pid:-}" pgid="${_check_step_pgid:-}" self=""
+  _check_step_pid=""
+  _check_step_pgid=""
+  self=$(ps -o pgid= -p $$ 2>/dev/null | tr -d '[:space:]' || true)
+  if [ -n "$pgid" ] && [ "$pgid" != "$self" ] && [ "$pgid" != "$$" ]; then
+    kill -TERM -- "-$pgid" 2>/dev/null || true
+  elif [ -n "$pid" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+  fi
+  if [ -n "$pid" ]; then
+    wait "$pid" 2>/dev/null || true
+  fi
+}
+_check_on_signal(){
+  local code="$1"
+  trap '' INT TERM
+  _check_kill_step
+  _check_stop_server
+  exit "$code"
+}
+_check_run(){
+  set -m
+  "$@" &
+  _check_step_pid=$!
+  _check_step_pgid=$(ps -o pgid= -p "$_check_step_pid" 2>/dev/null | tr -d '[:space:]' || true)
+  local rc=0
+  wait "$_check_step_pid" || rc=$?
+  _check_step_pid=""
+  _check_step_pgid=""
+  set +m
+  return "$rc"
+}
+_check_body(){
+  local p="$1" rc=0 vram=""
+  serve "$p" || return $?
+  vram=$(gpu_used_gib 2>/dev/null || true)
+  case "$vram" in
+    ''|unavailable) vram="" ;;
+  esac
+  python3 -B "$A770B_PROJECT/harness/engine_check.py" steps --profile "$p" --vram-used "$vram" || rc=$?
+  return "$rc"
+}
+check_profile(){
+  local p="$1" rc=0
+  python3 -B "$A770B_PROJECT/harness/engine_check.py" loopback || return $?
+  card_lock
+  _check_started=0
+  _check_step_pid=""
+  _check_step_pgid=""
+  trap _check_stop_server EXIT
+  trap '_check_on_signal 130' INT
+  trap '_check_on_signal 143' TERM
+  if _check_already_up; then return 2; fi
+  _engine_gate check "$p" || return $?
+  _check_started=1
+  _check_run _check_body "$p" || rc=$?
+  return "$rc"
+}
 # Passed on this command only, not added to env.sh's export list. A770B_PROFILES_FILE stays unexported so a
 # child that sources env.sh in another mode resolves that mode's registry. The download directory and the
 # lock timeout are read only here. Data directory, docker and compose project are the values serve uses;
@@ -1217,12 +1350,55 @@ _model_transfer() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
   report) shift; report_records | python3 -B "$A770B_PROJECT/harness/report.py" "$@"; exit "${PIPESTATUS[1]}" ;;
-  serve)  card_lock; [ -n "${2:-}" ] || { if [ -n "$A770B_PROFILES" ]; then die "serve needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }; serve "$2" ;;
+  serve)
+    shift
+    profile=""; A770B_ACCEPT_BUILD=0; A770B_OVERRIDE_CHECK=0
+    measure=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --accept-build) A770B_ACCEPT_BUILD=1 ;;
+        --override-check) A770B_OVERRIDE_CHECK=1 ;;
+        --measure) measure=1 ;;
+        --*) die "unknown arg $1" ;;
+        *) [ -z "$profile" ] || die "unknown arg $1"; profile="$1" ;;
+      esac
+      shift
+    done
+    [ -n "$profile" ] || { if [ -n "$A770B_PROFILES" ]; then die "serve needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }
+    require_profile "$profile"
+    card_lock
+    if [ "$measure" = 1 ]; then
+      _engine_gate measure "$profile" || exit $?
+    else
+      _engine_gate serve "$profile" || exit $?
+    fi
+    serve "$profile" ;;
   bench)  [ -n "${2:-}" ] || { if [ -n "$A770B_PROFILES" ]; then die "serve needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }; case "$2" in --*) die "unknown arg $2";; esac; shift; bench_profile "$@" ;;
   reset)  WT=$(guard_worktree "${2:-$A770B_SEAT}") || exit 2; seat_lock "$WT"; reset_worktree "$WT" ;;
   status) status ;;
   profiles) if [ -n "$A770B_PROFILES" ]; then shift; python3 "$A770B_PROJECT/harness/profiles.py" card --file "$A770B_PROFILES_FILE" --served "$@"; else empty_registry_line; fi ;;
-  menu) if [ -n "$A770B_PROFILES" ]; then python3 "$A770B_PROJECT/harness/profiles.py" menu --file "$A770B_PROFILES_FILE" --sidecar "$A770B_DATA/logs/live-backend.json" --pidfile "$A770B_DATA/logs/llamacpp-a770.pid"; else python3 "$A770B_PROJECT/harness/profiles.py" menu --card "${A770B_CARD:-}" --mode "$A770B_CARD_MODE"; fi ;;
+  menu)
+    if [ -n "$A770B_PROFILES" ]; then
+      _menu_image=$(_engine_running_image)
+      python3 "$A770B_PROJECT/harness/profiles.py" menu --file "$A770B_PROFILES_FILE" --sidecar "$A770B_DATA/logs/live-backend.json" --pidfile "$A770B_DATA/logs/llamacpp-a770.pid" --data-dir "$A770B_DATA" --running-image "$_menu_image"
+    else
+      python3 "$A770B_PROJECT/harness/profiles.py" menu --card "${A770B_CARD:-}" --mode "$A770B_CARD_MODE"
+    fi ;;
+  check)
+    shift
+    profile=""; A770B_ACCEPT_BUILD=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --accept-build) A770B_ACCEPT_BUILD=1 ;;
+        --override-check) die "--override-check is for serve and run" ;;
+        --*) die "unknown arg $1" ;;
+        *) [ -z "$profile" ] || die "unknown arg $1"; profile="$1" ;;
+      esac
+      shift
+    done
+    [ -n "$profile" ] || { if [ -n "$A770B_PROFILES" ]; then die "check needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }
+    require_profile "$profile"
+    check_profile "$profile" || exit $? ;;
   doctor) doctor ;;
   qualify) shift; exec bash "$A770B_PROJECT/harness/qualify.sh" "$@" ;;
   engine) shift; exec python3 -B "$A770B_PROJECT/harness/engine_build.py" "$@" ;;
@@ -1313,9 +1489,10 @@ case "${1:-}" in
   run)
     unset A770B_ATTACHED A770B_STRATA_AUTH
     shift; profile=""; timeout=""; spec=""; profile_set=0; base_url=""; served_name=""; engine=""
+    A770B_ACCEPT_BUILD=0; A770B_OVERRIDE_CHECK=0; measure=0
     # `run <brief.md>` uses the default seat; `run <worktree> <brief.md>` names one
     if [ -f "${1:-}" ] && [ ! -d "${1:-}" ]; then WT_RAW="$A770B_SEAT"; BRIEF="$1"; shift 1; else WT_RAW="${1:?worktree or brief}"; BRIEF="${2:?brief.md}"; shift 2; fi
-    while [ $# -gt 0 ]; do case "$1" in --profile) profile="${2:?profile name}"; require_profile "$profile"; profile_set=1; shift;; --timeout) timeout="${2:?seconds}"; shift;; --spec) spec="${2:?spec.json}"; shift;; --base-url) base_url="${2:?base url}"; shift;; --served-model-name) served_name="${2:?served model name}"; shift;; --engine) engine="${2:?engine}"; shift;; *) die "unknown arg $1";; esac; shift; done
+    while [ $# -gt 0 ]; do case "$1" in --profile) profile="${2:?profile name}"; require_profile "$profile"; profile_set=1; shift;; --timeout) timeout="${2:?seconds}"; shift;; --spec) spec="${2:?spec.json}"; shift;; --base-url) base_url="${2:?base url}"; shift;; --served-model-name) served_name="${2:?served model name}"; shift;; --engine) engine="${2:?engine}"; shift;; --accept-build) A770B_ACCEPT_BUILD=1;; --override-check) A770B_OVERRIDE_CHECK=1;; --measure) measure=1;; *) die "unknown arg $1";; esac; shift; done
     if [ -n "$base_url" ] || [ -n "$served_name" ]; then
       [ -n "$base_url" ] && [ -n "$served_name" ] || die "--base-url and --served-model-name are required together"
     fi
@@ -1338,6 +1515,15 @@ case "${1:-}" in
       [ -n "$timeout" ] || [ "$spec_timeout" = "-" ] || timeout="$spec_timeout"
     fi
     [ -n "$profile" ] || { if [ -n "$A770B_PROFILES" ]; then die "no profile: pass --profile <name> (there is no default profile) or set \"profile\" in the specification — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }
+    # Before OpenCode is fetched: a refused build must not download a client.
+    # --measure is the same intent as serve --measure. An attachment still proceeds.
+    gate_intent=run
+    [ "$measure" = 1 ] && gate_intent=measure
+    if [ -n "$base_url" ]; then
+      _engine_gate "$gate_intent" "$profile" 1 || exit $?
+    else
+      _engine_gate "$gate_intent" "$profile" || exit $?
+    fi
     # A spec with no fit is a measurement and is allowed. A spec with fit must clear the profile's
     # measured_tasks entry for fit.task. The refusal names the failed check. This is before the run lock
     # and before any server starts.
@@ -1408,7 +1594,8 @@ PY
     [ -f "$BL" ] || die "build log path missing — capture skipped"
     _metrics_snapshot "$A770B_DATA/results/$label.metrics-after.prom"
     _stage_counters "$label"
-    A770B_SPEC="$SPEC_SNAP" bash "$CAPTURE" "$label" "$WT" "$BL" | tail -2; crc=${PIPESTATUS[0]}
+    A770B_RUNNING_IMAGE=$(_engine_running_image)
+    PROFILE="$profile" A770B_SPEC="$SPEC_SNAP" A770B_RUNNING_IMAGE="$A770B_RUNNING_IMAGE" bash "$CAPTURE" "$label" "$WT" "$BL" | tail -2; crc=${PIPESTATUS[0]}
     [ "$crc" = 0 ] || { echo "⛔ the capture failed (exit $crc) and the seat was NOT reset: read $A770B_DATA/results/$label.task.md, then run: local-build.sh reset $WT" >&2; exit "$crc"; }
     echo "▶ capture: $A770B_DATA/results/$label.task.md — review it before merging; the worktree has been reset to clean."
     if [ "$brc" -ge 128 ] 2>/dev/null && [ "$brc" -le 159 ] 2>/dev/null; then
@@ -1927,6 +2114,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | version | check-update" >&2; exit 2 ;;
 esac
 fi

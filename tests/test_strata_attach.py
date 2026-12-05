@@ -678,7 +678,7 @@ def test_run_suite_forwards_engine_strata_in_the_attach_path(tmp_path):
                         str(tmp_path / "seat"), "--stages", "s1-frontend", "--dry-run"],
                        capture_output=True, text=True, env=env, cwd=ROOT)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "--profile candidate --base-url http://127.0.0.1:9/v1 --served-model-name qwen-candidate --engine strata" in r.stdout
+    assert "--profile candidate --measure --base-url http://127.0.0.1:9/v1 --served-model-name qwen-candidate --engine strata" in r.stdout
     assert "verify <label>" in r.stdout
 
 

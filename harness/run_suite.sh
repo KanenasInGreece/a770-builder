@@ -1338,7 +1338,7 @@ review_stage(){
   if ! bash "$LOCAL_BUILD" stop >/dev/null 2>&1; then
     echo "⚠ builder stop failed before reviewer $REVIEWER — no score" >&2; echo null; return 0
   fi
-  if ! bash "$LOCAL_BUILD" serve "$REVIEWER" >/dev/null 2>&1; then
+  if ! bash "$LOCAL_BUILD" serve "$REVIEWER" --measure >/dev/null 2>&1; then
     echo "⚠ reviewer profile $REVIEWER did not start — no score" >&2; echo null; return 0
   fi
   body=$(python3 - "$rubric" "$artefact" <<'PY'
@@ -1414,15 +1414,15 @@ process_task(){
       echo "[dry-run] $id: export seat (paste: ${SEAT_STATE[*]:-none}) -> git commit -m \"kit seat for $id\""
     fi
     if [ ${#RUN_ATTACH[@]} -gt 0 ]; then
-      echo "[dry-run] $id: $LOCAL_BUILD run $WT $briefpath --spec $specpath --profile $PROFILE ${RUN_ATTACH[*]}"
+      echo "[dry-run] $id: $LOCAL_BUILD run $WT $briefpath --spec $specpath --profile $PROFILE --measure ${RUN_ATTACH[*]}"
     else
-      echo "[dry-run] $id: $LOCAL_BUILD run $WT $briefpath --spec $specpath --profile $PROFILE"
+      echo "[dry-run] $id: $LOCAL_BUILD run $WT $briefpath --spec $specpath --profile $PROFILE --measure"
     fi
     if [ -n "$S_WORKING_CMD" ]; then echo "[dry-run] $id: A770B_HIDDEN_ROOT=$HIDDEN_ROOT $LOCAL_BUILD verify <label> $WT --test \"$S_WORKING_CMD\""
     else echo "[dry-run] $id: A770B_HIDDEN_ROOT=$HIDDEN_ROOT $LOCAL_BUILD verify <label> $WT"; fi
     [ -n "$S_CONFORMANCE_CMD" ] && echo "[dry-run] $id: $LOCAL_BUILD verify <label>.conformance $WT --test \"$S_CONFORMANCE_CMD\" (no spec beside it, so no hidden tests ride along)"
     if [ -n "$REVIEWER" ] && [ -n "$S_RUBRIC" ]; then
-      echo "[dry-run] $id: $LOCAL_BUILD stop; $LOCAL_BUILD serve $REVIEWER; POST /v1/chat/completions with $(resolve "$S_RUBRIC") and the patch"
+      echo "[dry-run] $id: $LOCAL_BUILD stop; $LOCAL_BUILD serve $REVIEWER --measure; POST /v1/chat/completions with $(resolve "$S_RUBRIC") and the patch"
     fi
     return 0
   fi
@@ -1440,7 +1440,8 @@ process_task(){
   rm -f -- "$HOST_PID_WARNED"
   suite_publish_serving_pid "" || suite_warn_publish
   suite_start_serving_pid_watcher
-  run_out=$(bash "$LOCAL_BUILD" run "$WT" "$briefpath" --spec "$specpath" --profile "$PROFILE" "${RUN_ATTACH[@]}" 2>&1); rrc=$?
+  # The builder stage measures. --measure is the same intent as serve --measure.
+  run_out=$(bash "$LOCAL_BUILD" run "$WT" "$briefpath" --spec "$specpath" --profile "$PROFILE" --measure "${RUN_ATTACH[@]}" 2>&1); rrc=$?
   kill -TERM "$HOST_PID_WATCH_PID" 2>/dev/null || true
   wait "$HOST_PID_WATCH_PID" 2>/dev/null || true
   HOST_PID_WATCH_PID=""

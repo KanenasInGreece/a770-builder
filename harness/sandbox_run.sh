@@ -74,6 +74,28 @@ fi
 unset A770B_PDEATH_PARENT A770B_PDEATH_ARMED_PID || true
 . "$(dirname "$0")/env.sh"
 . "$(dirname "$0")/guard.sh"
+# The check's one-file test. No OpenCode, no download, no network, and only that directory is writable.
+# The default path below is unchanged, including its OpenCode fetch.
+if [ "${1:-}" = "--code-only" ]; then
+  CODE_DIR="${2:?directory}"
+  shift 2
+  [ "${1:-}" = "--" ] && shift
+  [ $# -gt 0 ] || { echo "⛔ sandbox: --code-only needs a command" >&2; exit 2; }
+  CODE_DIR=$(guard_path_policy "$CODE_DIR")
+  [ -d "$CODE_DIR" ] || { echo "⛔ sandbox: directory missing $CODE_DIR" >&2; exit 2; }
+  for t in bwrap setpriv; do command -v "$t" >/dev/null || { echo "⛔ sandbox: $t not installed" >&2; exit 2; }; done
+  exec bwrap \
+    --ro-bind /usr /usr --ro-bind /etc /etc \
+    --symlink usr/lib64 /lib64 --symlink usr/lib /lib --symlink usr/bin /bin --symlink usr/sbin /sbin \
+    --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run \
+    --bind "$CODE_DIR" "$CODE_DIR" \
+    --unshare-pid --unshare-uts --unshare-ipc --unshare-net --die-with-parent --new-session \
+    --clearenv \
+    --setenv PATH /usr/bin:/bin \
+    --setenv LANG C.UTF-8 \
+    --chdir "$CODE_DIR" \
+    "$@"
+fi
 WT="${1:?worktree}"; CFG="${2:?profile config}"; shift 2; [ "${1:-}" = "--" ] && shift
 WT=$(guard_path_policy "$WT")
 [ -d "$WT" ] || { echo "⛔ sandbox: worktree missing $WT" >&2; exit 2; }

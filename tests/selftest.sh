@@ -443,14 +443,14 @@ if [ -f "$t/ku3-seat/.gitignore" ] && grep -qx 'CMakeFiles/' "$t/ku3-seat/.gitig
 else
   echo "FAIL suite: $t/ku3-seat has no .gitignore, or it is missing an expected pattern"; fail=1
 fi
-# the fake local-build.sh's own argv, recorded per call: a "run ... --spec ... --profile qwen35-9b-q4km-vulkan" line and a
-# "verify fake-<id>" line per stage, in order, and no reviewer step (stop/serve) since --reviewer was not given
+# the fake local-build.sh's own argv, recorded per call: a "run ... --spec ... --profile qwen35-9b-q4km-vulkan --measure"
+# line and a "verify fake-<id>" line per stage, in order, and no reviewer step (stop/serve) since --reviewer was not given
 if [ -f "$ku3/argv.log" ] && python3 - "$ku3/argv.log" <<'PY'
 import re, sys
 lines = [l for l in open(sys.argv[1]).read().splitlines() if l.strip()]
 ids = ["s0-pass", "s1-fail", "s2-note", "ref-cpp-example"]
 assert len(lines) == 2 * len(ids), lines
-run_re = re.compile(r"^run \S+ \S+ --spec \S+ --profile qwen35-9b-q4km-vulkan$")
+run_re = re.compile(r"^run \S+ \S+ --spec \S+ --profile qwen35-9b-q4km-vulkan --measure$")
 for i, id_ in enumerate(ids):
     run_line, verify_line = lines[2 * i], lines[2 * i + 1]
     assert run_re.match(run_line), (id_, run_line)
@@ -1837,7 +1837,7 @@ then echo "ok   I5: run_suite.sh --model --dry-run still runs for a card with no
 else echo "FAIL I5: run_suite.sh --model --dry-run did not run with no registry"; printf '%s\n' "$rs_noreg" | tail -10; fail=1
 fi
 rs_att=$(A770B_PROJECT="$here" A770B_REFUSE=/nonexistent A770B_DATA="$t/rs-att-data" bash "$here/harness/run_suite.sh" --base-url http://127.0.0.1:9/v1 --served-model-name my-served --ctx 8192 "$t/rs-att-seat" --dry-run 2>&1)
-if printf '%s\n' "$rs_att" | grep -q "no weight file" && printf '%s\n' "$rs_att" | grep -q -- '--profile candidate --base-url http://127.0.0.1:9/v1 --served-model-name my-served' \
+if printf '%s\n' "$rs_att" | grep -q "no weight file" && printf '%s\n' "$rs_att" | grep -q -- '--profile candidate --measure --base-url http://127.0.0.1:9/v1 --served-model-name my-served' \
   && ! printf '%s\n' "$rs_att" | grep -q '\.gguf'
 then echo "ok   run_suite: --base-url/--served-model-name builds candidate with --ctx and forwards both flags, without a weight file"
 else echo "FAIL run_suite: attach dry-run did not forward the flags or named a weight file"; printf '%s\n' "$rs_att" | head -20; fail=1

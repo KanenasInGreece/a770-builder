@@ -1742,6 +1742,7 @@ def cmd_menu(args) -> int:
         if over:
             out["presented_due_to"] = "operator_override"
             out["override"] = over
+        _annotate_menu(args, out, profiles)
         print(json.dumps(out, indent=2))
         return 0
 
@@ -1780,8 +1781,24 @@ def cmd_menu(args) -> int:
     if over:
         out["presented_due_to"] = "operator_override"
         out["override"] = over
+    _annotate_menu(args, out, profiles)
     print(json.dumps(out, indent=2))
     return 0
+
+
+def _annotate_menu(args, out: dict, profiles: dict) -> None:
+    """Add a build label when --data-dir is set. An empty label adds no key."""
+    data_dir = getattr(args, "data_dir", "") or ""
+    if not data_dir:
+        return
+    import engine_check
+    engine_check.annotate_menu(
+        out,
+        profiles,
+        data_dir=data_dir,
+        running_image=getattr(args, "running_image", "") or "",
+        strata_commit=getattr(args, "strata_commit", "") or "",
+    )
 
 
 def _short_model_name(model: str) -> str:
@@ -1965,6 +1982,9 @@ def main() -> int:
     menu_parser.add_argument("--pidfile", help="Path to the server pidfile")
     menu_parser.add_argument("--card", help="The installed card, for the empty menu when it has no registry")
     menu_parser.add_argument("--mode", help="The card mode, for the empty menu when the card has no registry")
+    menu_parser.add_argument("--data-dir", default="", help="Data directory whose engines.lock.json supplies build labels")
+    menu_parser.add_argument("--running-image", default="", help="Image id of the server that is up, for the label")
+    menu_parser.add_argument("--strata-commit", default="", help="Commit of a running Strata checkout, for the label")
 
     empty_parser = subparsers.add_parser(
         "empty-line",

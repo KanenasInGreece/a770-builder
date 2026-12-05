@@ -842,15 +842,16 @@ def test_local_build_doctor_and_serve_image_matching_via_lock(tmp_path):
     )
 
     recipes = engine_state.known_recipes()
+    # The row was measured on b10805. This test is the image match, so the lock uses that build.
     engine_state.update_lock(
         env["A770B_DATA"],
         lambda doc: {
             **doc,
             "recipes": {
                 "llama-vulkan": {
-                    "active_build": "b1",
+                    "active_build": "b10805",
                     "builds": {
-                        "b1": {
+                        "b10805": {
                             "channel": "latest",
                             "built_at": "2026-12-01T00:00:00Z",
                             "ca_refreshed": True,
