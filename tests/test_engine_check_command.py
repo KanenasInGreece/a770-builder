@@ -550,8 +550,16 @@ def test_no_engine_state_serves_as_before(tmp_path):
 
 
 def test_a_legacy_pin_is_labelled_and_not_gated(tmp_path):
+    """The label reads the sibling serve reads, not an earlier A770B_COMPOSE_ENV_FILE."""
     pin = f"A770B_LLAMA_IMAGE=example.invalid/llama@{OTHER}\n"
-    box = _layout(tmp_path, lock=None, compose=pin)
+    box = _layout(tmp_path, lock=None, compose="")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "harness").symlink_to(ROOT / "harness", target_is_directory=True)
+    (project / "config").symlink_to(ROOT / "config", target_is_directory=True)
+    (project / "compose").mkdir()
+    (project / "compose" / "a770-vulkan.env").write_text(pin, encoding="utf-8")
+    box["env"]["A770B_PROJECT"] = str(project)
     try:
         done = _run(box["env"], "serve", PROFILE)
         assert done.returncode == 0, done.stdout + done.stderr

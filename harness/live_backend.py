@@ -16,6 +16,7 @@ Usage:
   live_backend.py write  --path P --card C --backend B --mode M --model F --profile N --pid PID
   live_backend.py clear  --path P
   live_backend.py read   --path P --pidfile F
+  live_backend.py peek   --path P --pidfile F
   live_backend.py reload-blocked [--lock-held] [--run-pid-alive]
   live_backend.py reload-sentence --backend B --model F
   live_backend.py remote-cannot-switch --host H
@@ -105,6 +106,25 @@ def read(path, pidfile):
         return None
     if record["pid"] != live or not _alive(live):
         clear(path)
+        return None
+    return {k: record[k] for k in KEYS}
+
+
+def peek(path, pidfile):
+    """The sidecar object, or None, without unlinking.
+
+    menu only reads what is up. A stale sidecar is left for the command that
+    owns the server, which uses read and clears it.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            record = json.load(fh)
+        _validate(record)
+        with open(pidfile, encoding="utf-8") as fh:
+            live = int(fh.read().strip())
+    except (OSError, ValueError, TypeError):
+        return None
+    if record["pid"] != live or not _alive(live):
         return None
     return {k: record[k] for k in KEYS}
 

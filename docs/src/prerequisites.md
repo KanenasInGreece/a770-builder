@@ -217,5 +217,5 @@ bash harness/warm_cache.sh
 bash tests/kit_selftest.sh
 ```
 
-- `doctor` prints one `ok`, `WARN` or `MISSING` line per check and exits `1` if anything is missing. It does not check `setpriv`, the kit's compilers and Node, whether `bwrap` can create namespaces, lingering or kernel-log access.
+- `doctor` prints one `ok`, `WARN`, `MISSING` or `info` line per check. A host gap exits `1` and says `host not configured`. A profile whose weights are not downloaded is an `info` line and does not fail the command. It does not check `setpriv`, the kit's compilers and Node, whether `bwrap` can create namespaces, lingering or kernel-log access.
 - The kit self-test runs the kit's graders inside the real sandbox, without a model server. It checks the toolchain (`node`, `cmake`, `make`, `g++`, `ctest`) and the graders. A line starting `skip:` means it did not run, even though it exits `0`.

@@ -118,13 +118,15 @@ def test_menu_no_sidecar_is_cold_full_slice(tmp_path):
     names = [row["name"] for row in payload["slice"]]
     assert "qwen35-9b-q4km-vulkan" in names
     assert "qwen35-9b-q4km-sycl" in names
-    assert names == list(data["profiles"].keys())
+    assert "gemma4-8b-e4b-q4km-vulkan" not in names
+    assert names == [name for name in data["profiles"] if name != "gemma4-8b-e4b-q4km-vulkan"]
     for row in payload["slice"]:
         assert set(row) == {
             "name", "card", "backend", "mode", "model",
             "ctx", "useful_ctx", "decode_tps_8k", "use_for",
-            "operator_override",
+            "operator_override", "needs", "state", "fitness",
         }
+        assert row["fitness"] == {"reading": "not measured", "drafting": "not measured"}
 
 
 def test_menu_live_vulkan_ready_and_sycl_also(tmp_path, live_pid):

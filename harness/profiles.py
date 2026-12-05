@@ -74,7 +74,7 @@ if _HARNESS_DIR not in sys.path:
 
 import cards
 import compose_override
-from live_backend import read
+from live_backend import peek
 
 try:
     import engine_state
@@ -1619,6 +1619,27 @@ def _builder_class(prof: dict) -> bool:
     return isinstance(task_t1, str) and bool(TASK_T1_PASS_RE.match(task_t1.strip()))
 
 
+def private_registry_name(path: str, card: str, mode: str, project: str) -> str:
+    """The file's base name when it is not the shipped registry for that card and mode.
+
+    A copied harness can announce a private file without the listing module.
+    """
+    if not path:
+        return ""
+    try:
+        resolved = Path(path).resolve()
+    except OSError:
+        return Path(path).name
+    if project and card and mode:
+        shipped = Path(project) / "config" / "registry" / f"{card}.{mode}.json"
+        try:
+            if resolved == shipped.resolve():
+                return ""
+        except OSError:
+            pass
+    return resolved.name
+
+
 def cmd_card(args) -> int:
     if args.file is None:
         print("profiles: card needs --file", file=sys.stderr)
@@ -1631,6 +1652,14 @@ def cmd_card(args) -> int:
 
     data["mode"] = data.get("mode")
     data["registry"] = str(path.resolve())
+    private = private_registry_name(
+        str(path),
+        str(data.get("card") or ""),
+        str(data.get("mode") or ""),
+        os.environ.get("A770B_PROJECT") or str(PROJECT_ROOT),
+    )
+    if private:
+        data["private_registry"] = private
 
     profiles = data.get("profiles", {})
     for name, prof in profiles.items():
@@ -1679,6 +1708,8 @@ def cmd_card(args) -> int:
         out["mode"] = data["mode"]
         out["registry"] = data["registry"]
         out["warnings"] = warnings_by_profile.get(args.name, [])
+        if data.get("private_registry"):
+            out["private_registry"] = data["private_registry"]
         print(json.dumps(out, indent=2))
         return 0
 
@@ -1704,9 +1735,104 @@ def _menu_row(name: str, prof: dict) -> dict:
     }
 
 
+def _menu_listing(args, out: dict, profiles_doc: dict, card: str, mode: str) -> None:
+    """Add needs, state and fitness. Only the passed rows are eligible."""
+    import model_list
+    import report
+    env = model_list.env_for_menu(getattr(args, "file", "") or "", getattr(args, "data_dir", "") or "")
+    judge = report.ServeJudge.from_env(env)
+    rows = out["slice"] if out.get("state") == "cold" else (out.get("ready") or []) + (out.get("also") or [])
+    for row in rows:
+        prof = profiles_doc.get(row["name"])
+        if not isinstance(prof, dict):
+            continue
+        fields = model_list.menu_fields(row["name"], prof, env, judge)
+        row["needs"] = fields["needs"]
+        row["state"] = fields["state"]
+        row["fitness"] = fields["fitness"]
+    private = private_registry_name(
+        getattr(args, "file", "") or "",
+        card,
+        mode,
+        os.environ.get("A770B_PROJECT") or str(PROJECT_ROOT),
+    )
+    if private:
+        out["private_registry"] = private
+
+
+def _menu_loaded(args, data: dict, live) -> dict:
+    """Cold eligible slice, or ready/also for the live server.
+
+    A profile that is loaded but does not clear the task bar stays in the list
+    and is labelled. The cold slice stays eligible only: nothing is loaded then.
+    """
+    profiles = data["profiles"]
+    eligible = {
+        name: prof for name, prof in profiles.items() if _builder_class(prof)
+    }
+    shown = dict(eligible)
+    if live is not None:
+        loaded_name = live.get("profile")
+        loaded = profiles.get(loaded_name)
+        if isinstance(loaded, dict) and loaded_name not in shown:
+            shown[loaded_name] = loaded
+
+    if live is None:
+        out = {
+            "state": "cold",
+            "ready": [],
+            "also": [],
+            "slice": [_menu_row(name, prof) for name, prof in eligible.items()],
+        }
+    else:
+        ready = []
+        also = []
+        for name, prof in shown.items():
+            if prof.get("card") != live["card"] or prof.get("mode") != live["mode"]:
+                continue
+            row = _menu_row(name, prof)
+            if not _builder_class(prof):
+                row["label"] = "loaded, not eligible"
+            if prof.get("backend") == live["backend"]:
+                ready.append(row)
+            else:
+                also.append(row)
+        for row in also:
+            row["reload"] = (
+                f"reload: stop the live backend, start {row['backend']}, load {row['model']}"
+            )
+            match = next((r for r in ready if r["model"] == row["model"]), None)
+            if match is not None:
+                row["deltas"] = {
+                    "ctx": {"ready": match["ctx"], "also": row["ctx"]},
+                    "useful_ctx": {"ready": match["useful_ctx"], "also": row["useful_ctx"]},
+                    "decode_tps_8k": {"ready": match["decode_tps_8k"], "also": row["decode_tps_8k"]},
+                    "use_for": {"ready": match["use_for"], "also": row["use_for"]},
+                }
+        out = {
+            "state": "ready",
+            "live": live,
+            "ready": ready,
+            "also": also,
+        }
+    rows = out["slice"] if out.get("state") == "cold" else (out["ready"] + out["also"])
+    over = [r["name"] for r in rows if r["operator_override"]]
+    if over:
+        out["presented_due_to"] = "operator_override"
+        out["override"] = over
+    _menu_listing(args, out, shown, str(data.get("card") or ""), str(data.get("mode") or ""))
+    _annotate_menu(args, out, shown)
+    return out
+
+
 def cmd_menu(args) -> int:
-    """Print ready/also JSON when a sidecar is live, or the cold full slice. With no --file (the installed card has
-    no registry) the same shape comes back empty, with the one line under "note"."""
+    """Print ready/also JSON when a sidecar is live, or the cold slice of eligible rows.
+
+    With no --file the same shape comes back empty, with the one line under "note".
+    Eligible means the task bar. needs and state are added. ready, also and slice stay.
+    A loaded row that misses the task bar is kept and labelled. The sidecar is peeked,
+    not unlinked: menu does not change the server's identity file.
+    """
     if args.file is None:
         if getattr(args, "card", None) is None:
             print("profiles: menu needs --file, or --card/--mode for a card with no registry", file=sys.stderr)
@@ -1725,63 +1851,16 @@ def cmd_menu(args) -> int:
 
     live = None
     if args.sidecar:
-        live = read(args.sidecar, args.pidfile)
+        live = peek(args.sidecar, args.pidfile)
 
-    profiles = data["profiles"]
-    default = data.get("default")
-
-    if live is None:
-        out = {
-            "state": "cold",
-            "ready": [],
-            "also": [],
-            "slice": [_menu_row(name, prof) for name, prof in profiles.items()],
-        }
-        rows = out["slice"] if out["state"] == "cold" else (out["ready"] + out["also"])
-        over = [r["name"] for r in rows if r["operator_override"]]
-        if over:
-            out["presented_due_to"] = "operator_override"
-            out["override"] = over
-        _annotate_menu(args, out, profiles)
-        print(json.dumps(out, indent=2))
-        return 0
-
-    ready = []
-    also = []
-    for name, prof in profiles.items():
-        if prof.get("card") != live["card"] or prof.get("mode") != live["mode"]:
-            continue
-        row = _menu_row(name, prof)
-        if prof.get("backend") == live["backend"]:
-            ready.append(row)
-        else:
-            also.append(row)
-
-    for row in also:
-        row["reload"] = (
-            f"reload: stop the live backend, start {row['backend']}, load {row['model']}"
-        )
-        match = next((r for r in ready if r["model"] == row["model"]), None)
-        if match is not None:
-            row["deltas"] = {
-                "ctx": {"ready": match["ctx"], "also": row["ctx"]},
-                "useful_ctx": {"ready": match["useful_ctx"], "also": row["useful_ctx"]},
-                "decode_tps_8k": {"ready": match["decode_tps_8k"], "also": row["decode_tps_8k"]},
-                "use_for": {"ready": match["use_for"], "also": row["use_for"]},
-            }
-
-    out = {
-        "state": "ready",
-        "live": live,
-        "ready": ready,
-        "also": also,
-    }
-    rows = out["slice"] if out["state"] == "cold" else (out["ready"] + out["also"])
-    over = [r["name"] for r in rows if r["operator_override"]]
-    if over:
-        out["presented_due_to"] = "operator_override"
-        out["override"] = over
-    _annotate_menu(args, out, profiles)
+    import model_resolve
+    token = model_resolve.push_listing_index(
+        os.environ.get("A770B_MODELS"), os.environ.get("A770B_MODEL_STORE"),
+    )
+    try:
+        out = _menu_loaded(args, data, live)
+    finally:
+        model_resolve.pop_listing_index(token)
     print(json.dumps(out, indent=2))
     return 0
 
@@ -1928,19 +2007,46 @@ def _snippet_sentence(data: dict) -> str:
 
 def cmd_render(args) -> int:
     if args.installed:
-        return _render_installed(args.card, args.mode)
+        return _render_installed(args.card, args.mode, getattr(args, "file", None))
     print("profiles: render needs --installed", file=sys.stderr)
     return 2
 
 
-def _render_installed(card: str, mode: str) -> int:
+def _render_registry_path(card: str, mode: str, file_arg: str | None) -> Path | None:
+    """The file render should read. --file wins, then A770B_PROFILES_FILE, then the shipped path.
+
+    --root points at another tree. An exported A770B_PROFILES_FILE belongs to the
+    calling checkout, so it must not replace that tree's shipped registry.
+    """
+    if file_arg:
+        return Path(file_arg)
+    if not _ROOT_OVERRIDDEN:
+        env_file = os.environ.get("A770B_PROFILES_FILE") or ""
+        if env_file:
+            return Path(env_file)
+    return None
+
+
+def _render_installed(card: str, mode: str, file_arg: str | None = None) -> int:
     """Print the installed card's block to stdout: the one line when the card has no registry or
-    no rows, else the labelled sentence naming only that card's rows."""
+    no rows, else the labelled sentence naming only that card's rows.
+
+    An explicit file that is not the shipped registry is named by its base name. A file whose
+    card or mode is not the one asked for is refused.
+    """
     if not CARD_ID_RE.fullmatch(card or "") or mode not in ("display", "inference"):
         print(f"profiles: render --installed needs a card id and a mode of display or inference "
               f"(got card {card!r}, mode {mode!r})", file=sys.stderr)
         return 2
-    path = REGISTRY_DIR / f"{card}.{mode}.json"
+    shipped = REGISTRY_DIR / f"{card}.{mode}.json"
+    chosen = _render_registry_path(card, mode, file_arg)
+    path = chosen if chosen is not None else shipped
+    if chosen is not None and not path.is_file():
+        print(
+            f"profiles: {path} does not exist. Fix: pass a registry file that exists.",
+            file=sys.stderr,
+        )
+        return 2
     if not path.is_file():
         print(empty_line(card, mode))
         return 0
@@ -1949,10 +2055,25 @@ def _render_installed(card: str, mode: str) -> int:
         for e in errors:
             print(f"profiles: {e}", file=sys.stderr)
         return 2
+    file_card = data.get("card")
+    file_mode = data.get("mode")
+    if file_card != card or file_mode != mode:
+        print(
+            f"profiles: registry {path.name} is card {file_card!r} mode {file_mode!r}, "
+            f"not {card!r} {mode!r}. Fix: pass the card and mode of that file.",
+            file=sys.stderr,
+        )
+        return 2
     profiles = data.get("profiles")
     if not isinstance(profiles, dict) or not profiles:
         print(empty_line(card, mode))
         return 0
+    try:
+        private = path.resolve() != shipped.resolve()
+    except OSError:
+        private = True
+    if private:
+        print(f"private registry: {path.name}")
     label = MODE_LABEL.get(mode, f"`A770B_CARD_MODE={mode}`")
     print(f"{label}: {_snippet_sentence(data)}")
     return 0
@@ -2000,6 +2121,7 @@ def main() -> int:
     render_parser.add_argument("--installed", action="store_true", help="Print the installed card's block to stdout")
     render_parser.add_argument("--card", default="", help="The card id (with --installed)")
     render_parser.add_argument("--mode", default="", help="The card mode (with --installed)")
+    render_parser.add_argument("--file", default=None, help="Registry file to render instead of the shipped one")
     render_parser.add_argument("--root", default=None, help="Project root to read and render instead of this checkout")
 
     args = parser.parse_args()

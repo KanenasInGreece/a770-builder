@@ -40,6 +40,66 @@ SHARD_RE = model_resolve.SHARD_RE
 # Arguments of a prepared Strata config that name weights on disk.
 STRATA_ASSET_FLAGS = ("--native", "--model", "--pack", "--ple-gguf", "--draft-model")
 SCAN_DEPTH = model_resolve.SCAN_DEPTH
+COMPOSE_REL = {
+    "vulkan": "compose/a770-vulkan.yaml",
+    "sycl": "compose/a770-sycl.yaml",
+    "vllm": "compose/vllm.yaml",
+    "sglang": "compose/b70-sglang.yaml",
+}
+ENVELOPE_KEYS = (
+    "A770B_LLAMA_IMAGE", "A770B_VLLM_IMAGE", "A770B_SGLANG_IMAGE",
+    "A770B_DRM_CARD", "A770B_DRM_RENDER", "A770B_RENDER_GID", "A770B_VIDEO_GID",
+    "A770B_BY_PATH_DIR", "A770B_SGLANG_CARD_NODE", "A770B_SGLANG_RENDER_NODE",
+    "A770B_SGLANG_PACK", "A770B_SGLANG_PLUGIN", "A770B_SGLANG_NVTIER",
+    "A770B_SGLANG_MOE_PY", "A770B_SGLANG_MOE_SO", "A770B_SGLANG_QSA_SO",
+    "A770B_SGLANG_HC", "A770B_SGLANG_N107QSA", "A770B_SGLANG_QSA_BASE",
+    "A770B_SGLANG_QSA_OVERLAY", "A770B_SGLANG_TCACHE", "EXL3_NVTIER_NO_VICTIM",
+)
+SETTING_KEYS = (
+    "A770B_CARD", "A770B_CARD_MODE", "A770B_CARD_VRAM_TOTAL", "A770B_VRAM_CAP_GIB",
+    "A770B_MODELS", "A770B_MODEL_STORE", "A770B_PROFILES_FILE", "A770B_DOCKER",
+    "A770B_GPU_MATCH", "A770B_VK_DEVICE_SELECT", "A770B_HOST", "A770B_PORT",
+    "A770B_FRAMEWORK_PORTS", "A770B_ALLOW_NO_NVTOP", "A770B_DATA", "A770B_PROJECT",
+    "A770B_ENGINES_FILE",
+)
+
+
+def one_lines(items):
+    """Each reason is one line. A blank line is dropped."""
+    found = []
+    for item in items:
+        for line in str(item).splitlines():
+            text = line.strip()
+            if text:
+                found.append(text)
+    return found
+
+
+def _stored_value(key, env, env_file):
+    """An exported value wins; otherwise the last assignment in the env file."""
+    val = env.get(key)
+    if isinstance(val, str) and val != "":
+        return val
+    return engine_state.read_compose_env_var(env_file, key) or ""
+
+
+def envelopes_for(env):
+    """Each backend's env file is the ``.env`` beside its compose file.
+
+    ``select_serve_envelope`` assigns that path for the backend it serves.
+    An existing ``A770B_COMPOSE_ENV_FILE`` does not replace the other siblings.
+    """
+    project = env.get("A770B_PROJECT") or ""
+    found = {}
+    for backend, rel in COMPOSE_REL.items():
+        compose = str(Path(project) / rel) if project else rel
+        if compose.endswith(".yaml"):
+            env_file = compose[:-5] + ".env"
+        else:
+            env_file = compose + ".env"
+        values = {key: _stored_value(key, env, env_file) for key in ENVELOPE_KEYS}
+        found[backend] = {"compose": compose, "env_file": env_file, "values": values}
+    return found
 
 
 def read_records(stream):
@@ -317,107 +377,230 @@ def ignored_recipe_reason(row_recipe, notice):
     return ""
 
 
-def build_report(host):
-    settings = host["settings"]
-    docker = settings.get("A770B_DOCKER") or "docker"
-    runtime = []
-    if not shutil.which(docker):
-        runtime.append(f"{docker} is not on PATH")
-    elif _remote_runtime(docker):
-        runtime.append(_remote_runtime(docker))
-    images = Images(docker)
-    common = common_problems(settings)
-    engines_file = settings.get("A770B_ENGINES_FILE") or (
-        str(Path(settings["A770B_PROJECT"]) / "config" / "engines.json")
-        if settings.get("A770B_PROJECT")
-        else None
-    )
-    data_dir = settings.get("A770B_DATA", "")
-    env_values = host.get("env_values")
-    if env_values:
-        explicit_env = {k: v for k, v in env_values.items() if v}
-    else:
-        explicit_env = {}
-        for be, envelope in host["envelopes"].items():
-            var = IMAGE_VAR.get(be, "")
-            val = (envelope.get("values") or {}).get(var, "")
-            if not var or not val:
-                continue
-            env_file = envelope.get("env_file", "")
-            if env_file and Path(env_file).is_file():
-                if val != engine_state.read_compose_env_var(env_file, var):
-                    explicit_env[var] = val
-            else:
-                explicit_env[var] = val
+_UNSET_LIST = re.compile(r"^not set in (?P<file>.*?) or the environment: (?P<names>.+)$")
+_UNSET_ONE = re.compile(
+    r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*) is not set in (?P<file>.*?) or the environment$"
+)
 
-    def image_problem(backend, row_image="", row_recipe="", engine=""):
-        envelope = host["envelopes"].get(backend, {"env_file": "", "values": {}})
-        values = dict(envelope["values"])
+
+def join_unset(reasons):
+    """Unset variables of one env file share one line. One variable keeps its sentence."""
+    grouped = {}
+    first = {}
+    plain = []
+    for index, item in enumerate(reasons):
+        listed = _UNSET_LIST.match(item)
+        single = _UNSET_ONE.match(item)
+        if listed:
+            file = listed.group("file")
+            names = [part.strip() for part in listed.group("names").split(",") if part.strip()]
+        elif single:
+            file = single.group("file")
+            names = [single.group("name")]
+        else:
+            plain.append((index, item))
+            continue
+        bucket = grouped.setdefault(file, [])
+        first.setdefault(file, index)
+        for name in names:
+            if name not in bucket:
+                bucket.append(name)
+    pieces = list(plain)
+    for file, names in grouped.items():
+        if len(names) == 1:
+            text = f"{names[0]} is not set in {file} or the environment"
+        else:
+            text = f"not set in {file} or the environment: {', '.join(names)}"
+        pieces.append((first[file], text))
+    pieces.sort(key=lambda pair: pair[0])
+    return [text for _index, text in pieces]
+
+
+def _explicit_image_env(env_values, envelopes):
+    """Image variables resolve_image treats as the environment, not the env file.
+
+    A value that only the env file holds stays out of this map, so the lock still
+    beats a legacy pin. A value the shell exported is the environment.
+    """
+    if env_values:
+        return {k: v for k, v in env_values.items() if v}
+    explicit = {}
+    for be, envelope in envelopes.items():
+        var = IMAGE_VAR.get(be, "")
+        val = (envelope.get("values") or {}).get(var, "")
+        if not var or not val:
+            continue
+        env_file = envelope.get("env_file", "")
+        if env_file and Path(env_file).is_file():
+            if val != engine_state.read_compose_env_var(env_file, var):
+                explicit[var] = val
+        else:
+            explicit[var] = val
+    return explicit
+
+
+class ServeJudge:
+    """Whether serve could start one profile row on this host.
+
+    ``report`` and the model listing both call ``blocks``. A second copy of the
+    image, Strata-config or device-variable check would let them disagree.
+    """
+
+    def __init__(self, settings, envelopes, env_values):
+        self.settings = settings
+        self.envelopes = envelopes
+        docker = settings.get("A770B_DOCKER") or "docker"
+        self.runtime = []
+        if not shutil.which(docker):
+            self.runtime.append(f"{docker} is not on PATH")
+        else:
+            remote = _remote_runtime(docker)
+            if remote:
+                self.runtime.append(remote)
+        self.images = Images(docker)
+        self.common = common_problems(settings)
+        self.host = {"settings": settings, "envelopes": envelopes}
+        self.container = {
+            be: self.common + container_problems(be, self.host, self.runtime) for be in IMAGE_VAR
+        }
+        self.strata_common = self.common + strata_host_problems(settings)
+        self.data_dir = settings.get("A770B_DATA", "")
+        self.engines_file = settings.get("A770B_ENGINES_FILE") or (
+            str(Path(settings["A770B_PROJECT"]) / "config" / "engines.json")
+            if settings.get("A770B_PROJECT")
+            else None
+        )
+        self.explicit_env = _explicit_image_env(env_values, envelopes)
+        self.row_problems = {backend: [] for _, backend in ENGINES}
+
+    @classmethod
+    def from_env(cls, env):
+        """The listing has no stdin records. The process environment is the operator's."""
+        settings = {key: env.get(key) or "" for key in SETTING_KEYS}
+        envelopes = envelopes_for(env)
+        env_values = {
+            var: env.get(var) or "" for var in dict.fromkeys(IMAGE_VAR.values())
+        }
+        return cls(settings, envelopes, env_values)
+
+    @classmethod
+    def from_host(cls, host, environ=None):
+        """Records from ``report_records``. Each backend's env file is the sibling serve names.
+
+        Exported values still win over that file. Without ``environ`` the recorded
+        envelopes stand, which is how a unit test passes a host dict.
+        """
+        if environ is None:
+            return cls(host["settings"], host.get("envelopes") or {}, host.get("env_values") or {})
+        merged = {key: value for key, value in environ.items() if isinstance(value, str) and value}
+        for key, value in host.get("settings", {}).items():
+            if value:
+                merged[key] = value
+        recorded = host.get("env_values") or {}
+        for key, value in recorded.items():
+            if value:
+                merged[key] = value
+        settings = dict(host.get("settings") or {})
+        for key in SETTING_KEYS:
+            if merged.get(key):
+                settings[key] = merged[key]
+        return cls(settings, envelopes_for(merged), recorded)
+
+    def image_problem(self, backend, row_image="", row_recipe="", engine=""):
+        envelope = self.envelopes.get(backend, {"env_file": "", "values": {}})
+        values = dict(envelope.get("values") or {})
         try:
             resolved = engine_state.resolve_image(
                 backend,
-                data_dir=data_dir,
-                compose_env_file=envelope["env_file"],
+                data_dir=self.data_dir,
+                compose_env_file=envelope.get("env_file") or "",
                 engine=engine,
                 row_recipe=row_recipe,
                 row_vllm_image=row_image,
-                env=explicit_env,
-                engines_file=engines_file,
+                env=self.explicit_env,
+                engines_file=self.engines_file,
             )
         except engine_state.EngineStateError as exc:
-            return [str(exc)], ""
+            return [str(exc)], "", {}
         # env > lock > row > legacy decides the active backend's image without letting
         # a row image override an explicit environment setting.
-        values[IMAGE_VAR[backend]] = resolved["image"]
+        var = IMAGE_VAR.get(backend, "")
+        if var:
+            values[var] = resolved["image"]
         # serve's trust gate refuses a start when any of the three names a refused image, selected or not.
-        found = [images.refused_name(values.get(var, "")) for var in dict.fromkeys(IMAGE_VAR.values())]
+        found = [self.images.refused_name(values.get(name, "")) for name in dict.fromkeys(IMAGE_VAR.values())]
         found = [problem for problem in found if problem]
-        name = values.get(IMAGE_VAR[backend], "")
-        if not name:
-            found.append(f"{IMAGE_VAR[backend]} is not set in {envelope['env_file']} or the environment")
-        elif not runtime and not images.refused_name(name):
-            problem = images.problem(name)
+        name = values.get(var, "") if var else ""
+        if var and not name:
+            found.append(f"{var} is not set in {envelope.get('env_file') or ''} or the environment")
+        elif name and not self.runtime and not self.images.refused_name(name):
+            problem = self.images.problem(name)
             found += [problem] if problem else []
-        return found, resolved.get("notice") or ""
+        return found, resolved.get("notice") or "", {
+            "source": resolved.get("source") or "",
+            "image": resolved.get("image") or "",
+            "var": resolved.get("var") or var,
+            "recipe": resolved.get("recipe") or "",
+            "build_id": resolved.get("build_id") or "",
+            "env_file": envelope.get("env_file") or "",
+        }
 
-    container = {be: common + container_problems(be, host, runtime) for be in IMAGE_VAR}
-    strata_common = common + strata_host_problems(settings)
-    groups = {"runnable": [], "engine_unusable": [], "weights_missing": []}
-    row_problems = {backend: [] for _, backend in ENGINES}
-    used = set()
-
-    for row in host["profiles"]:
+    def blocks(self, row):
+        """Why this row cannot run, the missing weight paths, and paths the scan has used."""
         name, engine, model = row["name"], row["engine"], row["model"]
-        backend = row["backend"] or "vulkan"
+        backend = row.get("backend") or "vulkan"
         notice = ""
+        resolved = {}
         missing = missing_weights(engine, model)
+        used = set()
         if model:
             used.update(os.path.realpath(p) for p in shards(model))
         if (engine, backend) not in ENGINES:
             reasons = ["the row's engine and backend are not ones this skill serves"]
         elif engine == "strata":
-            reasons = list(strata_common)
+            reasons = list(self.strata_common)
             if not missing:
                 assets, extra, refused = strata_config(model)
                 used.update(os.path.realpath(p) for a in assets for p in shards(a))
                 used.update(os.path.realpath(p) for p in extra)
                 missing = [p for a in assets for p in shards(a) if not os.path.exists(p)]
                 reasons += [refused] if refused else []
-                row_problems["strata"].append(reasons)
         else:
-            problems, notice = image_problem(
-                backend, row["image"], row.get("recipe", ""), engine
+            problems, notice, resolved = self.image_problem(
+                backend, row.get("image", ""), row.get("recipe", ""), engine
             )
-            reasons = container[backend] + problems
-            row_problems[backend].append(reasons)
-        entry = {"profile": name, "engine": engine, "backend": backend, "model": model}
+            reasons = self.container.get(backend, list(self.common)) + problems
+        reasons = join_unset(one_lines(reasons))
+        if (engine, backend) in ENGINES:
+            self.row_problems[backend].append(reasons)
+        ignored = ""
         if (engine, backend) in ENGINES and engine != "strata":
             ignored = ignored_recipe_reason(row.get("recipe", ""), notice)
-            if ignored:
-                entry["recipe_ignored"] = ignored
+        return {"reasons": reasons, "missing": missing, "recipe_ignored": ignored, "used": used,
+                "name": name, "engine": engine, "backend": backend, "model": model,
+                "resolved": resolved}
+
+
+def build_report(host, environ=None):
+    settings = host["settings"]
+    judge = ServeJudge.from_host(host, environ)
+    groups = {"runnable": [], "engine_unusable": [], "weights_missing": []}
+    used = set()
+
+    for row in host["profiles"]:
+        block = judge.blocks(row)
+        name, engine, backend, model = block["name"], block["engine"], block["backend"], block["model"]
+        reasons = block["reasons"]
+        missing = block["missing"]
+        used.update(block["used"])
+        entry = {"profile": name, "engine": engine, "backend": backend, "model": model}
+        if block["recipe_ignored"]:
+            entry["recipe_ignored"] = block["recipe_ignored"]
         if missing:
             variable = f"A770B_{name.upper().replace('-', '_')}_MODEL"
-            groups["weights_missing"].append(dict(entry, expected=missing, override=variable, engine_reasons=reasons))
+            groups["weights_missing"].append(
+                dict(entry, expected=missing, override=variable, engine_reasons=reasons)
+            )
         elif reasons:
             groups["engine_unusable"].append(dict(entry, reasons=reasons))
         else:
@@ -425,21 +608,23 @@ def build_report(host):
 
     engines = []
     for engine, backend in ENGINES:
-        rows = row_problems[backend]
+        rows = judge.row_problems[backend]
         if backend == "strata":
             if not rows:
-                reasons = strata_common + ["no prepared config of a Strata profile is present to check"]
+                reasons = judge.strata_common + ["no prepared config of a Strata profile is present to check"]
             elif any(not r for r in rows):
                 reasons = []
             else:
                 reasons = list(dict.fromkeys(x for r in rows for x in r))
         else:
-            problems, _notice = image_problem(backend)
-            reasons = container[backend] + problems
+            problems, _notice, _resolved = judge.image_problem(backend)
+            reasons = join_unset(one_lines(judge.container[backend] + problems))
             # A row may name its own image, which makes the engine usable without the default one.
             if reasons and any(not r for r in rows):
                 reasons = []
-        engines.append({"engine": engine, "backend": backend, "usable": not reasons, "reasons": reasons})
+        engines.append({
+            "engine": engine, "backend": backend, "usable": not reasons, "reasons": one_lines(reasons),
+        })
 
     models = settings.get("A770B_MODELS", "")
     store = settings.get("A770B_MODEL_STORE", "")
@@ -450,6 +635,7 @@ def build_report(host):
         "card_vram_gib": settings.get("A770B_CARD_VRAM_TOTAL", ""),
         "vram_cap_gib": settings.get("A770B_VRAM_CAP_GIB", ""),
         "registry": settings.get("A770B_PROFILES_FILE", ""),
+        "private_registry": _private_registry(settings),
         "note": host["note"],
         "models_dir": models,
         "model_store": store,
@@ -462,6 +648,17 @@ def build_report(host):
     }
 
 
+def _private_registry(settings: dict) -> str:
+    """Base name of a registry that is not the shipped file for this card and mode."""
+    import model_list
+    return model_list.private_basename(
+        settings.get("A770B_PROFILES_FILE") or "",
+        settings.get("A770B_CARD") or "",
+        settings.get("A770B_CARD_MODE") or "",
+        settings.get("A770B_PROJECT") or "",
+    )
+
+
 def _clean(text):
     """A file or image name must not drive the terminal."""
     return "".join(ch if ch.isprintable() else "?" for ch in str(text))
@@ -471,6 +668,10 @@ def render_text(report):
     out = [f"card: {report['card'] or '(not set)'} · mode {report['mode']} · "
            f"VRAM {report['card_vram_gib'] or '?'} GiB · cap {report['vram_cap_gib'] or '(not set)'}",
            f"registry: {report['registry'] or '(none)'}",
+           ]
+    if report.get("private_registry"):
+        out.append(f"private registry: {report['private_registry']}")
+    out += [
            f"models: {report['models_dir']}" + ("" if report["models_dir_present"] else " (not a directory)")
            + (f" · store: {report['model_store']}" if report.get("model_store") else "")]
     if report["note"]:
@@ -478,7 +679,7 @@ def render_text(report):
     out += ["", "engines"]
     for engine in report["engines"]:
         out.append(f"  {engine['engine']} ({engine['backend']}): {'usable' if engine['usable'] else 'not usable'}")
-        out += [f"    - {reason}" for reason in engine["reasons"]]
+        out += [f"    - {reason}" for reason in one_lines(engine["reasons"])]
     groups = report["profiles"]
 
     def rows(title, key):
@@ -494,7 +695,7 @@ def render_text(report):
     if groups["engine_unusable"]:
         for row in rows("weights present, engine not usable here", "engine_unusable"):
             out.append(f"    {row['model']}")
-            out += [f"    - {reason}" for reason in row["reasons"]]
+            out += [f"    - {reason}" for reason in one_lines(row["reasons"])]
     for row in rows("profiled, weights not present", "weights_missing"):
         out += [f"    expected: {path}" for path in row["expected"][:3]]
         if len(row["expected"]) > 3:
@@ -511,13 +712,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="local-build.sh report",
         description="Show this host's target card and mode, which serving engines are usable here, and which "
-                    "profiles can run now. Reads local files and local image listings only: it starts, writes and "
+                    "profiles can run now. Reads local files and runs docker image inspect only: it starts, writes and "
                     "downloads nothing and takes no lock.",
         epilog="Exit status: 0 when the report was printed, whatever it found; 2 on a bad argument or refused "
                "configuration.")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
-    report = build_report(read_records(sys.stdin))
+    report = build_report(read_records(sys.stdin), os.environ)
     print(json.dumps(report, indent=2) if args.json else render_text(report))
     return 0
 

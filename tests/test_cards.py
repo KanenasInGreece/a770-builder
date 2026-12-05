@@ -735,6 +735,73 @@ def test_one_intel_nvtop_row_still_sizes_the_card_beside_another_vendor(tmp_path
     assert found["devices"][0]["vram_source"] == "nvtop"
 
 
+def test_an_integrated_display_device_blocks_the_lone_nvtop_row(tmp_path):
+    """0000:00:02.0 is visible without sudo. Its presence must not let one nvtop row size the card."""
+    root = tmp_path / "pci"
+    _device(root, "0000:00:02.0", "0x8086", "0x4680", "0x030000")
+    _device(root, "0000:0e:00.0", "0x8086", "0x56a1", "0x030000")
+    found = cards.detect_discrete_arc(root, [
+        {"device_name": "Intel Arc A750", "mem_total": 8 * GIB},
+    ])
+    assert found["devices"] == []
+    assert found["unverified"] == ["0000:0e:00.0"]
+    assert found["integrated_display"] is True
+    assert found["lone_row_blocked"] is True
+
+
+def test_detect_names_the_missing_size_and_the_next_command(tmp_path, capsys):
+    root = tmp_path / "pci"
+    _device(root, "0000:00:02.0", "0x8086", "0x4680", "0x030000")
+    _device(root, "0000:0c:00.0", "0x8086", "0xe20b", "0x030000")
+    snapshot = tmp_path / "nvtop.json"
+    snapshot.write_text(json.dumps([
+        {"device_name": "Intel Arc", "mem_total": None},
+    ]), encoding="utf-8")
+    assert cards.main([
+        "detect", "--pci-root", str(root), "--nvtop-json", str(snapshot),
+    ]) == 2
+    err = capsys.readouterr().err
+    assert "mem_info_vram_total is missing" in err
+    assert "no bus id" in err
+    assert "no mem_total" in err
+    assert "0000:00:02.0" in err
+    assert "not a size" in err
+    assert "A770B_CARD=b580" in err
+    assert "propose" not in err
+    assert "sudo" not in err
+    assert cards.main([
+        "detect", "--pci-root", str(root), "--nvtop-json", str(snapshot),
+        "--card-bdf", "0000:0c:00.0",
+    ]) == 2
+    addressed = capsys.readouterr().err
+    assert "A770B_CARD=b580" in addressed
+    assert "propose" not in addressed
+
+
+def test_detect_names_each_shipped_card_with_its_bus(tmp_path, capsys):
+    """Two unverified shipped cards each get a bus address, and a non-builder role is named."""
+    root = tmp_path / "pci"
+    _device(root, "0000:03:00.0", "0x8086", "0x56a0", "0x030000")
+    _device(root, "0000:05:00.0", "0x8086", "0xe20b", "0x030000")
+    assert cards.main(["detect", "--pci-root", str(root), "--no-nvtop"]) == 2
+    err = capsys.readouterr().err
+    assert "A770B_CARD=a770 for 0000:03:00.0" in err
+    assert "A770B_CARD=b580 for 0000:05:00.0" in err
+    assert "A770B_CARD_ROLE=builder" in err
+    assert "propose" not in err
+
+
+def test_detect_an_unknown_pci_id_still_names_propose(tmp_path, capsys):
+    """A PCI id that is not in config/cards.json has no A770B_CARD to set."""
+    root = tmp_path / "pci"
+    _device(root, "0000:0c:00.0", "0x8086", "0x56a1", "0x030000")
+    assert cards.main(["detect", "--pci-root", str(root), "--no-nvtop"]) == 2
+    err = capsys.readouterr().err
+    assert "propose" in err
+    assert "--total-gib" in err
+    assert "A770B_CARD=" not in err
+
+
 def test_a_prefetchable_bar_is_not_a_vram_size(tmp_path, capsys):
     root = tmp_path / "pci"
     sixteen = "0x0000000000000000 0x00000003ffffffff 0x0000000000002200\n"
@@ -758,9 +825,14 @@ def test_a_prefetchable_bar_is_not_a_vram_size(tmp_path, capsys):
     intel = cards.detect_discrete_arc(lone, [{"device_name": "Intel Arc A750", "mem_total": 8 * GIB}])
     assert intel["devices"][0]["vram_bytes"] == 8 * GIB
     assert intel["devices"][0]["vram_source"] == "nvtop"
+    # 0xe20b is a shipped card. The BAR sentence stays, and the next command is
+    # A770B_CARD. --total-gib belongs to propose, which this id must not name.
     assert cards.main(["detect", "--pci-root", str(root), "--no-nvtop"]) == 2
     err = capsys.readouterr().err
-    assert "--total-gib" in err and "not a size" in err
+    assert "not a size" in err
+    assert "A770B_CARD=b580" in err
+    assert "propose" not in err
+    assert "--total-gib" not in err
 
 
 def test_vk_device_select_must_be_the_local_pci_and_oneapi_must_not_name_a_shipped_one():

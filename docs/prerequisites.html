@@ -201,7 +201,7 @@ bwrap --ro-bind / / --proc /proc --dev /dev --unshare-pid --unshare-net true &am
 bash harness/warm_cache.sh
 bash tests/kit_selftest.sh</code></pre>
 <ul>
-<li><code>doctor</code> prints one <code>ok</code>, <code>WARN</code> or <code>MISSING</code> line per check and exits <code>1</code> if anything is missing. It does not check <code>setpriv</code>, the kit&#x27;s compilers and Node, whether <code>bwrap</code> can create namespaces, lingering or kernel-log access.</li>
+<li><code>doctor</code> prints one <code>ok</code>, <code>WARN</code>, <code>MISSING</code> or <code>info</code> line per check. A host gap exits <code>1</code> and says <code>host not configured</code>. A profile whose weights are not downloaded is an <code>info</code> line and does not fail the command. It does not check <code>setpriv</code>, the kit&#x27;s compilers and Node, whether <code>bwrap</code> can create namespaces, lingering or kernel-log access.</li>
 <li>The kit self-test runs the kit&#x27;s graders inside the real sandbox, without a model server. It checks the toolchain (<code>node</code>, <code>cmake</code>, <code>make</code>, <code>g++</code>, <code>ctest</code>) and the graders. A line starting <code>skip:</code> means it did not run, even though it exits <code>0</code>.</li>
 </ul>
 </main>
