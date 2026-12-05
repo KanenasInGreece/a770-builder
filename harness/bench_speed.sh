@@ -44,7 +44,11 @@ KV_V=$(a770b_profile_var "$PROFILE" KV_V); KV_V="${KV_V:-$KV}"
 FA=$(a770b_profile_var "$PROFILE" FA); FA="${FA:-$CARD_FLASH_ATTENTION}"
 IMAGE_OPTIONS=$(a770b_profile_var "$PROFILE" IMAGE_OPTIONS)
 BACKEND=$(a770b_profile_var "$PROFILE" BACKEND)
-prepare_model_mount "$MODEL_NAME" "${BACKEND:-vulkan}" || exit $?
+if [ "$DRY_RUN" = 1 ]; then
+  prepare_model_mount "$MODEL_NAME" "${BACKEND:-vulkan}" dry || exit $?
+else
+  prepare_model_mount "$MODEL_NAME" "${BACKEND:-vulkan}" || exit $?
+fi
 MODEL=$A770B_RESOLVED_MODEL
 
 # a MoE row's --n-cpu-moe N lives in its own `extra` string (the same one serve_compose.sh appends verbatim)

@@ -834,6 +834,99 @@ def test_bench_mounts_split_shards_and_not_their_parent(tmp_path):
     assert [item["source"] for item in volumes] == [str(second)]
 
 
+def _split_pair(directory: Path) -> tuple[Path, Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    first = directory / "weights-00001-of-00002.gguf"
+    second = directory / "weights-00002-of-00002.gguf"
+    first.write_bytes(b"1")
+    second.write_bytes(b"2")
+    return first, second
+
+
+def test_real_bench_drops_a_stale_shard_override_on_the_early_return(tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    bin_, log = _fake_runtime(tmp_path)
+    env = _env(tmp_path, bin_, A770B_MODEL_MOUNT_DIR=str(models))
+    override = Path(env["A770B_DATA"]) / "logs" / "compose-shards.override.json"
+    override.parent.mkdir(parents=True)
+    override.write_text('{"stale": true}\n', encoding="utf-8")
+    done = _run(env, "bench", "--", "-m", "/models/x.gguf")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not override.exists()
+    assert "compose-shards.override.json" not in log.read_text(encoding="utf-8")
+
+
+def test_dry_bench_leaves_a_stale_shard_override_out_of_the_command(tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(tmp_path, bin_, A770B_MODEL_MOUNT_DIR=str(models))
+    override = Path(env["A770B_DATA"]) / "logs" / "compose-shards.override.json"
+    override.parent.mkdir(parents=True)
+    override.write_text('{"stale": true}\n', encoding="utf-8")
+    done = _run(env, "bench", "--dry-run", "--", "-m", "/models/x.gguf")
+    assert done.returncode == 0, done.stderr
+    assert "compose-shards.override.json" not in done.stdout
+    assert override.read_text(encoding="utf-8") == '{"stale": true}\n'
+
+
+def test_plan_and_signature_do_not_write_or_delete_the_shard_override(tmp_path):
+    first, _second = _split_pair(tmp_path / "weights")
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(tmp_path, bin_)
+    override = Path(env["A770B_DATA"]) / "logs" / "compose-shards.override.json"
+    override.parent.mkdir(parents=True)
+    override.write_text('{"stale": true}\n', encoding="utf-8")
+    for mode in ("plan", "signature"):
+        done = _run(env, mode, str(first), "8192")
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert override.read_text(encoding="utf-8") == '{"stale": true}\n'
+    dry = _run(env, "bench", "--dry-run", "--", "-m", str(first))
+    assert dry.returncode == 0, dry.stderr
+    assert "compose-shards.override.json" in dry.stdout
+    assert override.read_text(encoding="utf-8") == '{"stale": true}\n'
+    absent = Path(env["A770B_DATA"]) / "logs" / "other-override.json"
+    assert not absent.exists()
+
+
+def test_bench_dry_run_names_the_shard_file_it_does_not_create(tmp_path):
+    first, _second = _split_pair(tmp_path / "weights")
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(tmp_path, bin_)
+    override = Path(env["A770B_DATA"]) / "logs" / "compose-shards.override.json"
+    done = _run(env, "bench", "--dry-run", "--", "-m", str(first))
+    assert done.returncode == 0, done.stderr
+    assert str(override) in done.stdout
+    assert not override.exists()
+
+
+def test_shard_override_directory_is_refused_on_a_real_bench(tmp_path):
+    first, _second = _split_pair(tmp_path / "weights")
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(tmp_path, bin_)
+    override = Path(env["A770B_DATA"]) / "logs" / "compose-shards.override.json"
+    override.mkdir(parents=True)
+    done = _run(env, "bench", "--", "-m", str(first))
+    assert done.returncode == 2
+    assert "is a directory" in done.stderr
+    assert "serve or bench" in done.stderr
+    assert override.is_dir()
+
+
+def test_early_bench_refuses_a_directory_at_the_shard_override(tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(tmp_path, bin_, A770B_MODEL_MOUNT_DIR=str(models))
+    override = Path(env["A770B_DATA"]) / "logs" / "compose-shards.override.json"
+    override.mkdir(parents=True)
+    done = _run(env, "bench", "--", "-m", "/models/x.gguf")
+    assert done.returncode == 2
+    assert "is a directory" in done.stderr
+    assert override.is_dir()
+
+
 def test_bench_refuses_an_image_that_still_trusts_the_compromised_root(tmp_path):
     bin_, log = _fake_runtime(tmp_path)
     env = _env(

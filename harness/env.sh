@@ -259,11 +259,15 @@ a770b_model_path() {
 # Exports the mount, the volume options and the in-container path.
 # Compose reads those variables. A symlink that leaves the chosen directory
 # is refused here, before a container is started. A file outside the configured
-# directories is the mount itself; its shards are written beside the argv override.
+# directories is the mount itself. Its extra shards are written beside the argv
+# override, except when the third argument is dry: plan, signature and a bench
+# dry-run must not create or remove that file. Dry still reports whether a real
+# run would pass it, in A770B_SHARD_OVERRIDE.
 prepare_model_mount() {
-  local _spec _status _key _val _engine _saw_at _py _dest
+  local _spec _status _key _val _engine _saw_at _py _dest _shard_mode
   local -a _binds=()
   _engine=${2:-}
+  _shard_mode=${3:-write}
   _saw_at=0
   _py="$(dirname "${BASH_SOURCE[0]}")/model_resolve.py"
   unset A770B_MODEL_MOUNT_TARGET
@@ -288,13 +292,26 @@ prepare_model_mount() {
     esac
   done <<<"$_spec"
   export A770B_RESOLVED_MODEL A770B_MODEL_MOUNT_DIR A770B_MODEL_VOLUME_OPTS A770B_MODEL_IN_CONTAINER A770B_MODEL_MOUNT_TARGET
-  if [ -n "${A770B_DATA:-}" ]; then
+  if [ "$_shard_mode" = dry ]; then
+    if [ ${#_binds[@]} -gt 0 ]; then
+      A770B_SHARD_OVERRIDE=1
+    else
+      A770B_SHARD_OVERRIDE=0
+    fi
+    export A770B_SHARD_OVERRIDE
+  elif [ -n "${A770B_DATA:-}" ]; then
     _dest="$A770B_DATA/logs/compose-shards.override.json"
     if [ ${#_binds[@]} -eq 0 ]; then
       python3 "$_py" binds --out "$_dest" || return $?
     else
       python3 "$_py" binds --out "$_dest" -- "${_binds[@]}" || return $?
     fi
+    if [ ${#_binds[@]} -gt 0 ]; then
+      A770B_SHARD_OVERRIDE=1
+    else
+      A770B_SHARD_OVERRIDE=0
+    fi
+    export A770B_SHARD_OVERRIDE
   fi
   if [ "$_engine" = sglang ]; then
     if [ -z "${A770B_SGLANG_MODEL_DIR:-}" ] || [ -z "${A770B_SGLANG_MODEL_NAME:-}" ]; then

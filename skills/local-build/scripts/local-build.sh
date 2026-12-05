@@ -6,6 +6,7 @@
 #   serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
 #   engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan])
+#   fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes
 #   Image recipes use Docker. strata is a pinned host checkout and does not.
 #   profiles [--name N]   the registry card (config/registry/<card>.<mode>.json) with the served values, for a caller choosing a profile
 #   menu              ready / also / the cold full slice as JSON, for a caller picking a row
@@ -1204,6 +1205,14 @@ case "${1:-}" in
   doctor) doctor ;;
   qualify) shift; exec bash "$A770B_PROJECT/harness/qualify.sh" "$@" ;;
   engine) shift; exec python3 -B "$A770B_PROJECT/harness/engine_build.py" "$@" ;;
+  fetch) shift; exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" fetch "$@" ;;
+  swap)
+    shift
+    case "${1:-}" in
+      out) card_lock; exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" swap "$@" ;;
+      in) exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" swap "$@" ;;
+      *) echo "swap: in <profile|name> | out <name> --yes" >&2; exit 2 ;;
+    esac ;;
   stop)
     # A start still waiting for its model holds the card lock: ask it to end instead of taking the lock.
     if start_wait_stop; then
@@ -1897,6 +1906,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | version | check-update" >&2; exit 2 ;;
 esac
 fi

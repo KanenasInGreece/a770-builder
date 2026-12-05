@@ -199,6 +199,53 @@ def test_strata_relative_fields_are_noted_and_absolute_fields_are_not(tmp_path, 
     assert capsys.readouterr().err == ""
 
 
+def test_bench_speed_dry_run_passes_dry_to_the_mount(tmp_path):
+    text = (ROOT / "harness" / "bench_speed.sh").read_text(encoding="utf-8")
+    assert 'prepare_model_mount "$MODEL_NAME" "${BACKEND:-vulkan}" dry' in text
+
+
+def test_override_directory_names_the_next_command(tmp_path):
+    dest = tmp_path / "logs" / "compose-shards.override.json"
+    dest.mkdir(parents=True)
+    with pytest.raises(ResolveError, match="serve or bench"):
+        model_resolve.write_bind_override(str(dest), [])
+    assert dest.is_dir()
+
+
+def test_dry_prepare_does_not_write_or_delete_the_shard_override(tmp_path):
+    home = tmp_path / "weights"
+    home.mkdir()
+    first = home / "weights-00001-of-00002.gguf"
+    second = home / "weights-00002-of-00002.gguf"
+    first.write_bytes(b"1")
+    second.write_bytes(b"2")
+    override = tmp_path / "data" / "logs" / "compose-shards.override.json"
+    override.parent.mkdir(parents=True)
+    override.write_text('{"stale": true}\n', encoding="utf-8")
+    script = f'''
+set -euo pipefail
+. "{ENV_SH}"
+prepare_model_mount "{first}" vulkan dry
+printf '%s\\n' "${{A770B_SHARD_OVERRIDE}}"
+'''
+    done = _bash(tmp_path, script, A770B_MODELS=str(tmp_path / "models"))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "1"
+    assert override.read_text(encoding="utf-8") == '{"stale": true}\n'
+    lone = tmp_path / "one.gguf"
+    lone.write_bytes(b"m")
+    script = f'''
+set -euo pipefail
+. "{ENV_SH}"
+prepare_model_mount "{lone}" vulkan dry
+printf '%s\\n' "${{A770B_SHARD_OVERRIDE}}"
+'''
+    done = _bash(tmp_path, script, A770B_MODELS=str(tmp_path / "models"))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "0"
+    assert override.read_text(encoding="utf-8") == '{"stale": true}\n'
+
+
 def test_a_sibling_symlink_does_not_refuse_and_an_escaping_one_does(tmp_path, monkeypatch):
     models = tmp_path / "models"
     models.mkdir()
@@ -388,7 +435,9 @@ exit 0
 '''
     done = _bash(tmp_path, script, A770B_MODELS=str(models))
     assert done.returncode == 0, done.stderr
-    assert "A770B_<PROFILE>_MODEL" in done.stderr
+    assert "link target" in done.stderr
+    assert str(secret) in done.stderr
+    assert "A770B_<PROFILE>_MODEL" not in done.stderr
     assert "outside" in done.stderr
 
 
