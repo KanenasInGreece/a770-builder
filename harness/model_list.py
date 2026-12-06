@@ -681,6 +681,22 @@ def _path_used(path: str, used: set[str]) -> bool:
     )
 
 
+def _seat_and_switch(environ: dict) -> dict:
+    """Lock and switch policy, only when one of them is set."""
+    extra: dict = {}
+    err = environ.get("A770B_SEAT_LOCK_ERROR") or ""
+    profile = environ.get("A770B_SEAT_PROFILE") or ""
+    source = environ.get("A770B_SEAT_PROFILE_SOURCE") or ""
+    if err:
+        extra["seat_lock"] = {"error": err}
+    elif profile:
+        extra["seat_lock"] = {"profile": profile, "source": source}
+    switch = environ.get("A770B_SWITCH") or ""
+    if switch:
+        extra["switch"] = switch
+    return extra
+
+
 def build_listing(env: dict | None = None) -> tuple[dict, str]:
     """The listing document, and an error string when the registry cannot be read."""
     environ = dict(os.environ if env is None else env)
@@ -708,14 +724,16 @@ def build_listing(env: dict | None = None) -> tuple[dict, str]:
         listed.extend(_unprofiled(rows, environ))
     finally:
         model_resolve.pop_listing_index(token)
-    return {
+    doc = {
         "card": card,
         "mode": mode,
         "registry": path,
         "private_registry": private_basename(path, card, mode, project),
         "fit_rules": fit_rules(environ),
         "rows": listed,
-    }, ""
+    }
+    doc.update(_seat_and_switch(environ))
+    return doc, ""
 
 
 def render_text(doc: dict) -> str:
@@ -724,6 +742,21 @@ def render_text(doc: dict) -> str:
         f"card: {doc.get('card') or '(not set)'} · mode {doc.get('mode') or '(not set)'}",
         f"registry: {doc.get('registry') or '(none)'}",
     ]
+    lock = doc.get("seat_lock")
+    if isinstance(lock, dict):
+        if lock.get("error"):
+            lines.append(f"seat lock: unusable ({lock['error']})")
+        elif lock.get("profile"):
+            lines.append(
+                "seat lock: "
+                + str(lock["profile"])
+                + " (source: "
+                + str(lock.get("source") or "environment")
+                + ")"
+            )
+    switch = doc.get("switch") or ""
+    if switch:
+        lines.append(f"switch: {switch}")
     private = doc.get("private_registry") or ""
     if private:
         lines.append(f"private registry: {private}")

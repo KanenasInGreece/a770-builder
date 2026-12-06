@@ -823,6 +823,30 @@ def test_serve_restarts_when_the_mark_matches_but_the_envelope_does_not(tmp_path
     assert any(line.startswith("start ") for line in lines)
 
 
+def test_serve_does_not_keep_a_different_file_of_the_same_base_name(tmp_path, live_pid):
+    """A ready server whose mark resolves to another file is not already this profile's weights."""
+    env = _serve_env(tmp_path)
+    httpd, thread = _ready_marked_server(env, live_pid)
+    other = tmp_path / "other-weights"
+    other.mkdir()
+    copy = other / QWEN
+    copy.write_text("other\n", encoding="utf-8")
+    env["A770B_SWITCH"] = "ask"
+    env["A770B_QWEN35_9B_Q4KM_VULKAN_MODEL"] = str(copy)
+    try:
+        result = _run_serve(env, "qwen35-9b-q4km-vulkan", timeout=30)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "already up" not in result.stdout
+    assert "switch refused" in result.stderr
+    assert str(copy) in result.stderr
+    lines = _log_lines(env)
+    assert not any(line.startswith("start ") for line in lines)
+
+
 def test_serve_restarts_when_the_mark_context_differs(tmp_path, live_pid):
     env = _serve_env(tmp_path)
     httpd, thread = _ready_marked_server(env, live_pid)

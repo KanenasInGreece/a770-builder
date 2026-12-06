@@ -448,14 +448,17 @@ if [ -f "$t/ku3-seat/.gitignore" ] && grep -qx 'CMakeFiles/' "$t/ku3-seat/.gitig
 else
   echo "FAIL suite: $t/ku3-seat has no .gitignore, or it is missing an expected pattern"; fail=1
 fi
-# the fake local-build.sh's own argv, recorded per call: a "run ... --spec ... --profile qwen35-9b-q4km-vulkan --measure"
-# line and a "verify fake-<id>" line per stage, in order, and no reviewer step (stop/serve) since --reviewer was not given
+# the fake local-build.sh's own argv, recorded per call: a "run ... --spec ... --profile ... --measure
+# --override-lock --replace" line and a "verify fake-<id>" line per stage, in order, and no reviewer
+# step (stop/serve) since --reviewer was not given
 if [ -f "$ku3/argv.log" ] && python3 - "$ku3/argv.log" <<'PY'
 import re, sys
 lines = [l for l in open(sys.argv[1]).read().splitlines() if l.strip()]
 ids = ["s0-pass", "s1-fail", "s2-note", "ref-cpp-example"]
 assert len(lines) == 2 * len(ids), lines
-run_re = re.compile(r"^run \S+ \S+ --spec \S+ --profile qwen35-9b-q4km-vulkan --measure$")
+run_re = re.compile(
+    r"^run \S+ \S+ --spec \S+ --profile qwen35-9b-q4km-vulkan --measure --override-lock --replace$"
+)
 for i, id_ in enumerate(ids):
     run_line, verify_line = lines[2 * i], lines[2 * i + 1]
     assert run_re.match(run_line), (id_, run_line)
@@ -514,7 +517,7 @@ fi
 u8="$t/u8"; mkdir -p "$u8/refused/live/deep" "$u8/good" "$u8/proj/harness" "$u8/proj/config" "$u8/proj/inside/deep"
 echo "witness" > "$u8/refused/live/deep/witness.txt"
 echo "witness" > "$u8/proj/inside/deep/witness.txt"
-cp "$here/harness/profiles.py" "$here/harness/cards.py" "$here/harness/profiling_contract.py" "$here/harness/live_backend.py" "$here/harness/compose_override.py" "$u8/proj/harness/"
+cp "$here/harness/profiles.py" "$here/harness/cards.py" "$here/harness/profiling_contract.py" "$here/harness/live_backend.py" "$here/harness/compose_override.py" "$here/harness/seat_profile.py" "$u8/proj/harness/"
 mkdir -p "$u8/proj/config/registry"
 cp "$here/config/registry/a770.display.json" "$u8/proj/config/registry/a770.display.json"
 cp "$here/config/cards.json" "$u8/proj/config/cards.json"

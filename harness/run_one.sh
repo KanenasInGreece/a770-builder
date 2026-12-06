@@ -7,6 +7,9 @@
 # Leaves the server running for follow-up probes; the worktree is reset by capture_task.sh.
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
 set -uo pipefail
+# env.sh restores an exported A770B_REPLACE. This script has no --replace flag.
+# bench_model.sh drops the value again. qualify does not call this script with it.
+unset A770B_REPLACE
 # The timings section is the only count. A line above that heading is not this row.
 read_server_timings(){
   python3 - "$1" "$2" "$3" <<'PY'

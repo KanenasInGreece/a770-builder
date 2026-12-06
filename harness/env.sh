@@ -29,7 +29,39 @@ fi
 unset _uv_bin _uv_ver _uvx_bin _uvx_ver
 A770B_PROJECT="${A770B_PROJECT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 # shellcheck disable=SC1090 # builder.env is named at run time; the linter cannot follow it and need not
-_a770b_load(){ [ -f "$1" ] && { set -a; . "$1"; set +a; }; return 0; }
+# A file that assigns A770B_SEAT_PROFILE is remembered, unless the caller already exported it.
+# A later file that does not change the value does not take the source.
+_load_builder_file() {
+  [ -f "$1" ] || return 0
+  local _seat_was=0 _seat_prev=""
+  if [ "${A770B_SEAT_PROFILE+x}" = x ]; then
+    _seat_was=1
+    _seat_prev=$A770B_SEAT_PROFILE
+  fi
+  set -a
+  # shellcheck disable=SC1090
+  . "$1"
+  set +a
+  if [ "${_seat_from_caller:-0}" = 0 ] && [ "${A770B_SEAT_PROFILE+x}" = x ]; then
+    if [ "$_seat_was" = 0 ] || [ "$A770B_SEAT_PROFILE" != "$_seat_prev" ]; then
+      _seat_file_source=$1
+    fi
+  fi
+  return 0
+}
+# Names the fence and the live sidecar use. A builder.env file must not supply them.
+# A value the caller exported is restored with the snapshot and kept for a harness script
+# run directly. local-build.sh drops the ones it owns after this file returns.
+_strip_internal() {
+  local name
+  for name in A770B_REPLACE A770B_SWITCH_ROLLBACK A770B_SEAT_LOCK_ERROR A770B_SEAT_PROFILE_SOURCE \
+      A770B_LIVE_PROFILE A770B_LIVE_CARD A770B_LIVE_BACKEND A770B_LIVE_MODE; do
+    case "${_caller_internal:-}" in
+      *" $name "*) ;;
+      *) unset "$name" ;;
+    esac
+  done
+}
 # A relative XDG_CONFIG_HOME is unset. An absolute value is used as given. Same rule as cards.py.
 _xdg_config_home() {
   local dir="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -44,9 +76,21 @@ _xdg_config_home() {
 _user_set_vars_present=0
 [ "${A770B_USER_SET_VARS+set}" = set ] && _user_set_vars_present=1
 _caller_exported=()
+_caller_internal=" "
+_seat_from_caller=0
+_seat_file_source=""
 for _caller_name in "${!A770B_@}"; do
   [ "${!_caller_name@a}" != x ] || _caller_exported+=("$_caller_name")
 done
+for _caller_name in A770B_REPLACE A770B_SWITCH_ROLLBACK A770B_SEAT_LOCK_ERROR A770B_SEAT_PROFILE_SOURCE \
+    A770B_LIVE_PROFILE A770B_LIVE_CARD A770B_LIVE_BACKEND A770B_LIVE_MODE; do
+  [ "${!_caller_name+x}" = x ] || continue
+  [ "${!_caller_name@a}" = x ] || continue
+  _caller_internal+="$_caller_name "
+done
+if [ "${A770B_SEAT_PROFILE+x}" = x ] && [ "${A770B_SEAT_PROFILE@a}" = x ]; then
+  _seat_from_caller=1
+fi
 # Keep in sync with IMAGE_OPTION_ENV_ALLOWLIST in harness/compose_override.py.
 if [ "${GGML_VK_DISABLE_COOPMAT+set}" = set ]; then
   case "${GGML_VK_DISABLE_COOPMAT@a}" in
@@ -56,16 +100,17 @@ fi
 _a770b_snapshot=""
 [ "${#_caller_exported[@]}" -eq 0 ] || _a770b_snapshot=$(declare -p "${_caller_exported[@]}")
 unset _caller_exported _caller_name
-_a770b_load "$A770B_PROJECT/config/builder.env"
-_a770b_load "$(_xdg_config_home)/a770-builder/builder.env"
+_load_builder_file "$A770B_PROJECT/config/builder.env"
+_load_builder_file "$(_xdg_config_home)/a770-builder/builder.env"
 eval "$_a770b_snapshot"                                  # a mode from the calling environment names the per-mode files
 : "${A770B_CARD_MODE:=display}"
 case "$A770B_CARD_MODE" in display|inference) ;; *) echo "⛔ A770B_CARD_MODE must be display or inference (it is '$A770B_CARD_MODE')" >&2; return 2 2>/dev/null || exit 2;; esac
 _a770b_selected_mode=$A770B_CARD_MODE
-_a770b_load "$A770B_PROJECT/config/builder.$A770B_CARD_MODE.env"
-_a770b_load "$(_xdg_config_home)/a770-builder/builder.$A770B_CARD_MODE.env"
+_load_builder_file "$A770B_PROJECT/config/builder.$A770B_CARD_MODE.env"
+_load_builder_file "$(_xdg_config_home)/a770-builder/builder.$A770B_CARD_MODE.env"
 [ "$A770B_CARD_MODE" = "$_a770b_selected_mode" ] || { echo "⛔ a builder.$_a770b_selected_mode.env (in config/ or ~/.config/a770-builder/) sets A770B_CARD_MODE=$A770B_CARD_MODE: a per-mode file cannot switch the mode that selected it" >&2; return 2 2>/dev/null || exit 2; }
 eval "$_a770b_snapshot"; unset _a770b_snapshot _a770b_selected_mode
+_strip_internal
 
 : "${A770B_SERVE_SCRIPT:=$A770B_PROJECT/harness/serve_compose.sh}"
 export A770B_SERVE_SCRIPT
@@ -335,6 +380,64 @@ a770b_profile_var(){ local n; n=$(printf '%s' "$1" | tr 'a-z-' 'A-Z_'); local v=
 uv_run_no_project(){ UV_CACHE_DIR="$A770B_UV_CACHE" uv run --offline --no-project "$@"; }
 # a770b_is_profile <name> — true when the name is in A770B_PROFILES
 a770b_is_profile(){ case " $A770B_PROFILES " in *" $1 "*) return 0;; *) return 1;; esac; }
+# The seat lock is one profile name in the config directory. A value already set, including an
+# empty one, is the lock: the file is not read, so an existing setting keeps working.
+# The caller who exported it is "environment". A builder.env that set it is named by that path.
+# A bad file is recorded and does not unlock. This file does not exit, so stop and read-only
+# commands still start. Source and the lock error are computed here; an incoming value is not kept.
+A770B_SEAT_PROFILE_FILE="$(_xdg_config_home)/a770-builder/seat-profile"
+unset A770B_SEAT_PROFILE_SOURCE A770B_SEAT_LOCK_ERROR
+if [ "${_seat_from_caller:-0}" = 1 ]; then
+  A770B_SEAT_PROFILE_SOURCE=environment
+  export A770B_SEAT_PROFILE A770B_SEAT_PROFILE_SOURCE A770B_SEAT_PROFILE_FILE
+elif [ -n "${_seat_file_source:-}" ] && [ "${A770B_SEAT_PROFILE+x}" = x ]; then
+  A770B_SEAT_PROFILE_SOURCE=$_seat_file_source
+  export A770B_SEAT_PROFILE A770B_SEAT_PROFILE_SOURCE A770B_SEAT_PROFILE_FILE
+else
+  unset A770B_SEAT_PROFILE
+  # No reader and no seat file stays unlocked. A seat file that cannot be read,
+  # for any reason, is a lock error and does not unlock.
+  if [ -e "$A770B_SEAT_PROFILE_FILE" ] || [ -L "$A770B_SEAT_PROFILE_FILE" ]; then
+    _seat_present=1
+  else
+    _seat_present=0
+  fi
+  if [ ! -f "$A770B_PROJECT/harness/seat_profile.py" ] || [ ! -r "$A770B_PROJECT/harness/seat_profile.py" ]; then
+    if [ "$_seat_present" = 1 ]; then
+      _seat_line="ERROR seat-profile could not be read"
+    else
+      _seat_line=MISSING
+    fi
+  else
+    _seat_line=$(python3 "$A770B_PROJECT/harness/seat_profile.py" read 2>/dev/null) \
+      || _seat_line="ERROR seat-profile could not be read"
+  fi
+  case "$_seat_line" in
+    MISSING) ;;
+    "OK "*)
+      _seat_name=${_seat_line#OK }
+      if a770b_is_profile "$_seat_name"; then
+        A770B_SEAT_PROFILE="$_seat_name"
+        A770B_SEAT_PROFILE_SOURCE=$A770B_SEAT_PROFILE_FILE
+        export A770B_SEAT_PROFILE A770B_SEAT_PROFILE_SOURCE
+      else
+        A770B_SEAT_LOCK_ERROR="$_seat_name is not in the active registry"
+        export A770B_SEAT_LOCK_ERROR
+      fi
+      ;;
+    "ERROR "*)
+      A770B_SEAT_LOCK_ERROR=${_seat_line#ERROR }
+      export A770B_SEAT_LOCK_ERROR
+      ;;
+    *)
+      A770B_SEAT_LOCK_ERROR="seat-profile could not be read"
+      export A770B_SEAT_LOCK_ERROR
+      ;;
+  esac
+  unset _seat_line _seat_name _seat_present
+  export A770B_SEAT_PROFILE_FILE
+fi
+unset _seat_from_caller _seat_file_source _caller_internal
 # profile_refusal <name> — the one refusal for a profile this card does not have: it names the card, the mode and this
 # card's own profiles, or quotes profiles.py's empty line when the card has none. Never another card's rows.
 profile_refusal(){

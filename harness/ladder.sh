@@ -48,6 +48,12 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck disable=SC1091
 . "$here/env.sh"; . "$here/guard.sh"
+# env.sh restores an exported A770B_REPLACE. This script has no --replace flag.
+# Rung 6 passes --replace on local-build.sh itself. A value left in the shell
+# must not replace a loaded model.
+unset A770B_REPLACE
+# never, or a seat file that cannot be read, refuses before the dry-run and before any rung.
+refuse_replacement_job kit || exit $?
 die(){ echo "⛔ $*" >&2; exit 2; }
 # Empty is unset. Anything else must be a positive integer number of seconds.
 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import profiling_contract; profiling_contract.parse_absorb_limit()' "$here" || exit $?

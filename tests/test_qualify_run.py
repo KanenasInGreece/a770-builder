@@ -1110,3 +1110,105 @@ def test_wp1_smoke_reads_a_local_http_stub(box, tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_paused_suite_does_not_inherit_replace(box):
+    """The job-wide export must not still be set once serve is over."""
+    box["A770B_QUALIFY_PAUSE_PHASE"] = "suite"
+    box["A770B_SWITCH"] = "ask"
+    proc = subprocess.Popen(
+        ["bash", QUALIFY, "start", "--foreground", *_gguf(box)],
+        env=box,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        job = None
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            found = _jobs(box)
+            pidfile = Path(box["A770B_DATA"]) / "logs" / "run.pid"
+            if found and pidfile.is_file() and pidfile.read_text().strip():
+                job = found[0]
+                break
+            time.sleep(0.1)
+        assert job is not None
+        suite_pid = int((Path(box["A770B_DATA"]) / "logs" / "run.pid").read_text().strip())
+        raw = Path(f"/proc/{suite_pid}/environ").read_bytes().split(b"\0")
+        assert b"A770B_REPLACE=1" not in raw
+        stopped = _run(box, ["stop", job.name], timeout=40)
+        proc.wait(timeout=20)
+        assert stopped.returncode == 0, stopped.stderr
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+def test_llama_cpp_serve_receives_replace_only_on_its_command(box, tmp_path):
+    """argv.log names the flag on the serve line. The runner does not export it."""
+    bind = tmp_path / "fakebin"
+    bind.mkdir()
+    docker = bind / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        "case \" $* \" in\n"
+        "  *\" image inspect \"*) printf '%s\\n' sha256:abc; exit 0 ;;\n"
+        "esac\n"
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
+    opencode = tmp_path / "opencode"
+    opencode.mkdir()
+    binary = opencode / "opencode"
+    binary.write_text("#!/bin/sh\ncase \"$1\" in --version) echo 1.19.6;; run) echo ' --dir ';; esac\nexit 0\n")
+    binary.chmod(0o755)
+    env = dict(box)
+    env.pop("A770B_QUALIFY_STUB", None)
+    env["PATH"] = f"{bind}:/usr/bin:/bin"
+    env["A770B_OPENCODE_BIN"] = str(opencode)
+    env["A770B_DOCKER"] = str(docker)
+    env["A770B_SWITCH"] = "ask"
+    env["A770B_ALLOW_NO_NVTOP"] = "1"
+    env["A770B_CARD"] = "a770"
+    env["A770B_CARD_MODE"] = "display"
+    env["A770B_REFUSE"] = "/nonexistent"
+    env["A770B_VRAM_CAP_GIB"] = "13"
+    env["A770B_HOST"] = "127.0.0.1"
+    env["A770B_PORT"] = "9"
+    env["A770B_SERVE"] = "compose"
+    env["A770B_COMPOSE_PROJECT"] = "qualify-replace"
+    env["A770B_DRM_CARD"] = "/dev/dri/card0"
+    env["A770B_DRM_RENDER"] = "/dev/dri/renderD128"
+    env["A770B_RENDER_GID"] = "105"
+    env["A770B_VIDEO_GID"] = "39"
+    proc = subprocess.Popen(
+        ["bash", QUALIFY, "start", "--foreground", *_gguf(env)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    line = ""
+    try:
+        deadline = time.time() + 60
+        while time.time() < deadline and proc.poll() is None:
+            found = _jobs(env)
+            if found:
+                log = found[0] / "evidence" / "argv.log"
+                if log.is_file():
+                    for item in log.read_text(encoding="utf-8").splitlines():
+                        if item.startswith("serve:"):
+                            line = item
+                            break
+            if line:
+                break
+            time.sleep(0.1)
+        assert line.startswith("serve:"), proc.stderr.read() if proc.poll() is not None else "no serve line"
+        assert "A770B_REPLACE=1" in line
+        assert "serve_compose.sh" in line
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
