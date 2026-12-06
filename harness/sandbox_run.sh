@@ -75,7 +75,7 @@ unset A770B_PDEATH_PARENT A770B_PDEATH_ARMED_PID || true
 . "$(dirname "$0")/env.sh"
 . "$(dirname "$0")/guard.sh"
 # The check's one-file test. No OpenCode, no download, no network, and only that directory is writable.
-# The default path below is unchanged, including its OpenCode fetch.
+# The default path below selects a local OpenCode 1 and does not download one.
 if [ "${1:-}" = "--code-only" ]; then
   CODE_DIR="${2:?directory}"
   shift 2
@@ -96,16 +96,25 @@ if [ "${1:-}" = "--code-only" ]; then
     --chdir "$CODE_DIR" \
     "$@"
 fi
+# A run does not download OpenCode. Refuse before the seat is judged or mounted.
+# verify (no bridge, and the command is not opencode) does not execute OpenCode, so it does not need the binary.
+_verify_only=0
+if [ "${A770B_NO_BRIDGE:-0}" = 1 ] && [ -n "${1:-}" ] && [ -n "${2:-}" ]; then
+  if [ "${3:-}" = "--" ]; then _peek="${4:-}"; else _peek="${3:-}"; fi
+  if [ -n "$_peek" ] && [ "$(basename -- "$_peek")" != opencode ]; then _verify_only=1; fi
+fi
+if [ "$_verify_only" != 1 ]; then
+  a770b_require_opencode_v1 || exit 2
+fi
 WT="${1:?worktree}"; CFG="${2:?profile config}"; shift 2; [ "${1:-}" = "--" ] && shift
 WT=$(guard_path_policy "$WT")
 [ -d "$WT" ] || { echo "⛔ sandbox: worktree missing $WT" >&2; exit 2; }
 [ -f "$CFG" ] || { echo "⛔ sandbox: config missing $CFG" >&2; exit 2; }
 # A run with the model bridge, or any command that is opencode itself, is a model run. verify (no bridge) starts no
 # OpenCode, so a repository's own configuration does not stop its tests.
-if [ "${A770B_NO_BRIDGE:-0}" != 1 ] || [ "$(basename -- "${1:-}")" = opencode ]; then guard_seat_config "$WT"; fi
+if [ "$_verify_only" != 1 ]; then guard_seat_config "$WT"; fi
 for t in bwrap socat uv setpriv; do command -v "$t" >/dev/null || { echo "⛔ sandbox: $t not installed" >&2; exit 2; }; done
-A770B_OPENCODE_FETCH=1 a770b_require_opencode_v1 || exit 2
-OC_BIN=$(a770b_opencode_bin)
+if [ "$_verify_only" = 1 ]; then OC_BIN=""; else OC_BIN=$(a770b_opencode_bin); fi
 UV=$(readlink -f "$(command -v uv)")
 [ -d "$A770B_UV_CACHE" ] || { echo "⛔ sandbox: uv cache $A770B_UV_CACHE missing — run harness/warm_cache.sh once (the sandbox has no network)" >&2; exit 2; }
 SOCK="$A770B_DATA/logs/llama-bridge.sock"; BRIDGE=""
@@ -136,7 +145,9 @@ ARGS=(
   --tmpfs "$HOME"
   --bind "$WT" "$WT"
   --ro-bind "$WT/.git" "$WT/.git"
-  --ro-bind "$OC_BIN" "$OC_BIN"
+)
+if [ -n "$OC_BIN" ]; then ARGS+=(--ro-bind "$OC_BIN" "$OC_BIN"); fi
+ARGS+=(
   --ro-bind "$CFG" "$HOME/.config/opencode/local-profile.jsonc"
   --dir "$HOME/.local/share/opencode" --dir "$HOME/.cache/opencode"
   --ro-bind "$UV" "$HOME/.local/bin/uv"
@@ -144,7 +155,7 @@ ARGS=(
   --unshare-pid --unshare-uts --unshare-ipc --unshare-net --die-with-parent --new-session
   --clearenv
   --setenv HOME "$HOME" --setenv USER "$USER" --setenv TERM dumb --setenv LANG C.UTF-8
-  --setenv PATH "$HOME/.local/bin:$OC_BIN:/usr/local/bin:/usr/bin:/bin"
+  --setenv PATH "$HOME/.local/bin${OC_BIN:+:$OC_BIN}:/usr/local/bin:/usr/bin:/bin"
   --setenv OPENCODE_CONFIG "$HOME/.config/opencode/local-profile.jsonc" --setenv OPENCODE_DISABLE_MODELS_FETCH 1 --setenv OPENCODE_DISABLE_AUTOUPDATE 1
   --setenv UV_CACHE_DIR "$HOME/.cache/uv" --setenv UV_PYTHON_INSTALL_DIR "$HOME/.local/share/uv/python" --setenv UV_OFFLINE 1 --setenv UV_NO_SYNC 1
   --setenv A770B_PORT "$A770B_PORT"

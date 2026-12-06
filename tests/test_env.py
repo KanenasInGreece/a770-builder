@@ -518,8 +518,9 @@ def test_doctor_does_not_resolve_opencode_from_current_directory(tmp_path):
         capture_output=True, text=True,
     )
     if supported.returncode == 0:
-        assert "ok   opencode: a profile run installs OpenCode 1.19.6 when PATH is not OpenCode 1" in result.stdout
-        assert "MISSING opencode:" not in result.stdout
+        assert "MISSING opencode:" in result.stdout
+        assert "local-build.sh setup-opencode --yes" in result.stdout
+        assert "a profile run installs" not in result.stdout
     else:
         assert "MISSING opencode:" in result.stdout
     assert "could not install" not in result.stderr
@@ -610,13 +611,14 @@ def test_run_branch_requires_opencode_v1_before_serve():
     end = text.find("\n  verify)", start)
     branch = text[start:end]
     require_at = branch.find("a770b_require_opencode_v1")
+    guard_at = branch.find("guard_worktree")
     serve_at = branch.find('serve "$profile"')
     attach_at = branch.find("_attach_running_server")
-    engine_at = branch.find("--engine needs --base-url")
-    assert require_at != -1 and serve_at != -1 and attach_at != -1 and engine_at != -1
-    assert engine_at < require_at
+    assert require_at != -1 and guard_at != -1 and serve_at != -1 and attach_at != -1
+    assert require_at < guard_at
     assert require_at < serve_at
     assert require_at < attach_at
+    assert "A770B_OPENCODE_FETCH=1" not in branch
 
 
 # ── A770B_SERVE: compose only ───────────────────────────────────────────────────────────────────────────────

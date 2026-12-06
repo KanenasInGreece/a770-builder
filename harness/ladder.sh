@@ -303,7 +303,8 @@ if [ "$DRYRUN" = 1 ]; then
   exit 0
 fi
 
-A770B_OPENCODE_FETCH=1 a770b_require_opencode_v1 || exit 2
+# A run does not download OpenCode. Refuse before a server starts. Dry-run already exited above.
+a770b_require_opencode_v1 || exit 2
 
 # Stop ONLY the exact container ID this ladder run started, never project-level compose down.
 unset A770B_OWNED_CIDS_FILE

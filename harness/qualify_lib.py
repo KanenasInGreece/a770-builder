@@ -1298,7 +1298,7 @@ if ! a770b_opencode_v1_ok; then
 fi
 a770b_opencode_v1_ok || exit 1
 bin=$(a770b_opencode_bin) || exit 1
-"$bin/opencode" --version | head -n 1
+OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 "$bin/opencode" --version | head -n 1
 """
     try:
         run = subprocess.run(

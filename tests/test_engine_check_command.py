@@ -760,12 +760,16 @@ def test_run_measure_skips_the_gate_and_names_a_failed_check(tmp_path):
         assert "measurement skipped the gate" in plain.stdout
         assert "a failed check was passed over" in plain.stdout
         assert "check failed at depth" in plain.stdout
-        box["env"]["A770B_OPENCODE_BIN"] = str(tmp_path / "not-a-binary")
+        _script(bind / "opencode", "#!/bin/sh\n"
+                "if [ \"${1:-}\" = --version ]; then echo 1.19.6; exit 0; fi\n"
+                "if [ \"${1:-}\" = run ] && [ \"${2:-}\" = --help ]; then echo '  --dir   directory'; exit 0; fi\n"
+                "exit 0\n")
+        (seat / "leftover").write_text("x\n", encoding="utf-8")
         ran = _run(box["env"], "run", str(seat), str(brief), "--profile", PROFILE, "--measure")
-        assert "measurement skipped the gate" in ran.stdout
+        assert "measurement skipped the gate" in ran.stdout, ran.stdout + ran.stderr
         assert "a failed check was passed over" in ran.stdout
         assert "installed build b99999 differs" not in ran.stderr
-        assert "OpenCode 1 is required" in ran.stderr
+        assert "not clean" in ran.stderr
     finally:
         box["server"].close()
 

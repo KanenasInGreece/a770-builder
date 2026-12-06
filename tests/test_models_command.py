@@ -500,6 +500,15 @@ def test_doctor_separates_a_missing_model_from_a_host_gap(tmp_path):
         "A770B_HOST": "127.0.0.1",
         "A770B_PORT": "9",
     })
+    oc = bin_dir / "opencode"
+    oc.write_text(
+        "#!/bin/sh\n"
+        "if [ \"${1:-}\" = --version ]; then echo 1.19.6; exit 0; fi\n"
+        "if [ \"${1:-}\" = run ] && [ \"${2:-}\" = --help ]; then echo '  --dir   directory'; exit 0; fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    oc.chmod(0o755)
     recipes = eng.engine_state.known_recipes()
     eng.engine_state.update_lock(
         env["A770B_DATA"],

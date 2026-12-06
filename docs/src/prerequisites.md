@@ -1,6 +1,6 @@
 # Operating-system prerequisites
 
-Everything on this page is an operating-system package or host setting that you install and configure yourself. **The `local-build` skill and this repository do not ship, install or manage them.** The pinned OpenCode release is the only tool a run downloads for you; `local-build.sh engine build` downloads engines when you pass `--yes` ([security.html](security.html#engine-builds)). `local-build.sh fetch <profile> --yes` downloads that profile's weights. See [Tools that do not come from the distribution](#tools-that-do-not-come-from-the-distribution). Python packages, such as the benchmark client, are fetched by `uv`.
+Everything on this page is an operating-system package or host setting that you install and configure yourself. **The `local-build` skill and this repository do not ship, install or manage them.** A run does not download OpenCode. `local-build.sh setup-opencode --yes` installs the pinned release; `local-build.sh engine build` downloads engines when you pass `--yes` ([security.html](security.html#engine-builds)). `local-build.sh fetch <profile> --yes` downloads that profile's weights. See [Tools that do not come from the distribution](#tools-that-do-not-come-from-the-distribution). Python packages, such as the benchmark client, are fetched by `uv`.
 
 This is an overview of what must be present to run the skill or the kit. Installing and configuring the skill itself is on [running.html](running.html); the packaged coding suite is on [kit-tests.html](kit-tests.html); measuring a model is on [profiling.html](profiling.html).
 
@@ -21,7 +21,7 @@ You need this section, the [GPU driver](#intel-gpu-driver-and-user-space), [Dock
 |---|---|---|---|
 | `python3` | The registry, the client configuration and the run capture are Python; nothing works without it. | `python3` 3.14.10 | `python3` 3.14.3 |
 | `git` | The seat is a Git clone, and reset and capture read it with Git. A source image build also needs it: `engine build` of a pinned commit, and the `vllm-exl3` and `sglang` recipes. | `git-core` 2.56.1 | `git` 2.53.0 |
-| `curl` | Probes and benchmarks the server and downloads the pinned OpenCode. | `curl` 8.18.0 | `curl` 8.18.0 |
+| `curl` | Probes and benchmarks the server. `setup-opencode --yes` uses it to download the pinned OpenCode. | `curl` 8.18.0 | `curl` 8.18.0 |
 | `bwrap` | Is the sandbox; `run` and `verify` refuse without it. | `bubblewrap` 0.12.0 | `bubblewrap` 0.11.1 |
 | `socat` | Bridges the sandbox, which has no network, to the model server. | `socat` 1.8.1.3 | `socat` 1.8.1.1 |
 | `flock` | Takes the card and seat locks that keep two runs apart. | `util-linux-core` 2.41.6 | `util-linux` 2.41.3 |
@@ -46,7 +46,7 @@ sudo apt install git curl python3 bubblewrap socat util-linux nvtop pciutils
 ### Tools that do not come from the distribution
 
 - **`uv`, 0.13.4 or newer** (0.13.5 seen on both reference systems). The sandboxed tests run through it offline, and benchmarks use its `uvx`. The harness refuses to start with an older `uv` or `uvx`, whose certificate bundle trusts a compromised root. Follow the [uv installation page](https://docs.astral.sh/uv/getting-started/installation/).
-- **OpenCode 1**, the coding client that runs inside the sandbox; 1.19.6 is the qualified release (1.19.6 seen on the Fedora system, 1.19.4 on the Ubuntu one). The harness requires a 1.x binary whose `run --help` lists `--dir`. When `A770B_OPENCODE_BIN` is empty and `PATH` has no such binary, a profile run downloads and checksum-verifies 1.19.6 itself on x86_64 and aarch64. To install it yourself, see the [OpenCode documentation](https://opencode.ai/docs/).
+- **OpenCode 1**, the coding client that runs inside the sandbox; 1.19.6 is the qualified release (1.19.6 seen on the Fedora system, 1.19.4 on the Ubuntu one). The harness requires a 1.x binary whose `run --help` lists `--dir`. An empty `A770B_OPENCODE_BIN` uses `PATH`, then the harness install. When neither is OpenCode 1, a run fails offline and names `local-build.sh setup-opencode --yes`. That command installs the pinned 1.19.6 archive on x86_64 and aarch64, and only with `--yes`. `A770B_OPENCODE_FETCH` does not install anything. To install it yourself, see the [OpenCode documentation](https://opencode.ai/docs/).
 
 After installing `uv`, fill the offline cache once with `bash harness/warm_cache.sh`; the sandbox has no network, so its tests fail on a package that is not cached.
 

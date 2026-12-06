@@ -840,6 +840,15 @@ def test_local_build_doctor_and_serve_image_matching_via_lock(tmp_path):
             "A770B_PORT": "9",
         }
     )
+    oc = bin_dir / "opencode"
+    oc.write_text(
+        "#!/bin/sh\n"
+        "if [ \"${1:-}\" = --version ]; then echo 1.19.6; exit 0; fi\n"
+        "if [ \"${1:-}\" = run ] && [ \"${2:-}\" = --help ]; then echo '  --dir   directory'; exit 0; fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    oc.chmod(0o755)
 
     recipes = engine_state.known_recipes()
     # The row was measured on b10805. This test is the image match, so the lock uses that build.
