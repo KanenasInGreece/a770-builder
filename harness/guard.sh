@@ -846,3 +846,294 @@ budget_gate(){
   [ "$ok" = 1 ] || { echo "⛔ budget refused — nothing started"; return 1; }
   echo "✅ budget ok"
 }
+
+# What is loaded on the card, from the live sidecar and then the running servers.
+# One line, and always success: idle, profile NAME, unknown, or unreadable.
+# peek does not delete the sidecar. A failed docker listing is unreadable, not idle,
+# so a card that cannot be proved free is not treated as empty.
+loaded_model() {
+  local peek_json="" name="" out="" rc=0
+  local pidf="$A770B_DATA/logs/llamacpp-a770.pid"
+  local side="$A770B_DATA/logs/live-backend.json"
+  if [ -f "$pidf" ]; then
+    peek_json=$(python3 "$A770B_PROJECT/harness/live_backend.py" peek \
+      --path "$side" --pidfile "$pidf" 2>/dev/null) || peek_json=""
+    if [ -n "$peek_json" ]; then
+      name=$(printf '%s' "$peek_json" | python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("profile") or "")
+except Exception:
+    sys.exit(1)' 2>/dev/null) || name=""
+      if printf '%s' "$name" | grep -qxE '[a-z][a-z0-9-]*'; then
+        printf 'profile %s\n' "$name"
+        return 0
+      fi
+      printf 'unknown\n'
+      return 0
+    fi
+  fi
+  if [ -n "${A770B_DOCKER:-}" ] && [ -n "${A770B_COMPOSE_PROJECT:-}" ]; then
+    out=$("$A770B_DOCKER" ps -q \
+      --filter "label=com.docker.compose.project=${A770B_COMPOSE_PROJECT}" \
+      --filter "label=com.docker.compose.service=llama" 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      printf 'unreadable\n'
+      return 0
+    fi
+    if printf '%s\n' "$out" | grep -q '[^[:space:]]'; then
+      printf 'unknown\n'
+      return 0
+    fi
+  fi
+  rc=0
+  python3 "$A770B_PROJECT/harness/strata_managed.py" id >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    printf 'idle\n'
+  elif [ "$rc" -eq 0 ]; then
+    printf 'unknown\n'
+  else
+    printf 'unreadable\n'
+  fi
+}
+
+# The model basename recorded in the live sidecar, or empty when it cannot be read.
+# live_backend.py rejects a slash, so this is never a path. A matching base name
+# does not prove the same file is loaded. switch_fence compares the mounted file
+# or the mark, and says so when neither resolves.
+_sidecar_model_name() {
+  local peek_json="" model=""
+  local pidf="$A770B_DATA/logs/llamacpp-a770.pid"
+  local side="$A770B_DATA/logs/live-backend.json"
+  [ -f "$pidf" ] || return 0
+  peek_json=$(python3 "$A770B_PROJECT/harness/live_backend.py" peek \
+    --path "$side" --pidfile "$pidf" 2>/dev/null) || return 0
+  model=$(printf '%s' "$peek_json" | python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("model") or "")
+except Exception:
+    sys.exit(1)' 2>/dev/null) || return 0
+  case "$model" in
+    ""|*/*) return 0 ;;
+  esac
+  printf '%s\n' "$model"
+}
+
+# One resolved host path mounted under /models, or AMBIGUOUS when several files
+# are bound and none is the single file of the sidecar's base name. Empty when
+# no container mount identifies a file: the caller then reads the mark.
+# The sidecar cannot store a path, so this bind is what is actually loaded.
+_mounted_weights_path() {
+  local name="${1:-}" cid="" json="" n=0
+  [ -n "${A770B_DOCKER:-}" ] && [ -n "${A770B_COMPOSE_PROJECT:-}" ] || return 0
+  cid=$("$A770B_DOCKER" ps -q \
+    --filter "label=com.docker.compose.project=${A770B_COMPOSE_PROJECT}" \
+    --filter "label=com.docker.compose.service=llama" 2>/dev/null) || return 0
+  n=$(printf '%s\n' "$cid" | grep -c '[^[:space:]]' || true)
+  if [ "$n" -gt 1 ]; then
+    printf 'AMBIGUOUS\n'
+    return 0
+  fi
+  [ "$n" = 1 ] || return 0
+  cid=$(printf '%s\n' "$cid" | grep '[^[:space:]]' | head -n 1)
+  json=$("$A770B_DOCKER" inspect -f '{{json .Mounts}}' "$cid" 2>/dev/null) || return 0
+  [ -n "$json" ] || return 0
+  printf '%s' "$json" | python3 -c '
+import json, os, sys
+name = sys.argv[1]
+try:
+    mounts = json.loads(sys.stdin.read() or "[]")
+except Exception:
+    raise SystemExit(0)
+if not isinstance(mounts, list):
+    raise SystemExit(0)
+found = []
+
+def add(path):
+    if path and os.path.isfile(path):
+        real = os.path.realpath(path)
+        if real not in found:
+            found.append(real)
+
+for item in mounts:
+    if not isinstance(item, dict):
+        continue
+    source = str(item.get("Source") or "")
+    dest = str(item.get("Destination") or "")
+    if not source or not dest.startswith("/models"):
+        continue
+    if os.path.isfile(source):
+        add(source)
+    elif os.path.isdir(source) and name and dest.rstrip("/") == "/models":
+        add(os.path.join(source, name))
+if len(found) > 1 and name:
+    matched = [path for path in found if os.path.basename(path) == name]
+    if matched:
+        found = matched
+if len(found) == 1:
+    print(found[0])
+elif len(found) > 1:
+    print("AMBIGUOUS")
+' "$name"
+}
+
+# The mark's first line when that path exists. A bare name is not a file.
+_mark_weights_raw() {
+  local mark="$A770B_DATA/logs/llamacpp-a770.model" line=""
+  [ -f "$mark" ] || return 0
+  IFS= read -r line < "$mark" || true
+  [ -n "$line" ] && [ -e "$line" ] || return 0
+  printf '%s\n' "$line"
+}
+
+# A sentence naming two different files, when the mount or the mark resolves
+# and the requested file does too. Empty when the live state has no path.
+# An unidentified server is still a replacement; this only adds the paths.
+_different_file_clause() {
+  local wanted="${1:-}" mounted="" loaded_raw="" loaded_resolved="" wanted_resolved=""
+  [ -n "$wanted" ] || return 0
+  mounted=$(_mounted_weights_path "")
+  if [ -n "$mounted" ] && [ "$mounted" != AMBIGUOUS ]; then
+    loaded_raw=$mounted
+    loaded_resolved=$mounted
+  else
+    loaded_raw=$(_mark_weights_raw)
+    [ -n "$loaded_raw" ] || return 0
+    loaded_resolved=$(readlink -f -- "$loaded_raw")
+  fi
+  [ -e "$wanted" ] || return 0
+  wanted_resolved=$(readlink -f -- "$wanted")
+  [ -n "$loaded_resolved" ] && [ "$loaded_resolved" != "$wanted_resolved" ] || return 0
+  printf ' The loaded file is %s and the requested file is %s.' "$loaded_raw" "$wanted"
+}
+
+# Refuse replacing a loaded model. Call only while the card lock is held, so the
+# read and the later stop are one decision. The same profile may restart when the
+# loaded file is the one requested, or when no file was named. The loaded file is
+# the container bind under /models, or else the mark's first line. The sidecar
+# records only a base name, and that name is not proof. When neither the mount
+# nor the mark resolves, the refusal says the requested file was not compared.
+# Idle is not a replacement. allow and an unset policy return before any server
+# is queried. A failed reload stops the new server before the previous one
+# starts, so that start sees an idle card. There is no separate bypass.
+switch_fence() {
+  local requested="${1:-${A770B_LIVE_PROFILE:-}}"
+  local wanted="${2:-}"
+  local state="" why="" policy="${A770B_SWITCH:-}" loaded_file="" base=""
+  local mounted="" loaded_raw="" loaded_resolved="" wanted_resolved="" found=""
+  if ! _inherited_lock_valid 9 "${A770B_CARD_LOCK_PATH:-}" "${A770B_CARD_LOCK_PATH:-}"; then
+    echo "⛔ switch fence requires the card lock" >&2
+    return 2
+  fi
+  case "$policy" in
+    ""|allow) return 0 ;;
+    ask|never) ;;
+    *)
+      echo "⛔ A770B_SWITCH must be ask, never or allow (it is '$policy')" >&2
+      return 2
+      ;;
+  esac
+  state=$(loaded_model)
+  if [ "$state" = idle ]; then
+    return 0
+  fi
+  if [ -n "$requested" ] && [ "$state" = "profile $requested" ]; then
+    if [ -z "$wanted" ]; then
+      return 0
+    fi
+    loaded_file=$(_sidecar_model_name)
+    base=$(basename -- "$wanted")
+    mounted=$(_mounted_weights_path "$loaded_file")
+    if [ "$mounted" = AMBIGUOUS ]; then
+      why="the loaded profile is $requested and the live mounts do not identify one loaded file. The sidecar records only the base name${loaded_file:+ $loaded_file}. The requested file was not compared with one resolved path or one mounted file."
+    else
+      if [ -n "$mounted" ]; then
+        loaded_resolved=$mounted
+        loaded_raw=$mounted
+      else
+        loaded_raw=$(_mark_weights_raw)
+        if [ -n "$loaded_raw" ]; then
+          loaded_resolved=$(readlink -f -- "$loaded_raw")
+        fi
+      fi
+      if [ -e "$wanted" ]; then
+        wanted_resolved=$(readlink -f -- "$wanted")
+      elif [ "${wanted#/}" = "$wanted" ] && declare -F a770b_model_path >/dev/null; then
+        found=$(a770b_model_path "$wanted" 2>/dev/null) || found=""
+        if [ -n "$found" ] && [ -e "$found" ]; then
+          wanted_resolved=$(readlink -f -- "$found")
+        fi
+      fi
+      if [ -n "$loaded_resolved" ] && [ -n "$wanted_resolved" ] && [ "$loaded_resolved" = "$wanted_resolved" ]; then
+        return 0
+      fi
+      if [ -n "$loaded_resolved" ] && [ -n "$wanted_resolved" ]; then
+        why="the loaded profile is $requested ($loaded_raw) and the requested file is $wanted"
+        if [ "$loaded_resolved" != "$loaded_raw" ]; then
+          why="$why (resolved loaded path $loaded_resolved)"
+        fi
+        if [ "$wanted_resolved" != "$wanted" ]; then
+          why="$why (resolved requested path $wanted_resolved)"
+        fi
+      elif [ -n "$loaded_file" ] && [ "$loaded_file" != "$base" ]; then
+        why="the loaded profile is $requested ($loaded_file) and the requested file is $base. The live state has only those base names, not the resolved path or the mounted file."
+      else
+        why="the loaded profile is $requested and the live state has only the base name${loaded_file:+ $loaded_file}. The requested file was not compared with a resolved path or a mounted file."
+      fi
+    fi
+  else
+    case "$state" in
+      "profile "*) why="the loaded profile is ${state#profile }" ;;
+      unknown) why="a server is running and its profile cannot be identified" ;;
+      *) why="the card could not be read, so a loaded model cannot be ruled out" ;;
+    esac
+    if [ -n "$wanted" ]; then
+      why="$why$(_different_file_clause "$wanted")"
+    fi
+  fi
+  case "$policy" in
+    ask)
+      if [ "${A770B_REPLACE:-}" = 1 ]; then return 0; fi
+      echo "⛔ switch refused: $why. A770B_SWITCH=ask needs --replace to replace the loaded model." >&2
+      return 2
+      ;;
+    never)
+      echo "⛔ switch refused: $why. A770B_SWITCH=never refuses a replacement even with --replace. Change A770B_SWITCH." >&2
+      return 2
+      ;;
+  esac
+}
+
+# use --clear runs harness/seat_profile.py. When that reader cannot be read,
+# the remedy is a reinstall or sync_local_build.sh. A bad file still names --clear.
+seat_unusable_refusal() {
+  if printf '%s\n' "${A770B_SEAT_LOCK_ERROR:-}" | grep -F -q 'could not be read'; then
+    printf '%s\n' "the seat lock file is unusable (${A770B_SEAT_LOCK_ERROR}). harness/seat_profile.py cannot be read. Reinstall the skill or run sync_local_build.sh."
+    return 0
+  fi
+  printf '%s\n' "the seat lock file is unusable (${A770B_SEAT_LOCK_ERROR}). Run local-build.sh use --clear."
+}
+
+# qualify and the kit can replace the loaded model. Under never, or with a bad
+# seat file, refuse before any job directory or stage command.
+refuse_replacement_job() {
+  local who="${1:-kit}"
+  if [ -n "${A770B_SEAT_LOCK_ERROR:-}" ]; then
+    echo "⛔ $(seat_unusable_refusal) Nothing was started." >&2
+    return 2
+  fi
+  case "${A770B_SWITCH:-}" in
+    ""|allow|ask) return 0 ;;
+    never)
+      if [ "$who" = qualify ]; then
+        echo "⛔ qualify serves the model under test, and the kit may serve that profile and a reviewer. Each of those can replace the model loaded on the card. A770B_SWITCH=never refuses that until A770B_SWITCH is changed. Nothing was started." >&2
+      else
+        echo "⛔ the kit serves the profile under test and, when a reviewer is named, stops that server and serves the reviewer. A770B_SWITCH=never refuses that replacement until A770B_SWITCH is changed. Nothing was started." >&2
+      fi
+      return 2
+      ;;
+    *)
+      echo "⛔ A770B_SWITCH must be ask, never or allow (it is '${A770B_SWITCH}'). Nothing was started." >&2
+      return 2
+      ;;
+  esac
+}

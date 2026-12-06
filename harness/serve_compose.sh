@@ -1185,6 +1185,9 @@ card_lock
 _strata_rc=0
 python3 "$(dirname "$0")/strata_managed.py" id >/dev/null || _strata_rc=$?
 [ "$_strata_rc" = 1 ] || { echo "⛔ stop managed Strata before starting a builder container" >&2; exit 3; }
+# compose down is the replacement. The seat lock is enforced by local-build.sh on
+# run, serve and bench. A direct start does not consult that lock.
+switch_fence "${A770B_LIVE_PROFILE:-}" "$MODEL" || exit $?
 _keep_serve_log
 if ! _compose_query down >/dev/null; then
   echo "⛔ compose down failed — the card is NOT free; prior ownership files retained" >&2

@@ -162,6 +162,9 @@ def main(argv):
     r = sub.add_parser("read")
     r.add_argument("--path", required=True)
     r.add_argument("--pidfile", required=True)
+    pk = sub.add_parser("peek")
+    pk.add_argument("--path", required=True)
+    pk.add_argument("--pidfile", required=True)
     rb = sub.add_parser("reload-blocked")
     rb.add_argument("--lock-held", action="store_true")
     rb.add_argument("--run-pid-alive", action="store_true")
@@ -195,7 +198,11 @@ def main(argv):
         return 0
     if args.cmd == "remote-cannot-switch":
         return 0 if remote_cannot_switch(args.host) else 1
-    obj = read(args.path, args.pidfile)
+    if args.cmd == "peek":
+        # peek leaves a stale sidecar in place. read is what removes it.
+        obj = peek(args.path, args.pidfile)
+    else:
+        obj = read(args.path, args.pidfile)
     if obj is None:
         return 1
     print(json.dumps(obj))

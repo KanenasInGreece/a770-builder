@@ -201,6 +201,8 @@ fi
 [ -f "$SUITE" ] && [ ! -L "$SUITE" ] || die "suite not found, or a symlink: $SUITE"
 LOCAL_BUILD="${A770B_LOCAL_BUILD:-$A770B_PROJECT/skills/local-build/scripts/local-build.sh}"
 [ -f "$LOCAL_BUILD" ] || die "local-build.sh not found: $LOCAL_BUILD (set A770B_LOCAL_BUILD)"
+# Before any stage, including --dry-run, so never does not fail halfway through a task.
+refuse_replacement_job kit || exit $?
 SUITE_DIR=$(cd "$(dirname "$SUITE")" && pwd)
 KIT_SEAT_SRC="$SUITE_DIR/seat"
 REFDIR="$SUITE_DIR/reference"
@@ -1338,7 +1340,7 @@ review_stage(){
   if ! bash "$LOCAL_BUILD" stop >/dev/null 2>&1; then
     echo "⚠ builder stop failed before reviewer $REVIEWER — no score" >&2; echo null; return 0
   fi
-  if ! bash "$LOCAL_BUILD" serve "$REVIEWER" --measure >/dev/null 2>&1; then
+  if ! bash "$LOCAL_BUILD" serve "$REVIEWER" --measure --override-lock --replace >/dev/null 2>&1; then
     echo "⚠ reviewer profile $REVIEWER did not start — no score" >&2; echo null; return 0
   fi
   body=$(python3 - "$rubric" "$artefact" <<'PY'
@@ -1414,15 +1416,15 @@ process_task(){
       echo "[dry-run] $id: export seat (paste: ${SEAT_STATE[*]:-none}) -> git commit -m \"kit seat for $id\""
     fi
     if [ ${#RUN_ATTACH[@]} -gt 0 ]; then
-      echo "[dry-run] $id: $LOCAL_BUILD run $WT $briefpath --spec $specpath --profile $PROFILE --measure ${RUN_ATTACH[*]}"
+      echo "[dry-run] $id: $LOCAL_BUILD run $WT $briefpath --spec $specpath --profile $PROFILE --measure ${RUN_ATTACH[*]} --override-lock --replace"
     else
-      echo "[dry-run] $id: $LOCAL_BUILD run $WT $briefpath --spec $specpath --profile $PROFILE --measure"
+      echo "[dry-run] $id: $LOCAL_BUILD run $WT $briefpath --spec $specpath --profile $PROFILE --measure --override-lock --replace"
     fi
     if [ -n "$S_WORKING_CMD" ]; then echo "[dry-run] $id: A770B_HIDDEN_ROOT=$HIDDEN_ROOT $LOCAL_BUILD verify <label> $WT --test \"$S_WORKING_CMD\""
     else echo "[dry-run] $id: A770B_HIDDEN_ROOT=$HIDDEN_ROOT $LOCAL_BUILD verify <label> $WT"; fi
     [ -n "$S_CONFORMANCE_CMD" ] && echo "[dry-run] $id: $LOCAL_BUILD verify <label>.conformance $WT --test \"$S_CONFORMANCE_CMD\" (no spec beside it, so no hidden tests ride along)"
     if [ -n "$REVIEWER" ] && [ -n "$S_RUBRIC" ]; then
-      echo "[dry-run] $id: $LOCAL_BUILD stop; $LOCAL_BUILD serve $REVIEWER --measure; POST /v1/chat/completions with $(resolve "$S_RUBRIC") and the patch"
+      echo "[dry-run] $id: $LOCAL_BUILD stop; $LOCAL_BUILD serve $REVIEWER --measure --override-lock --replace; POST /v1/chat/completions with $(resolve "$S_RUBRIC") and the patch"
     fi
     return 0
   fi
@@ -1441,7 +1443,7 @@ process_task(){
   suite_publish_serving_pid "" || suite_warn_publish
   suite_start_serving_pid_watcher
   # The builder stage measures. --measure is the same intent as serve --measure.
-  run_out=$(bash "$LOCAL_BUILD" run "$WT" "$briefpath" --spec "$specpath" --profile "$PROFILE" --measure "${RUN_ATTACH[@]}" 2>&1); rrc=$?
+  run_out=$(bash "$LOCAL_BUILD" run "$WT" "$briefpath" --spec "$specpath" --profile "$PROFILE" --measure --override-lock --replace "${RUN_ATTACH[@]}" 2>&1); rrc=$?
   kill -TERM "$HOST_PID_WATCH_PID" 2>/dev/null || true
   wait "$HOST_PID_WATCH_PID" 2>/dev/null || true
   HOST_PID_WATCH_PID=""

@@ -1242,7 +1242,10 @@ run_phases() {
     for item in "${extra_argv[@]}"; do
       [ -n "$item" ] && clean+=("$item")
     done
-    if ! run_tool_locked serve bash "$here/serve_compose.sh" start "$(pget artifact)" "$CTX" "${clean[@]}"; then
+    # The flag is this command's environment only. Later phases must not inherit it.
+    # serve_compose.sh honours an exported A770B_REPLACE. ladder.sh, bench_model.sh
+    # and run_one.sh drop an inherited value.
+    if ! run_tool_locked serve env A770B_REPLACE=1 bash "$here/serve_compose.sh" start "$(pget artifact)" "$CTX" "${clean[@]}"; then
       serve_rc=$?
     fi
     if [ "$serve_rc" = 0 ]; then
@@ -1251,7 +1254,7 @@ run_phases() {
   else
     copy_profiles || serve_rc=$?
     if [ "$serve_rc" = 0 ]; then
-      if ! run_tool_locked serve bash "$A770B_PROJECT/skills/local-build/scripts/local-build.sh" serve "$PROFILE_NAME" --measure; then
+      if ! run_tool_locked serve bash "$A770B_PROJECT/skills/local-build/scripts/local-build.sh" serve "$PROFILE_NAME" --measure --override-lock --replace; then
         serve_rc=$?
       fi
     fi
@@ -1381,6 +1384,8 @@ run_phases() {
 }
 
 cmd_run() {
+  # never, an unknown switch, or a bad seat file refuses before the card is taken.
+  refuse_replacement_job qualify || exit $?
   [ -n "${1:-}" ] || die "run needs a job directory"
   # The detached runner loads the model. Refuse a missing OpenCode before the card lock.
   if [ "${A770B_QUALIFY_STUB:-}" != 1 ] && ! command -v a770b-qualify-serve >/dev/null 2>&1; then
@@ -1502,6 +1507,8 @@ use_systemd() {
 }
 
 cmd_start() {
+  # Before the plan, including --dry-run. A bare GGUF check must not run first.
+  refuse_replacement_job qualify || return $?
   local dry=0 fore=0 arg
   # before the job: a mistyped limit must not surface hours into the run
   check_limit_vars || return 2

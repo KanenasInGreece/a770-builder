@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # local-build.sh — the A770 builder seat, serving the profiles of the card mode's own registry. Installed as a skill in every agent's skill dir (copies).
-#   run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]]     (no worktree = the default seat, A770B_SEAT)
+#   run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]]     (no worktree = the default seat, A770B_SEAT)
 #   verify <label|patch> [<worktree>] [--test "<cmd>"] [--timeout S]   re-run a capture's tests inside a fresh sandbox
 #   reset [<worktree>]                                          discard everything in the seat that is not committed (ignored files too)
-#   serve <profile> [--accept-build] [--override-check] [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | models [--json] | stop | stop-run (end the run in progress by its own pid) | version (--version)
+#   serve <profile> [--accept-build] [--override-check] [--override-lock] [--replace] [--measure] | bench <profile> [--pp <sizes>] [--override-lock] [--replace] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
 #   engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan])
 #   check <profile> [--accept-build]   load, tool call, one sandboxed edit, depth, then 8k speed (speed never fails the check)
@@ -90,6 +90,8 @@ fi
 # engine defers data directory creation so read-only list/--plan/refused calls create nothing.
 [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
 . "$A770B_PROJECT/harness/env.sh" || { [ "${1:-}" = "doctor" ] || exit 2; }; . "$A770B_PROJECT/harness/guard.sh"
+# These are this script's own. An inherited value, including one a qualify job exported, does not open the fence.
+unset A770B_REPLACE A770B_SWITCH_ROLLBACK A770B_LIVE_PROFILE A770B_LIVE_CARD A770B_LIVE_BACKEND A770B_LIVE_MODE
 # shellcheck disable=SC1091
 . "$A770B_PROJECT/harness/serve_envelope.sh"
 # shellcheck source=profile_engine.sh
@@ -362,7 +364,16 @@ _serve_signature_matches(){
     IFS= read -r mark_ctx || true
     IFS= read -r mark_hash || true
   } < "$MARK"
-  [ -n "$mark_model" ] && [ "$(basename -- "$mark_model")" = "$req_model" ] || return 1
+  # A shared base name is not the loaded file. The sidecar records only that
+  # name. Keep the server only when the mark's first line and the requested
+  # file both exist and are the same path. A mark that is only a base name,
+  # or a second file of that name, is not this launch.
+  [ -n "$mark_model" ] || return 1
+  if [ -e "$mark_model" ] && [ -e "$gguf" ]; then
+    [ "$(readlink -f -- "$mark_model")" = "$(readlink -f -- "$gguf")" ] || return 1
+  else
+    return 1
+  fi
   [ -n "$mark_ctx" ] && [ "$mark_ctx" = "$ctx" ] || return 1
   [ -n "$mark_hash" ] || return 1
   quant=$(a770b_profile_var "$p" QUANT)
@@ -561,12 +572,15 @@ PY
   req_backend=$(a770b_profile_var "$p" BACKEND)
   export A770B_SERVED_BACKEND="${req_backend:-vulkan}"
   req_model=$(basename "$gguf")
-  # read deletes the sidecar when the pidfile is missing. Do not call it then, and do not stop a container
-  # that is already this project's when there is no pidfile to name it.
+  # peek leaves a stale sidecar in place. A refusal must not delete it. read would.
+  # Do not stop a container that is already this project's when there is no pidfile to name it.
   live_json=""
   if [ -f "$PIDF" ]; then
-    live_json=$(python3 "$LIVE_PY" read --path "$A770B_DATA/logs/live-backend.json" --pidfile "$PIDF" 2>/dev/null) || live_json=""
+    live_json=$(python3 "$LIVE_PY" peek --path "$A770B_DATA/logs/live-backend.json" --pidfile "$PIDF" 2>/dev/null) || live_json=""
   elif [ -n "$(_compose_container_id)" ]; then
+    # No pidfile means the running container has no profile name. That is a
+    # different model. Under allow, the existing refusal still runs and does not stop.
+    switch_fence "$p" "$gguf" || return $?
     echo "serve refused: the container is running and the pidfile is missing"
     return 1
   fi
@@ -623,6 +637,8 @@ PY
       rb_args=(); [ "$lock_held" = 1 ] && rb_args+=(--lock-held); [ "$run_alive" = 1 ] && rb_args+=(--run-pid-alive)
       msg=$(python3 "$LIVE_PY" reload-blocked "${rb_args[@]}")
       if [ -n "$msg" ]; then echo "$msg"; return 1; fi
+      # Busy and remote refusals stay first. The fence is under the card lock, before the stop.
+      switch_fence "$p" "$gguf" || return $?
       python3 "$LIVE_PY" reload-sentence --backend "$req_backend" --model "$req_model"
       old_profile=$live_profile
       a770b_is_profile "$old_profile" && _envelope_for_backend "$old_profile"   # stop the OLD server on ITS envelope
@@ -640,6 +656,8 @@ PY
       _envelope_for_backend "$p"
       if [ ! -r "$gguf" ]; then echo "rollback failed: server is down"; return 1; fi
       _export_live "$p"
+      # The failed reload already stopped the new server. The card is idle, or it
+      # still holds that previous profile. Either start is not a forced bypass.
       if _serve_start; then return 0; fi
       bash "$SERVE" stop >/dev/null 2>&1
       echo "rollback failed: server is down"
@@ -652,6 +670,9 @@ PY
   if [ "$skip_unmarked_keep" != 1 ]; then
     if _serve_keep_unmarked; then return 0; fi
   fi
+  # Same profile, including an image or argv restart, is not a replacement.
+  # A different or unidentified server is decided here, before this stop.
+  switch_fence "$p" "$gguf" || return $?
   bash "$SERVE" stop >/dev/null 2>&1
   _serve_start_or_die
 }
@@ -847,6 +868,7 @@ status(){ local c cid strata_rc=0; c=$(current); version 2>&1
   if ! : 9>>"$A770B_DATA/logs/local-build.lock" 2>/dev/null; then echo "run lock: unknown (cannot open $A770B_DATA/logs/local-build.lock)"; elif ( flock -n 9 ) 9>>"$A770B_DATA/logs/local-build.lock"; then echo "run lock: free"; else echo "run lock: HELD — a run, verify, serve or reset is in progress; wait for it"; fi
   if pid=$(run_pid_alive "$A770B_DATA/logs/run.pid"); then echo "run: pid $pid in progress since $(date -r "$A770B_DATA/logs/run.pid" +%H:%M:%S 2>/dev/null || echo "a moment ago") — local-build.sh stop-run ends exactly it"; else echo "run: none"; fi
   local n; if [ -d "$A770B_SEAT/.git" ]; then n=$(seat_dirty "$A770B_SEAT" | wc -l); if [ "$n" = 0 ]; then echo "seat: $A770B_SEAT clean"; else echo "seat: $A770B_SEAT has $n uncommitted or ignored entries — local-build.sh reset before a run"; fi; else echo "seat: $A770B_SEAT is not a git clone"; fi
+  show_seat_lock
 }
 # doctor — what this machine lacks to run the seat, one line per check; never stops at the first MISSING.
 # No run lock, no server, no pull and no write of the lock. Image resolution only reads it.
@@ -1422,17 +1444,60 @@ setup_opencode(){
   a770b_prepare_opencode_v1 --fetch || return $?
   a770b_require_opencode_v1
 }
+# Refuse a switch value this release does not know. Unset stays unset, so status
+# does not print a policy the operator did not set. Unset means allow.
+switch_value_check() {
+  case "${A770B_SWITCH:-}" in
+    ""|allow|ask|never) return 0 ;;
+    *) die "A770B_SWITCH must be ask, never or allow (it is '${A770B_SWITCH}')" ;;
+  esac
+}
+# The seat lock binds run, serve and bench. --override-lock skips a different
+# profile. It does not skip a file that cannot be read. Empty means unlocked.
+seat_lock_check() {
+  local want="$1" override="${2:-0}"
+  if [ -n "${A770B_SEAT_LOCK_ERROR:-}" ]; then
+    die "$(seat_unusable_refusal)"
+  fi
+  if [ -z "${A770B_SEAT_PROFILE:-}" ]; then
+    return 0
+  fi
+  if [ "$want" = "$A770B_SEAT_PROFILE" ]; then
+    return 0
+  fi
+  if [ "$override" = 1 ]; then
+    return 0
+  fi
+  die "seat lock is ${A770B_SEAT_PROFILE} (source: ${A770B_SEAT_PROFILE_SOURCE:-environment}). Another profile needs --override-lock"
+}
+# Print the lock and the switch policy. show-unlocked is for `use` with no lock.
+# status omits the line when nothing is set.
+show_seat_lock() {
+  local show_unlocked="${1:-}"
+  if [ -n "${A770B_SEAT_LOCK_ERROR:-}" ]; then
+    echo "seat lock: unusable (${A770B_SEAT_LOCK_ERROR})"
+  elif [ -n "${A770B_SEAT_PROFILE:-}" ]; then
+    echo "seat lock: ${A770B_SEAT_PROFILE} (source: ${A770B_SEAT_PROFILE_SOURCE:-environment})"
+  elif [ "$show_unlocked" = show-unlocked ]; then
+    echo "seat lock: unlocked"
+  fi
+  if [ -n "${A770B_SWITCH:-}" ]; then
+    echo "switch: ${A770B_SWITCH}"
+  fi
+}
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
   report) shift; report_records | python3 -B "$A770B_PROJECT/harness/report.py" "$@"; exit "${PIPESTATUS[1]}" ;;
   serve)
     shift
     profile=""; A770B_ACCEPT_BUILD=0; A770B_OVERRIDE_CHECK=0
-    measure=0
+    measure=0; override_lock=0
     while [ $# -gt 0 ]; do
       case "$1" in
         --accept-build) A770B_ACCEPT_BUILD=1 ;;
         --override-check) A770B_OVERRIDE_CHECK=1 ;;
+        --override-lock) override_lock=1 ;;
+        --replace) A770B_REPLACE=1; export A770B_REPLACE ;;
         --measure) measure=1 ;;
         --*) die "unknown arg $1" ;;
         *) [ -z "$profile" ] || die "unknown arg $1"; profile="$1" ;;
@@ -1441,6 +1506,9 @@ case "${1:-}" in
     done
     [ -n "$profile" ] || { if [ -n "$A770B_PROFILES" ]; then die "serve needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }
     require_profile "$profile"
+    # Before the card lock, so a refusal does not take the card or start a server.
+    switch_value_check
+    seat_lock_check "$profile" "$override_lock"
     card_lock
     if [ "$measure" = 1 ]; then
       _engine_gate measure "$profile" || exit $?
@@ -1448,9 +1516,48 @@ case "${1:-}" in
       _engine_gate serve "$profile" || exit $?
     fi
     serve "$profile" ;;
-  bench)  [ -n "${2:-}" ] || { if [ -n "$A770B_PROFILES" ]; then die "serve needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }; case "$2" in --*) die "unknown arg $2";; esac; shift; bench_profile "$@" ;;
+  bench)
+    [ -n "${2:-}" ] || { if [ -n "$A770B_PROFILES" ]; then die "serve needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }
+    case "$2" in --*) die "unknown arg $2";; esac
+    shift
+    profile="$1"; shift
+    override_lock=0
+    kept=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --override-lock) override_lock=1 ;;
+        --replace) A770B_REPLACE=1; export A770B_REPLACE ;;
+        *) kept+=("$1") ;;
+      esac
+      shift
+    done
+    require_profile "$profile"
+    # Before bench_profile, which refuses a missing tokenizer before it serves.
+    switch_value_check
+    seat_lock_check "$profile" "$override_lock"
+    bench_profile "$profile" "${kept[@]}" ;;
   reset)  WT=$(guard_worktree "${2:-$A770B_SEAT}") || exit 2; seat_lock "$WT"; reset_worktree "$WT" ;;
   status) status ;;
+  use)
+    shift
+    if [ $# -eq 0 ]; then show_seat_lock show-unlocked; exit 0; fi
+    if [ "$1" = --clear ]; then
+      [ $# -eq 1 ] || die "use --clear takes no profile"
+      python3 "$A770B_PROJECT/harness/seat_profile.py" clear || exit $?
+      echo "seat lock: unlocked"
+      if [ "${A770B_SEAT_PROFILE+x}" = x ]; then
+        echo "A770B_SEAT_PROFILE (source: ${A770B_SEAT_PROFILE_SOURCE:-environment}) still overrides the file"
+      fi
+      exit 0
+    fi
+    [ $# -eq 1 ] || die "use takes one profile, or --clear"
+    require_profile "$1"
+    python3 "$A770B_PROJECT/harness/seat_profile.py" write "$1" || exit $?
+    echo "seat lock: $1 (source: ${A770B_SEAT_PROFILE_FILE})"
+    if [ "${A770B_SEAT_PROFILE+x}" = x ]; then
+      echo "A770B_SEAT_PROFILE (source: ${A770B_SEAT_PROFILE_SOURCE:-environment}) still overrides the file"
+    fi
+    exit 0 ;;
   profiles) if [ -n "$A770B_PROFILES" ]; then shift; python3 "$A770B_PROJECT/harness/profiles.py" card --file "$A770B_PROFILES_FILE" --served "$@"; else empty_registry_line; fi ;;
   models)
     shift
@@ -1496,6 +1603,8 @@ case "${1:-}" in
     done
     [ -n "$profile" ] || { if [ -n "$A770B_PROFILES" ]; then die "check needs a profile name (there is no default profile) — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }
     require_profile "$profile"
+    # check does not replace a loaded model. An unknown switch still refuses here.
+    switch_value_check
     check_profile "$profile" || exit $? ;;
   doctor) doctor ;;
   qualify) shift; exec bash "$A770B_PROJECT/harness/qualify.sh" "$@" ;;
@@ -1587,10 +1696,14 @@ case "${1:-}" in
   run)
     unset A770B_ATTACHED A770B_STRATA_AUTH
     shift; profile=""; timeout=""; spec=""; profile_set=0; base_url=""; served_name=""; engine=""
-    A770B_ACCEPT_BUILD=0; A770B_OVERRIDE_CHECK=0; measure=0
+    A770B_ACCEPT_BUILD=0; A770B_OVERRIDE_CHECK=0; measure=0; override_lock=0
     # `run <brief.md>` uses the default seat; `run <worktree> <brief.md>` names one
     if [ -f "${1:-}" ] && [ ! -d "${1:-}" ]; then WT_RAW="$A770B_SEAT"; BRIEF="$1"; shift 1; else WT_RAW="${1:?worktree or brief}"; BRIEF="${2:?brief.md}"; shift 2; fi
-    while [ $# -gt 0 ]; do case "$1" in --profile) profile="${2:?profile name}"; require_profile "$profile"; profile_set=1; shift;; --timeout) timeout="${2:?seconds}"; shift;; --spec) spec="${2:?spec.json}"; shift;; --base-url) base_url="${2:?base url}"; shift;; --served-model-name) served_name="${2:?served model name}"; shift;; --engine) engine="${2:?engine}"; shift;; --accept-build) A770B_ACCEPT_BUILD=1;; --override-check) A770B_OVERRIDE_CHECK=1;; --measure) measure=1;; *) die "unknown arg $1";; esac; shift; done
+    while [ $# -gt 0 ]; do case "$1" in --profile) profile="${2:?profile name}"; require_profile "$profile"; profile_set=1; shift;; --timeout) timeout="${2:?seconds}"; shift;; --spec) spec="${2:?spec.json}"; shift;; --base-url) base_url="${2:?base url}"; shift;; --served-model-name) served_name="${2:?served model name}"; shift;; --engine) engine="${2:?engine}"; shift;; --accept-build) A770B_ACCEPT_BUILD=1;; --override-check) A770B_OVERRIDE_CHECK=1;; --override-lock) override_lock=1;; --replace) A770B_REPLACE=1; export A770B_REPLACE;; --measure) measure=1;; *) die "unknown arg $1";; esac; shift; done
+    # As soon as the profile is known, before OpenCode and the worktree. A spec
+    # that names the profile is checked again after that file is read.
+    switch_value_check
+    if [ -n "$profile" ]; then seat_lock_check "$profile" "$override_lock"; fi
     if [ -n "$base_url" ] || [ -n "$served_name" ]; then
       [ -n "$base_url" ] && [ -n "$served_name" ] || die "--base-url and --served-model-name are required together"
     fi
@@ -1615,6 +1728,7 @@ case "${1:-}" in
       [ -n "$timeout" ] || [ "$spec_timeout" = "-" ] || timeout="$spec_timeout"
     fi
     [ -n "$profile" ] || { if [ -n "$A770B_PROFILES" ]; then die "no profile: pass --profile <name> (there is no default profile) or set \"profile\" in the specification — one of: $A770B_PROFILES"; else die "$(empty_registry_line)"; fi; }
+    seat_lock_check "$profile" "$override_lock"
     # A refused build must not start a server. OpenCode was already selected, with no download.
     # --measure is the same intent as serve --measure. An attachment still proceeds.
     gate_intent=run
@@ -2213,6 +2327,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--measure] | bench <profile> [--pp <sizes>] [--dry-run] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup-opencode [--yes] | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup-opencode [--yes] | version | check-update" >&2; exit 2 ;;
 esac
 fi

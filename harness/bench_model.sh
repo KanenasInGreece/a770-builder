@@ -6,10 +6,18 @@
 #   ttft_long_ms at ~N tokens of repo text (long-context prefill), toolcall_ms (round trip incl. parse).
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/guard.sh"
 set -euo pipefail
+# env.sh restores an exported A770B_REPLACE. A direct bench has no --replace
+# flag. local-build.sh sets the flag on its own bench command. No caller of
+# this script needs an inherited value (run_one.sh drops it too).
+unset A770B_REPLACE
 check_limit_vars A770B_HEALTH_TRIES A770B_BENCH_MAX_TIME || exit 2
 LABEL="${1:?label}"; GGUF="${2:?gguf}"; CTX="${3:?ctx}"; shift 3 || shift $#
 OUT="$A770B_DATA/results/$LABEL.json"; LOG="$A770B_DATA/logs/llamacpp-a770.log"
 mkdir -p "$A770B_DATA/results"
+# This script stops before it starts, so the fence has to run before that stop.
+# The card lock makes the read and the stop one decision.
+card_lock
+switch_fence "${A770B_LIVE_PROFILE:-${PROFILE:-}}" "$GGUF" || exit $?
 bash "$A770B_SERVE_SCRIPT" stop >/dev/null 2>&1 || true
 t0=$(date +%s.%N)
 bash "$A770B_SERVE_SCRIPT" start "$GGUF" "$CTX" "$@" | tail -1

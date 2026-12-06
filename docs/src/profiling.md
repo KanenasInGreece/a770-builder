@@ -89,7 +89,7 @@ The report holds named checks, the measurements with the depth each was taken at
 
 ## The measuring ladder
 
-[harness/ladder.sh](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/ladder.sh) runs the measurements as six rungs in the foreground and stops at the first failure. Use it to debug one rung, to score the reviewer axes, or to measure an environment-only candidate such as `strata-candidate`. It takes a registry profile name, or a bare GGUF with `--ctx` for a model with no row yet. Its flags and the commands in order are in [AGENTS.md](https://github.com/KanenasInGreece/a770-builder/blob/main/AGENTS.md#the-ladder); `--dry-run` prints every rung's command and writes nothing.
+[harness/ladder.sh](https://github.com/KanenasInGreece/a770-builder/blob/main/harness/ladder.sh) runs the measurements as six rungs in the foreground and stops at the first failure. Use it to debug one rung, to score the reviewer axes, or to measure an environment-only candidate such as `strata-candidate`. It takes a registry profile name, or a bare GGUF with `--ctx` for a model with no row yet. Its flags and the commands in order are in [AGENTS.md](https://github.com/KanenasInGreece/a770-builder/blob/main/AGENTS.md#the-ladder); `--dry-run` prints every rung's command and writes nothing. Under `A770B_SWITCH=never`, or when the seat file exists and cannot be read, the ladder refuses before that dry-run and before rung 1. Nothing is started.
 
 | Rung | What it measures | Stops the ladder when |
 |---|---|---|
