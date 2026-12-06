@@ -401,6 +401,32 @@ def _run_cli(tmp_path: Path, env: dict, profile: str, *extra: str):
     return r, seat, selection, opencode_marker
 
 
+def test_run_exits_1_and_does_not_dispatch_when_the_rollback_start_fails(tmp_path, live_pid):
+    env = _profile_env(tmp_path, live_pid)
+    _make_exec(Path(env["SERVE"]), r'''
+case "$1" in
+  start)
+    printf 'start profile=%s\n' "${A770B_LIVE_PROFILE-}" >> "$SERVE_LOG"
+    exit 1 ;;
+  stop) echo stop >> "$SERVE_LOG"; exit 0 ;;
+  health) echo ready; exit 0 ;;
+  signature) exec bash "$A770B_PROJECT/harness/serve_compose.sh" "$@" ;;
+  *) echo "$1" >> "$SERVE_LOG"; exit 0 ;;
+esac
+''')
+    with _Server() as port:
+        env["A770B_PORT"] = str(port)
+        result, seat, _selection, ran = _run_cli(tmp_path, env, RAM24)
+    text = result.stdout + result.stderr
+    assert "rollback failed: server is down" in text
+    assert result.returncode == 1, text
+    assert f"start profile={RAM24}" in _serve_log(env), text
+    assert f"start profile={BASE}" in _serve_log(env), text
+    assert not ran.exists(), text
+    assert not (seat / "Local_Documentation" / "briefs").exists(), text
+    assert not (Path(env["A770B_DATA"]) / "logs" / "last-build.log.path").exists(), text
+
+
 def test_run_refuses_to_dispatch_when_serve_rolled_back_to_the_previous_profile(tmp_path, live_pid):
     env = _profile_env(tmp_path, live_pid, fail_profile=RAM24)
     with _Server() as port:

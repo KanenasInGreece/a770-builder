@@ -1663,33 +1663,92 @@ def _locate_pair(env, name: str):
     return working[0], storage[0]
 
 
+def _artifact_rels(row: dict) -> list[str]:
+    artifact = row.get("artifact")
+    rels: list[str] = []
+    if isinstance(artifact, dict) and isinstance(artifact.get("files"), list):
+        for item in artifact["files"]:
+            if isinstance(item, dict):
+                rel = item.get("local_path") or item.get("path")
+                if isinstance(rel, str) and rel:
+                    rels.append(rel)
+    return rels
+
+
+def _row_model_name(row: dict) -> str:
+    model = row.get("model")
+    if isinstance(model, str) and model and not os.path.isabs(model):
+        return os.path.basename(model.rstrip("/"))
+    return ""
+
+
+def _row_weight_name(row: dict) -> str:
+    """The file or directory the row serves.
+
+    Flat artifact files name a directory when the row's model is not one of
+    those files. A shared top directory in the artifact paths is that directory.
+    """
+    rels = _artifact_rels(row)
+    model = _row_model_name(row)
+    if rels:
+        tops = {rel.split("/")[0] for rel in rels}
+        if len(tops) == 1 and any("/" in rel for rel in rels):
+            return next(iter(tops))
+        names = {os.path.basename(rel) for rel in rels}
+        if model and model not in names and all("/" not in rel for rel in rels):
+            return model
+        return os.path.basename(rels[0])
+    return model
+
+
 def _artifact_rows(env, name: str) -> list[dict]:
+    """The rows this subject belongs to.
+
+    A profile name is that one row. A weight name matches every row that serves
+    it. None means there is nothing to compare.
+    """
     row = _profile(env, name)
     if isinstance(row, dict):
         return [row]
-    rows = []
+    matched = []
     for item in _load_rows(env).values():
-        if isinstance(item, dict):
-            rows.append(item)
-    return rows
+        if isinstance(item, dict) and _row_weight_name(item) == name:
+            matched.append(item)
+    return matched
+
+
+def _digests_for(row: dict, filename: str) -> set[str]:
+    digests: set[str] = set()
+    artifact = row.get("artifact")
+    files = artifact.get("files") if isinstance(artifact, dict) else None
+    if not isinstance(files, list):
+        return digests
+    for item in files:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path", ""))
+        local = str(item.get("local_path", ""))
+        if filename in (os.path.basename(path), os.path.basename(local), path, local):
+            digest = item.get("sha256")
+            if isinstance(digest, str) and digest:
+                digests.add(digest)
+    return digests
 
 
 def _artifact_sha(env, name: str, filename: str) -> str:
-    for row in _artifact_rows(env, name):
-        artifact = row.get("artifact")
-        if not isinstance(artifact, dict):
-            continue
-        files = artifact.get("files")
-        if not isinstance(files, list):
-            continue
-        for item in files:
-            if not isinstance(item, dict):
-                continue
-            path = str(item.get("path", ""))
-            local = str(item.get("local_path", ""))
-            if filename in (os.path.basename(path), os.path.basename(local), path, local):
-                digest = item.get("sha256")
-                return digest if isinstance(digest, str) else ""
+    """The digest every matched row gives this file.
+
+    Several rows are accepted when they agree. They are not a guess: when the
+    digests differ, or none names the file, the caller says nothing.
+    """
+    rows = _artifact_rows(env, name)
+    if not rows:
+        return ""
+    digests: set[str] = set()
+    for row in rows:
+        digests.update(_digests_for(row, filename))
+    if len(digests) == 1:
+        return next(iter(digests))
     return ""
 
 
@@ -1702,23 +1761,8 @@ def _subject_name(env, name: str) -> str:
     row = _profile(env, name)
     if not isinstance(row, dict):
         return name
-    artifact = row.get("artifact")
-    rels: list[str] = []
-    if isinstance(artifact, dict) and isinstance(artifact.get("files"), list):
-        for item in artifact["files"]:
-            if isinstance(item, dict):
-                rel = item.get("local_path") or item.get("path")
-                if isinstance(rel, str) and rel:
-                    rels.append(rel)
-    if rels:
-        tops = {rel.split("/")[0] for rel in rels}
-        if len(tops) == 1 and any("/" in rel for rel in rels):
-            return next(iter(tops))
-        return os.path.basename(rels[0])
-    model = row.get("model")
-    if isinstance(model, str) and model and not os.path.isabs(model):
-        return os.path.basename(model)
-    return name
+    weight = _row_weight_name(row)
+    return weight or name
 
 
 def swap_out(
@@ -2003,6 +2047,17 @@ def _swap_in_directory(src: str, dest: str, dest_root: str, on_write) -> None:
         raise TransferError(message)
 
 
+def _store_where(env) -> str:
+    """Where swap in looked. An empty store is unset, not a searched directory."""
+    raw = env.get("A770B_MODEL_STORE")
+    if not isinstance(raw, str) or not raw.strip():
+        return "A770B_MODEL_STORE is unset"
+    dirs = model_resolve.split_dirs(raw)
+    if not dirs:
+        return "A770B_MODEL_STORE is unset"
+    return "A770B_MODEL_STORE looks in " + ", ".join(dirs)
+
+
 def _working_dest(env) -> str:
     working = model_resolve.split_dirs(env.get("A770B_MODELS"))
     if not working:
@@ -2026,7 +2081,8 @@ def swap_in(name: str, *, env=None, disk_usage=None, on_write=None, mountinfo_te
     storage = _hits(model_resolve.split_dirs(env.get("A770B_MODEL_STORE")), name)
     if not storage:
         raise TransferError(
-            f"no storage copy of {name}. fetch downloads a profile; swap in does not."
+            f"no storage copy of {name}. fetch downloads a profile; swap in does not. "
+            f"{_store_where(env)}."
         )
     if len(storage) != 1:
         listed = ", ".join(item.path for item in storage)

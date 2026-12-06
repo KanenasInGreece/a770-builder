@@ -885,7 +885,10 @@ printf '%s' "$out" | grep -q '· mode display · registry ' \
 out=$( ( _iso; export A770B_CARD_MODE=inference; bash "$here/skills/local-build/scripts/local-build.sh" status ) 2>&1 )
 printf '%s' "$out" | grep -q '· mode inference · registry ' \
   && echo "ok   mode: I8 status prints the mode and registry in inference" || { echo "FAIL mode: I8 status (inference): $out"; fail=1; }
-out=$( ( bash "$here/skills/local-build/scripts/local-build.sh" run /nonexistent-seat /nonexistent-brief.md --profile gemma4-8b-e4b-q4km-vulkan ) 2>&1 ); rc=$?
+# A missing brief is reported before the seat lock and the worktree guard, so a check
+# that must reach that guard (or any later refusal) passes a brief that exists.
+printf 'brief\n' > "$t/i7b-brief.md"
+out=$( ( bash "$here/skills/local-build/scripts/local-build.sh" run /nonexistent-seat "$t/i7b-brief.md" --profile gemma4-8b-e4b-q4km-vulkan ) 2>&1 ); rc=$?
 { [ "$rc" = 2 ] && printf '%s' "$out" | grep -q "worktree does not exist: /nonexistent-seat"; } \
   && echo "ok   mode: I7b --profile gemma4-8b-e4b-q4km-vulkan is accepted, the run fails at the guard, naming the seat" || { echo "FAIL mode: I7b fast rc=$rc: $out"; fail=1; }
 out=$( ( bash "$here/skills/local-build/scripts/local-build.sh" run /nonexistent-seat /nonexistent-brief.md --profile nosuch ) 2>&1 )
@@ -927,7 +930,7 @@ for verb in run serve; do
 done
 # A candidate on a card with no registry is not refused: run_suite.sh --model exports A770B_PROFILES with `candidate`
 # and local-build.sh must accept it (the run then stops at the guard on the missing seat, not at the profile refusal).
-out=$( ( _iso; export A770B_CARD=b70 A770B_CARD_MODE=inference A770B_PROFILES=" candidate" A770B_CANDIDATE_MODEL="$t/cand.gguf" A770B_CANDIDATE_CTX=4096; bash "$here/skills/local-build/scripts/local-build.sh" run /nonexistent-seat /nonexistent-brief.md --profile candidate ) 2>&1 )
+out=$( ( _iso; export A770B_CARD=b70 A770B_CARD_MODE=inference A770B_PROFILES=" candidate" A770B_CANDIDATE_MODEL="$t/cand.gguf" A770B_CANDIDATE_CTX=4096; bash "$here/skills/local-build/scripts/local-build.sh" run /nonexistent-seat "$t/i7b-brief.md" --profile candidate ) 2>&1 )
 if printf '%s' "$out" | grep -q "no measured models for card b70"; then echo "FAIL candidate: refused on a card with no registry"; printf '%s\n' "$out" | tail -3; fail=1
 else echo "ok   candidate: a --model candidate runs on a card with no registry"; fi
 # I5 — a card with no registry: status/menu print the one line, and doctor reports it as MISSING, all quoting the

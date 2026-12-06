@@ -57,7 +57,7 @@ reason is one line. Unset variables of one env file share that line. It starts, 
 | `reset [<seat>]` | discard every uncommitted and ignored file in the seat |
 | `qualify start\|status\|wait\|result\|export\|stop\|list` | profile a model in a detached job |
 | `engine list [--json]` · `engine build <recipe> [--build tested\|latest\|<id>] [--yes] [--plan] [--sycl-target <t>]` · `engine update <recipe> [--yes] [--plan] [--sycl-target <t>]` | list the catalog and the lock, or pull or build one recipe; detail in `<project>/docs/src/running.md` ("Engine recipes") |
-| `check <profile> [--accept-build]` | load, a streamed tool call the model chooses, one sandboxed file, content-only depth, then 8k speed. Speed never fails the check. The record is in `engines.lock.json`. `--override-check` is refused here |
+| `check <profile> [--accept-build]` | load, a streamed tool call the model chooses, one sandboxed file, content-only depth, then 8k speed. Speed never fails the check. When every probe passed and only the lock write failed, that step is `record`. The record is in `engines.lock.json`. `--override-check` is refused here |
 | `fetch <profile> [--yes]` | print the download plan; download the profile's weights only with `--yes` |
 | `setup-opencode [--yes]` | install pinned OpenCode 1.19.6. Without `--yes`, print the archive, the URL, that the size is not known, and the destination, and download nothing. `A770B_OPENCODE_FETCH` does not install anything |
 | `swap in <profile\|name>` · `swap out <name> --yes` | copy storage into the working directory when there is room; remove the working copy only with `--yes`, and only when storage matches |
