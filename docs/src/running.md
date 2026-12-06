@@ -85,7 +85,7 @@ Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is
 | `qualify start\|status\|wait\|result\|export\|stop\|list` | Profiles a model in a detached job ([profiling.html](profiling.html#profiling-with-qualify)). |
 | `engine list [--json]` · `engine build <recipe> [--build tested\|latest\|<id>] [--yes] [--plan] [--sycl-target <t>]` · `engine update <recipe> [--yes] [--plan] [--sycl-target <t>]` | Lists the catalog and the lock, or pulls or builds one recipe ([Engine recipes](#engine-recipes)). |
 | `check <profile> [--accept-build]` | On loopback, takes the card lock, then starts the installed build only when this command is the one that starts it, and records pass or fail in `engines.lock.json`. The steps are load, a streamed tool call the model chooses, one sandboxed file, and a content-only depth probe, using the row's sampling and reply budget. When every probe passed and only the lock write failed, that step is `record`. 8k speed is printed and does not fail the check. A failed step is named. `--override-check` is refused here. |
-| `fetch <profile> [--yes]` | Prints the size, licence, destination and free space. Downloads only with `--yes`. |
+| `fetch <profile> [--yes]` | Prints the size, licence, destination and free space. Without `--yes` that plan is all it does, and it exits `2`. It downloads only with `--yes`. |
 | `swap in <profile\|name>` · `swap out <name> --yes` | Copies storage into the working directory when there is room. Removes the working copy only with `--yes`, and only when a different storage copy matches. |
 | `reset [<seat>]` | Removes tracked, untracked and ignored changes in the seat (default `A770B_SEAT`), keeping the brief copy; the exception is on [security.html](security.html#after-the-model-has-finished). |
 | `version` | Prints the skill's and checkout's versions; warns when they differ. |
@@ -112,7 +112,7 @@ What `serve` and `run` do:
 
 ### Choosing a profile
 
-Check `status` or `menu` before `run` or `serve`, compare the brief's edit scope and the token size of the files it names against each profile's `use_for`, `useful_ctx` and `speed`, and pick the least costly profile that covers the work. `profiles` adds `builder_class`, `fit`, `sampling` and `comparable_with`; what makes a row builder-class is on [catalogue.html](catalogue.html#the-bar-a-profile-must-clear), and how the useful window is set is on [profiling.html](profiling.html#the-usable-window). A card with no registry file reports `no measured models for card <card> in <mode> mode — climb one with ladder.sh <gguf> --ctx N`.
+Check `status` or `menu` before `run` or `serve`. Run `models` before `profiles`. `profiles` with no `--name` prints the whole registry. Compare the brief's edit scope and the token size of the files it names against each profile's `use_for`, `useful_ctx` and `speed`, and pick the least costly profile that covers the work. Take a row whose `state` is `ready`. What `ready` requires is the `models` row in [Commands](#commands). The top-level `ready` on `menu` means a server is loaded now. `profiles` adds `builder_class`, `fit`, `sampling` and `comparable_with`; what makes a row builder-class is on [catalogue.html](catalogue.html#the-bar-a-profile-must-clear), and how the useful window is set is on [profiling.html](profiling.html#the-usable-window). A card with no registry file reports `no measured models for card <card> in <mode> mode — climb one with ladder.sh <gguf> --ctx N`.
 
 ### How `run` and `serve` manage the server and the seat
 
