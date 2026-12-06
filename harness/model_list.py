@@ -200,15 +200,7 @@ def _assess(name: str, env: dict):
 
 def _model_var(name: str) -> str:
     """A770B_<PROFILE>_MODEL, the same spelling a770b_profile_var uses."""
-    chars = []
-    for ch in name:
-        if "a" <= ch <= "z":
-            chars.append(ch.upper())
-        elif ch == "-":
-            chars.append("_")
-        else:
-            chars.append(ch)
-    return "A770B_" + "".join(chars) + "_MODEL"
+    return model_resolve.profile_env_name(name, "MODEL")
 
 
 def _resolved_model(name: str, prof: dict, env: dict) -> tuple[str, str]:

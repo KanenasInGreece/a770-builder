@@ -461,6 +461,6 @@ def test_local_build_publishes_the_selected_profile_and_container_only_after_ser
     assert r.returncode != 0 and "rolled back to other-profile" in r.stderr, r.stdout + r.stderr
     source = LOCAL_BUILD.read_text(encoding="utf-8")
     run = source[source.index("  run)\n"):source.index("  verify)\n")]
-    assert run.index('serve "$profile" || exit $?') < run.index('_verify_served_selection "$profile"')
+    assert run.index('serve "$profile" || serve_rc=$?') < run.index('_verify_served_selection "$profile"')
     assert run.index('_verify_served_selection "$profile"') < run.index('_publish_serving_selection "$profile"')
     assert run.index('_publish_serving_selection "$profile"') < run.index('bash "$BUILD"')

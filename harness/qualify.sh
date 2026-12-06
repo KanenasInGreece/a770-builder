@@ -1268,8 +1268,8 @@ run_phases() {
   if floor_stop_phase; then
     return
   fi
-  # A load someone ended with stop is a stopped job, not a failed serve. The log is read whatever the status: a
-  # reload that rolled back returns 0 on another profile.
+  # A load someone ended with stop is a stopped job, not a failed serve. A reload
+  # that rolled back returns 1, and the job fails at load below, so later phases do not run.
   if [ -f "$job/phases/serve.log" ] && [ ! -L "$job/phases/serve.log" ] \
       && grep -qE 'ended by a stop request|a stop request ended the wait' "$job/phases/serve.log"; then
     plain_trunc "$job/STOP_REQUESTED" || { fail_job load; return; }

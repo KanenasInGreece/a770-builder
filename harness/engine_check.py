@@ -44,7 +44,9 @@ READ_LIMIT = 1_000_000
 SPEED_TOKENS = 8192
 UNMAPPED = "running image does not match engines.lock.json"
 LEGACY_LABEL = "legacy pin; build unverified against row"
-STEP_ORDER = ("load", "tool-call", "code-edit", "depth")
+# Reported in this order. Speed never fails the check. `record` is the lock write
+# after every probe passed, and only then is it the failing step.
+STEP_ORDER = ("load", "tool-call", "code-edit", "depth", "speed", "record")
 
 
 class CheckError(Exception):
@@ -593,10 +595,45 @@ def _record_accept(data_dir: str, env: dict[str, str], recipe: str, build: str) 
     engine_state.update_lock(data_dir, mutate, recipes=_catalog(env), env=env)
 
 
+def _emit_check_failed(step: str, *, later_unrun: bool = True) -> None:
+    """One verdict line. Probe names after `step` did not run.
+
+    `record` is the lock write, not a probe. It is named only when that write
+    is the failure, so it is not listed as a step that did not run.
+    """
+    if later_unrun:
+        probes = [name for name in STEP_ORDER if name != "record"]
+        if step not in STEP_ORDER:
+            for name in probes:
+                print(f"{name}: not run")
+        else:
+            seen = False
+            for name in probes:
+                if name == step:
+                    seen = True
+                    continue
+                if seen:
+                    print(f"{name}: not run")
+    print(f"check failed: {step}")
+
+
+def _print_probe_context(sit: dict, failing: str, message: str) -> None:
+    if message:
+        print(message, file=sys.stderr)
+    tested = (sit.get("tested") or {}).get("build")
+    if not tested:
+        return
+    body = refusal_text({**sit, "check": {"status": "failed", "failing_step": failing}})
+    kept = [line for line in body.splitlines() if not line.startswith("check failed at ")]
+    if kept:
+        print("\n".join(kept), file=sys.stderr)
+
+
 def cmd_loopback(env: dict[str, str]) -> int:
     host = _present(env.get("A770B_HOST")) or "127.0.0.1"
     if live_backend.remote_cannot_switch(host):
         print(f"check refused: {host} is not loopback", file=sys.stderr)
+        _emit_check_failed("loopback")
         return 2
     return 0
 
@@ -1052,9 +1089,46 @@ def _step_depth(row: dict, env: dict[str, str]) -> None:
     done = subprocess.run(cmd, check=False, capture_output=True, text=True)
     if done.stdout:
         print(done.stdout, end="" if done.stdout.endswith("\n") else "\n")
-    if done.returncode != 0:
-        line = (done.stderr or done.stdout or "depth probe failed").strip().splitlines()
-        raise StepFail("depth", line[-1] if line else "depth probe failed")
+    # A question FAIL is a failed probe even when two of three still exit 0.
+    # Fewer than the probe's required count is a non-zero exit. The model's
+    # answer is printed first and may itself begin with FAIL:.
+    failed = _depth_grade_failures(done.stdout)
+    if done.returncode != 0 or failed:
+        if failed:
+            detail = failed[-1]
+        else:
+            line = (done.stderr or done.stdout or "depth probe failed").strip().splitlines()
+            detail = line[-1] if line else "depth probe failed"
+        raise StepFail("depth", detail)
+
+
+def _depth_grade_failures(stdout: str) -> list[str]:
+    """The probe's own FAIL lines, the ones just before `depth probe at N: n/3`.
+
+    Lines inside the answer are not grades. A grade line is `FAIL: Q1`, `Q2` or `Q3`.
+    """
+    lines = stdout.splitlines()
+    summary = None
+    for index, line in enumerate(lines):
+        if line.startswith("depth probe at ") and ": " in line and line.rsplit(": ", 1)[1].endswith("/3"):
+            summary = index
+    if summary is None:
+        return []
+    failed: list[str] = []
+    index = summary - 1
+    while index >= 0:
+        line = lines[index]
+        if line.startswith("  Q3 matched"):
+            index -= 1
+            continue
+        if line.startswith("PASS: Q") or line.startswith("FAIL: Q"):
+            if line.startswith("FAIL: Q"):
+                failed.append(line)
+            index -= 1
+            continue
+        break
+    failed.reverse()
+    return failed
 
 
 def _step_speed(row: dict, env: dict[str, str]) -> dict[str, float] | None:
@@ -1118,13 +1192,37 @@ def _write_check(env: dict[str, str], key: str, entry: dict) -> None:
 
 
 def cmd_steps(args, env: dict[str, str]) -> int:
+    # A host that is not loopback prints a verdict and exits 2. The other
+    # verdicts in this function exit 1. A passed record exits 0.
     if cmd_loopback(env) != 0:
         return 2
     try:
         sit = assess(args.profile, env)
+    except (CheckError, engine_state.EngineLockError, urllib.error.URLError, OSError) as exc:
+        # steps runs only after serve. This read returned no key, so nothing new is recorded.
+        print(f"⛔ {exc}", file=sys.stderr)
+        _emit_check_failed("load")
+        return 1
+    try:
         row = sit["row"]
         if sit.get("kind") != "lock" or not sit.get("key"):
-            raise CheckError("check needs an installed build in engines.lock.json for this profile's recipe")
+            # steps runs after serve. The gate refuses this same gap before any
+            # serve, and that refusal stays exit 2 with no verdict.
+            message = "check needs an installed build in engines.lock.json for this profile's recipe"
+            if sit.get("key"):
+                try:
+                    _write_check(env, sit["key"], {
+                        "status": "failed",
+                        "checked_at": _now(),
+                        "failing_step": "load",
+                        "speeds_8k": None,
+                        "vram_delta_gib": None,
+                    })
+                except (CheckError, engine_state.EngineLockError, urllib.error.URLError, OSError) as exc:
+                    print(f"⛔ {exc}", file=sys.stderr)
+            _print_probe_context(sit, "load", message)
+            _emit_check_failed("load")
+            return 1
         vram = None
         if args.vram_used not in (None, ""):
             try:
@@ -1135,15 +1233,24 @@ def cmd_steps(args, env: dict[str, str]) -> int:
         speeds = None
         failing = ""
         message = ""
+        step = "load"
         try:
             delta = _step_load(row, env, vram)
+            step = "tool-call"
             _step_tool(row, env)
+            step = "code-edit"
             _step_code(row, env)
+            step = "depth"
             _step_depth(row, env)
+            step = "speed"
             speeds = _step_speed(row, env)
         except StepFail as exc:
             failing = exc.step
             message = exc.message
+        except (urllib.error.URLError, TimeoutError, OSError, CheckError) as exc:
+            # A transport error or a CheckError inside a probe is a failed step.
+            failing = step
+            message = str(exc)
         entry = {
             "status": "failed" if failing else "passed",
             "checked_at": _now(),
@@ -1151,23 +1258,58 @@ def cmd_steps(args, env: dict[str, str]) -> int:
             "speeds_8k": speeds,
             "vram_delta_gib": delta,
         }
-        _write_check(env, sit["key"], entry)
-    except (CheckError, engine_state.EngineLockError, urllib.error.URLError, TimeoutError, OSError) as exc:
+        try:
+            _write_check(env, sit["key"], entry)
+        except (CheckError, engine_state.EngineLockError, urllib.error.URLError, OSError) as exc:
+            # A failed probe keeps its own step. When every probe passed, the
+            # lock write is the step named record. CheckError, EngineLockError,
+            # URLError and OSError on this write print that verdict and exit 1.
+            print(f"⛔ {exc}", file=sys.stderr)
+            if failing:
+                _print_probe_context(sit, failing, message)
+                _emit_check_failed(failing)
+            else:
+                _emit_check_failed("record")
+            return 1
+    except (CheckError, engine_state.EngineLockError) as exc:
         print(f"⛔ {exc}", file=sys.stderr)
         return 2
     if failing:
-        print(f"check failed at {failing}", file=sys.stderr)
-        if message:
-            print(message, file=sys.stderr)
-        tested = (sit.get("tested") or {}).get("build")
-        if tested:
-            print(refusal_text({**sit, "check": {"status": "failed", "failing_step": failing}}), file=sys.stderr)
+        # Steps after the failure did not run. They are not a pass.
+        # The verdict is the one stdout line. The refusal keeps its next command.
+        _print_probe_context(sit, failing, message)
+        _emit_check_failed(failing)
         return 1
-    label = display_label(assess(args.profile, env))
+    label = ""
+    try:
+        label = display_label(assess(args.profile, env))
+    except (CheckError, engine_state.EngineLockError, urllib.error.URLError, OSError) as exc:
+        # The record already says passed. This read only chooses a label.
+        print(f"warning: {exc}", file=sys.stderr)
     if label:
         print(label)
     print("check passed")
     return 0
+
+
+def cmd_failed(args, env: dict[str, str]) -> int:
+    """Record and print a failure that happened before the probe loop, usually serve."""
+    step = args.step or "serve"
+    try:
+        sit = assess(args.profile, env)
+        key = sit.get("key") or ""
+        if key:
+            _write_check(env, key, {
+                "status": "failed",
+                "checked_at": _now(),
+                "failing_step": step,
+                "speeds_8k": None,
+                "vram_delta_gib": None,
+            })
+    except (CheckError, engine_state.EngineLockError, urllib.error.URLError, OSError) as exc:
+        print(f"⛔ {exc}", file=sys.stderr)
+    _emit_check_failed(step)
+    return 1
 
 
 def _print_label(name: str, env: dict[str, str], args) -> str:
@@ -1267,6 +1409,9 @@ def main(argv: list[str] | None = None) -> int:
     steps = sub.add_parser("steps")
     steps.add_argument("--profile", required=True)
     steps.add_argument("--vram-used", default="")
+    failed = sub.add_parser("failed")
+    failed.add_argument("--profile", required=True)
+    failed.add_argument("--step", required=True)
     labels = sub.add_parser("labels")
     labels.add_argument("--profile", default="")
     labels.add_argument("--all", action="store_true")
@@ -1280,6 +1425,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_gate(args, env)
     if args.cmd == "steps":
         return cmd_steps(args, env)
+    if args.cmd == "failed":
+        return cmd_failed(args, env)
     if args.cmd == "labels":
         if not args.all and not args.profile:
             print("labels needs --profile or --all", file=sys.stderr)

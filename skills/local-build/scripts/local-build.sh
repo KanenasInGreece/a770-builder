@@ -25,6 +25,25 @@
 set -uo pipefail
 SKILL_VERSION=0.6.12            # the version of THIS installed copy; the project's VERSION file must match (see `version`)
 die(){ echo "⛔ $*" >&2; exit 2; }
+# An unset HOME is the account's home from the passwd database (field 6, not the
+# shell). An empty result is a refusal: the rest of this script reads HOME under set -u.
+if [ -z "${HOME:-}" ]; then
+  HOME=$(getent passwd "$(id -u)" 2>/dev/null | awk -F: 'NR==1 {print $6}')
+  if [ -z "${HOME:-}" ]; then
+    echo "⛔ HOME is required and the account has no home directory in the passwd database" >&2
+    exit 2
+  fi
+  export HOME
+fi
+# A relative XDG_CONFIG_HOME is not a config directory. The XDG spec says to
+# ignore it, so this script warns once and uses $HOME/.config.
+case "${XDG_CONFIG_HOME:-}" in
+  ""|/*) ;;
+  *)
+    echo "notice: XDG_CONFIG_HOME is relative and is ignored" >&2
+    unset XDG_CONFIG_HOME
+    ;;
+esac
 _cfg="${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/builder.env"
 # The project this copy belongs to, in order: the environment; THIS script's own checkout when it sits inside one
 # (so running a branch's copy tests that branch — an installed skill copy is not inside a checkout and skips this);
@@ -146,7 +165,10 @@ empty_registry_line(){ python3 "$A770B_PROJECT/harness/profiles.py" empty-line -
 require_profile(){ a770b_is_profile "$1" && return 0; die "$(profile_refusal "$1")"; }
 profile_vars(){ # sets gguf ctx kv kv_v reasoning extra t and the thinking_* fields for a profile named in A770B_PROFILES
   require_profile "$1"
-  local m; m=$(a770b_profile_var "$1" MODEL); [ -n "$m" ] || die "profile $1 has no MODEL set (A770B_$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')_MODEL is empty)"
+  local m model_var
+  m=$(a770b_profile_var "$1" MODEL)
+  model_var=$(profile_env_name "$1" MODEL)
+  [ -n "$m" ] || die "profile $1 has no MODEL set ($model_var is empty)"
   gguf=$(a770b_model_path "$m"); ctx=$(a770b_profile_var "$1" CTX); kv=$(a770b_profile_var "$1" KV)
   kv_v=$(a770b_profile_var "$1" KV_V)
   reasoning=$(a770b_profile_var "$1" REASONING); extra=$(a770b_profile_var "$1" EXTRA); t=$(a770b_profile_var "$1" TIMEOUT)
@@ -320,6 +342,12 @@ _serve_start(){ # start; the serve script owns the ready wait. 1 = start failed
 _serve_start_or_die(){
   local rc=0; _serve_start || rc=$?
   [ "$rc" = 0 ] && return 0
+  # check prints its own verdict. A start failure there returns, so the
+  # verdict is reached. Every other caller still stops here.
+  if [ "${_check_report_serve:-0}" = 1 ]; then
+    echo "⛔ server did not start — see the error above (a budget-gate or VRAM-cap refusal, or the server's own failure)" >&2
+    return 1
+  fi
   die "server did not start — see the error above (a budget-gate or VRAM-cap refusal, or the server's own failure)"
 }
 # The container's image id has to be the id serve would start, and that image
@@ -454,8 +482,10 @@ _serve_keep_unmarked(){
   return 0
 }
 _override_warn(){ # a card the operator marked operator_override: say so, so it is never a surprise
-  local p="$1" v; v=$(a770b_profile_var "$p" OPERATOR_OVERRIDE)
-  case "${v,,}" in true|1|yes) echo "⚠ $p is presented by operator override — set on the card (operator_override) or in A770B_${p^^}_OPERATOR_OVERRIDE; unset it to choose from all cards";; esac
+  local p="$1" v name
+  v=$(a770b_profile_var "$p" OPERATOR_OVERRIDE)
+  name=$(profile_env_name "$p" OPERATOR_OVERRIDE)
+  case "${v,,}" in true|1|yes) echo "⚠ $p is presented by operator override — set on the card (operator_override) or in $name; unset it to choose from all cards";; esac
 }
 _strata_serve(){
   local evidence
@@ -527,7 +557,7 @@ with open(sys.argv[6], "w", encoding="utf-8") as fh:
   echo "⚠ could not record the serving selection for $1 — the kit run will not sample this server's cgroup" >&2
 }
 serve(){ local p="$1" gguf ctx kv kv_v reasoning extra t
-  A770B_SERVE_ROLLED_BACK_TO=""                                   # set below only when a reload rolls back to the old profile
+  A770B_SERVE_ROLLED_BACK_TO=""                                   # set below only after the rollback start succeeds
   local thinking_mode thinking_effort thinking_budget thinking_budget_message thinking_preserve image_options
   local live_json live_backend live_model live_profile req_backend req_model
   local lock_held run_alive msg old_profile LIVE_PY health_word skip_unmarked_keep=0 cid crc=0
@@ -562,10 +592,12 @@ PY
   bash "$A770B_PROJECT/harness/serve_strata.sh" id >/dev/null || strata_rc=$?
   [ "$strata_rc" = 1 ] || { echo "stop managed Strata before starting another builder engine" >&2; return 2; }
   _envelope_for_backend "$p"
+  local model_var
+  model_var=$(profile_env_name "$p" MODEL)
   if [ "$A770B_SERVED_ENGINE" = "vllm" ] || [ "$A770B_SERVED_ENGINE" = "sglang" ]; then
-    [ -r "$gguf" ] || die "model not found: $gguf — put the model file or directory in A770B_MODELS ($A770B_MODELS)${A770B_MODEL_STORE:+ or A770B_MODEL_STORE ($A770B_MODEL_STORE)} or set A770B_${p^^}_MODEL"
+    [ -r "$gguf" ] || die "model not found: $gguf — put the model file or directory in A770B_MODELS ($A770B_MODELS)${A770B_MODEL_STORE:+ or A770B_MODEL_STORE ($A770B_MODEL_STORE)} or set $model_var"
   else
-    [ -r "$gguf" ] || die "model not found: $gguf — put the GGUF in A770B_MODELS ($A770B_MODELS)${A770B_MODEL_STORE:+ or A770B_MODEL_STORE ($A770B_MODEL_STORE)} or set A770B_${p^^}_MODEL"
+    [ -r "$gguf" ] || die "model not found: $gguf — put the GGUF in A770B_MODELS ($A770B_MODELS)${A770B_MODEL_STORE:+ or A770B_MODEL_STORE ($A770B_MODEL_STORE)} or set $model_var"
   fi
   _export_live "$p"
   LIVE_PY="$A770B_PROJECT/harness/live_backend.py"
@@ -649,7 +681,6 @@ PY
       bash "$SERVE" stop >/dev/null 2>&1
       if ! a770b_is_profile "$old_profile"; then echo "rollback failed: server is down"; return 1; fi
       p=$old_profile
-      A770B_SERVE_ROLLED_BACK_TO=$old_profile
       profile_vars "$p"
       A770B_SERVED_ENGINE=$(_profile_engine "$p") || exit $?
       export A770B_SERVED_ENGINE
@@ -658,7 +689,11 @@ PY
       _export_live "$p"
       # The failed reload already stopped the new server. The card is idle, or it
       # still holds that previous profile. Either start is not a forced bypass.
-      if _serve_start; then return 0; fi
+      if _serve_start; then
+        A770B_SERVE_ROLLED_BACK_TO=$old_profile
+        echo "reload failed: $old_profile is serving"
+        return 1
+      fi
       bash "$SERVE" stop >/dev/null 2>&1
       echo "rollback failed: server is down"
       return 1
@@ -1121,8 +1156,8 @@ doctor(){
           python3 -B "$A770B_PROJECT/harness/model_list.py" --can-fetch "$p" >/dev/null 2>&1; then
         echo "info   model for $p: not downloaded. Next: local-build.sh fetch $p"
       else
-        _model_var=$(printf '%s' "$p" | tr 'a-z-' 'A-Z_')
-        echo "info   model for $p: not downloaded. Next: set A770B_${_model_var}_MODEL to a readable file"
+        _model_var=$(profile_env_name "$p" MODEL)
+        echo "info   model for $p: not downloaded. Next: set ${_model_var} to a readable file"
       fi
       not_downloaded=$((not_downloaded + 1))
     fi
@@ -1336,6 +1371,8 @@ _check_on_signal(){
   trap '' INT TERM
   _check_kill_step
   _check_stop_server
+  # A signal leaves the previous lock record. Drop the marker so it is not a serve failure.
+  rm -f -- "${_check_serve_pending:-}"
   exit "$code"
 }
 _check_run(){
@@ -1350,9 +1387,23 @@ _check_run(){
   set +m
   return "$rc"
 }
+_check_serve_pending=""
+_check_serve_verdict(){
+  # Probe names come from STEP_ORDER in engine_check.py. `record` is the lock write. `serve` is added by the shell.
+  python3 -B "$A770B_PROJECT/harness/engine_check.py" failed --profile "$1" --step serve
+}
 _check_body(){
   local p="$1" rc=0 vram=""
-  serve "$p" || return $?
+  # A failed start returns here, including a rollback that left the previous profile up.
+  # die/exit inside serve skips this and leaves the marker; the parent prints the verdict.
+  _check_report_serve=1
+  serve "$p" || rc=$?
+  _check_report_serve=0
+  rm -f -- "$_check_serve_pending"
+  if [ "$rc" != 0 ]; then
+    _check_serve_verdict "$p"
+    return 1
+  fi
   vram=$(gpu_used_gib 2>/dev/null || true)
   case "$vram" in
     ''|unavailable) vram="" ;;
@@ -1373,7 +1424,16 @@ check_profile(){
   if _check_already_up; then return 2; fi
   _engine_gate check "$p" || return $?
   _check_started=1
+  mkdir -p "$A770B_DATA/logs"
+  _check_serve_pending="$A770B_DATA/logs/.check-serve-pending"
+  : > "$_check_serve_pending" || return 2
   _check_run _check_body "$p" || rc=$?
+  # die or exit inside the serve subshell never reaches the verdict above.
+  if [ -f "$_check_serve_pending" ]; then
+    rm -f -- "$_check_serve_pending"
+    _check_serve_verdict "$p"
+    return 1
+  fi
   return "$rc"
 }
 # Passed on this command only, not added to env.sh's export list. A770B_PROFILES_FILE stays unexported so a
@@ -1482,8 +1542,21 @@ show_seat_lock() {
     echo "seat lock: unlocked"
   fi
   if [ -n "${A770B_SWITCH:-}" ]; then
-    echo "switch: ${A770B_SWITCH}"
+    case "${A770B_SWITCH}" in
+      ask|never|allow) echo "switch: ${A770B_SWITCH}" ;;
+      *) echo "switch: ${A770B_SWITCH} is not a switch policy. A770B_SWITCH must be ask, never or allow." ;;
+    esac
   fi
+}
+# The seat file is not an override of itself. The environment and a builder.env
+# assignment are: they still win after use writes or clears the file.
+_seat_env_still_overrides() {
+  case "${A770B_SEAT_PROFILE_SOURCE:-}" in
+    environment) return 0 ;;
+    "$A770B_SEAT_PROFILE_FILE") return 1 ;;
+    "") return 1 ;;
+    *) return 0 ;;
+  esac
 }
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 case "${1:-}" in
@@ -1545,7 +1618,7 @@ case "${1:-}" in
       [ $# -eq 1 ] || die "use --clear takes no profile"
       python3 "$A770B_PROJECT/harness/seat_profile.py" clear || exit $?
       echo "seat lock: unlocked"
-      if [ "${A770B_SEAT_PROFILE+x}" = x ]; then
+      if _seat_env_still_overrides; then
         echo "A770B_SEAT_PROFILE (source: ${A770B_SEAT_PROFILE_SOURCE:-environment}) still overrides the file"
       fi
       exit 0
@@ -1554,7 +1627,7 @@ case "${1:-}" in
     require_profile "$1"
     python3 "$A770B_PROJECT/harness/seat_profile.py" write "$1" || exit $?
     echo "seat lock: $1 (source: ${A770B_SEAT_PROFILE_FILE})"
-    if [ "${A770B_SEAT_PROFILE+x}" = x ]; then
+    if _seat_env_still_overrides; then
       echo "A770B_SEAT_PROFILE (source: ${A770B_SEAT_PROFILE_SOURCE:-environment}) still overrides the file"
     fi
     exit 0 ;;
@@ -1697,12 +1770,25 @@ case "${1:-}" in
     unset A770B_ATTACHED A770B_STRATA_AUTH
     shift; profile=""; timeout=""; spec=""; profile_set=0; base_url=""; served_name=""; engine=""
     A770B_ACCEPT_BUILD=0; A770B_OVERRIDE_CHECK=0; measure=0; override_lock=0
-    # `run <brief.md>` uses the default seat; `run <worktree> <brief.md>` names one
-    if [ -f "${1:-}" ] && [ ! -d "${1:-}" ]; then WT_RAW="$A770B_SEAT"; BRIEF="$1"; shift 1; else WT_RAW="${1:?worktree or brief}"; BRIEF="${2:?brief.md}"; shift 2; fi
+    # `run <brief.md>` uses the default seat. A missing brief is that form when
+    # the next token is absent or a flag, so --profile is not read as the brief.
+    # `run <worktree> <brief.md>` still names the worktree first.
+    if [ -d "${1:-}" ]; then
+      WT_RAW=$1; BRIEF=${2:?brief.md}; shift 2
+    elif [ -f "${1:-}" ]; then
+      WT_RAW=$A770B_SEAT; BRIEF=$1; shift 1
+    elif [ -z "${2:-}" ] || [ "${2#--}" != "$2" ]; then
+      WT_RAW=$A770B_SEAT; BRIEF=${1:?worktree or brief}; shift 1
+    else
+      WT_RAW=$1; BRIEF=$2; shift 2
+    fi
     while [ $# -gt 0 ]; do case "$1" in --profile) profile="${2:?profile name}"; require_profile "$profile"; profile_set=1; shift;; --timeout) timeout="${2:?seconds}"; shift;; --spec) spec="${2:?spec.json}"; shift;; --base-url) base_url="${2:?base url}"; shift;; --served-model-name) served_name="${2:?served model name}"; shift;; --engine) engine="${2:?engine}"; shift;; --accept-build) A770B_ACCEPT_BUILD=1;; --override-check) A770B_OVERRIDE_CHECK=1;; --override-lock) override_lock=1;; --replace) A770B_REPLACE=1; export A770B_REPLACE;; --measure) measure=1;; *) die "unknown arg $1";; esac; shift; done
+    # The brief is a file this run will read. Say it is missing before the seat
+    # lock, which is about which profile may run.
+    switch_value_check
+    [ -f "$BRIEF" ] || die "brief not found: $BRIEF"
     # As soon as the profile is known, before OpenCode and the worktree. A spec
     # that names the profile is checked again after that file is read.
-    switch_value_check
     if [ -n "$profile" ]; then seat_lock_check "$profile" "$override_lock"; fi
     if [ -n "$base_url" ] || [ -n "$served_name" ]; then
       [ -n "$base_url" ] && [ -n "$served_name" ] || die "--base-url and --served-model-name are required together"
@@ -1714,7 +1800,6 @@ case "${1:-}" in
     WT=$(guard_worktree "$WT_RAW") || exit 2                       # BEFORE anything is touched
     guard_seat_config "$WT"                                        # before the run lock and any server start
     mkdir -p "$A770B_DATA/logs"
-    [ -f "$BRIEF" ] || die "brief not found: $BRIEF"
     # the run specification: checked against the seat BEFORE the run lock and before any server starts, then snapshotted
     # so nothing re-reads the caller's file later; a flag on the command line wins over a key in the specification
     SPEC_SNAP=""
@@ -1774,7 +1859,14 @@ PY
     if [ -n "$base_url" ]; then
       _attach_running_server "$base_url" "$served_name" "$engine" "$ctx"   # exports host, port, alias and engine; does not call serve or stop
     else
-      serve "$profile" || exit $?
+      serve_rc=0
+      serve "$profile" || serve_rc=$?
+      # A rollback left the previous profile serving. That refusal is exit 3,
+      # from the check below. Any other serve failure keeps its own exit.
+      if [ -n "${A770B_SERVE_ROLLED_BACK_TO:-}" ] && [ "$A770B_SERVE_ROLLED_BACK_TO" != "$profile" ]; then
+        serve_rc=0
+      fi
+      if [ "$serve_rc" != 0 ]; then exit "$serve_rc"; fi
       # Nothing is dispatched (or graded) unless the server that is up is verifiably this profile.
       if ! _verify_served_selection "$profile"; then
         [ -z "${A770B_SERVING_SELECTION_FILE:-}" ] || rm -f -- "$A770B_SERVING_SELECTION_FILE"

@@ -82,6 +82,24 @@ except ImportError:
     engine_state = None  # type: ignore[assignment]
 import profiling_contract
 
+
+def profile_env_name(name: str, field: str = "MODEL") -> str:
+    """A770B_<PROFILE>_<FIELD> in the form the shell can export.
+
+    Hyphens become underscores and letters are upper-cased, the same spelling
+    a770b_profile_var reads. A hyphen in the name is not a valid export.
+    """
+    chars = []
+    for ch in name:
+        if "a" <= ch <= "z":
+            chars.append(ch.upper())
+        elif ch == "-":
+            chars.append("_")
+        else:
+            chars.append(ch)
+    return "A770B_" + "".join(chars) + "_" + field
+
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # The project these commands read and render. --root points them at another tree (tests use a temp copy, so they
 # never write the tracked registry or documents).
@@ -1492,23 +1510,21 @@ def cmd_env(args) -> int:
     _env_default("A770B_PROFILES", " ".join(names))
 
     for name, prof in profiles.items():
-        upper = name.upper().replace("-", "_")
-        prefix = "A770B_%s_" % upper
-        _env_default(prefix + "MODEL", prof["model"])
-        _env_default(prefix + "CTX", prof["ctx"])
-        _env_default(prefix + "KV", prof["kv"])
-        _env_default(prefix + "KV_V", prof.get("kv_v", prof["kv"]))
+        _env_default(profile_env_name(name, "MODEL"), prof["model"])
+        _env_default(profile_env_name(name, "CTX"), prof["ctx"])
+        _env_default(profile_env_name(name, "KV"), prof["kv"])
+        _env_default(profile_env_name(name, "KV_V"), prof.get("kv_v", prof["kv"]))
         sampling = prof.get("sampling") or {}
         temp = sampling.get("temperature")
         top_p = sampling.get("top_p")
         temp_str = _fmt_sampling_num(temp) if _is_number(temp) else ""
         top_p_str = _fmt_sampling_num(top_p) if _is_number(top_p) else ""
-        _env_default(prefix + "TEMPERATURE", temp_str)
-        _env_default(prefix + "TOP_P", top_p_str)
+        _env_default(profile_env_name(name, "TEMPERATURE"), temp_str)
+        _env_default(profile_env_name(name, "TOP_P"), top_p_str)
         output_tokens = prof.get("output_tokens")
         output_tokens_str = str(output_tokens) if _is_pos_int(output_tokens) else ""
-        _env_default(prefix + "OUTPUT_TOKENS", output_tokens_str)
-        _env_default(prefix + "REASONING", prof["reasoning"])
+        _env_default(profile_env_name(name, "OUTPUT_TOKENS"), output_tokens_str)
+        _env_default(profile_env_name(name, "REASONING"), prof["reasoning"])
         thinking = prof.get("thinking") or {}
         thinking_mode = thinking.get("mode")
         thinking_effort = thinking.get("effort")
@@ -1519,46 +1535,46 @@ def cmd_env(args) -> int:
         thinking_effort_str = thinking_effort if isinstance(thinking_effort, str) else ""
         thinking_budget_str = str(thinking_budget) if _is_int(thinking_budget) else ""
         thinking_preserve_str = "" if not isinstance(thinking_preserve, bool) else ("true" if thinking_preserve else "false")
-        _env_default(prefix + "THINKING_MODE", thinking_mode_str)
-        _env_default(prefix + "THINKING_EFFORT", thinking_effort_str)
-        _env_default(prefix + "THINKING_BUDGET", thinking_budget_str)
-        _env_default(prefix + "THINKING_BUDGET_MESSAGE", thinking_budget_message if isinstance(thinking_budget_message, str) else "")
-        _env_default(prefix + "THINKING_PRESERVE", thinking_preserve_str)
-        _env_default(prefix + "TIMEOUT", prof["timeout_s"])
-        _env_default(prefix + "EXTRA", prof["extra"])
-        _env_default(prefix + "CARD", prof["card"])
-        _env_default(prefix + "BACKEND", prof["backend"])
+        _env_default(profile_env_name(name, "THINKING_MODE"), thinking_mode_str)
+        _env_default(profile_env_name(name, "THINKING_EFFORT"), thinking_effort_str)
+        _env_default(profile_env_name(name, "THINKING_BUDGET"), thinking_budget_str)
+        _env_default(profile_env_name(name, "THINKING_BUDGET_MESSAGE"), thinking_budget_message if isinstance(thinking_budget_message, str) else "")
+        _env_default(profile_env_name(name, "THINKING_PRESERVE"), thinking_preserve_str)
+        _env_default(profile_env_name(name, "TIMEOUT"), prof["timeout_s"])
+        _env_default(profile_env_name(name, "EXTRA"), prof["extra"])
+        _env_default(profile_env_name(name, "CARD"), prof["card"])
+        _env_default(profile_env_name(name, "BACKEND"), prof["backend"])
         engine = prof.get("engine")
         engine_str = engine if isinstance(engine, str) else ""
-        _env_default(prefix + "ENGINE", engine_str)
+        _env_default(profile_env_name(name, "ENGINE"), engine_str)
         tool_parser = prof.get("tool_parser")
         tool_parser_str = tool_parser if isinstance(tool_parser, str) else ""
-        _env_default(prefix + "TOOL_PARSER", tool_parser_str)
+        _env_default(profile_env_name(name, "TOOL_PARSER"), tool_parser_str)
         reasoning_parser = prof.get("reasoning_parser")
         reasoning_parser_str = reasoning_parser if isinstance(reasoning_parser, str) else ""
-        _env_default(prefix + "REASONING_PARSER", reasoning_parser_str)
+        _env_default(profile_env_name(name, "REASONING_PARSER"), reasoning_parser_str)
         vllm_image = prof.get("vllm_image")
         vllm_image_str = vllm_image if isinstance(vllm_image, str) else ""
-        _env_default(prefix + "VLLM_IMAGE", vllm_image_str)
+        _env_default(profile_env_name(name, "VLLM_IMAGE"), vllm_image_str)
         tested = prof.get("engine_tested")
         recipe_str = (
             tested.get("recipe")
             if isinstance(tested, dict) and isinstance(tested.get("recipe"), str)
             else ""
         )
-        _env_default(prefix + "RECIPE", recipe_str)
+        _env_default(profile_env_name(name, "RECIPE"), recipe_str)
         io_obj = prof.get("image_options")
         image_options_str = (
             json.dumps(io_obj, sort_keys=True, separators=(",", ":"))
             if isinstance(io_obj, dict)
             else ""
         )
-        _env_default(prefix + "IMAGE_OPTIONS", image_options_str)
+        _env_default(profile_env_name(name, "IMAGE_OPTIONS"), image_options_str)
         if prof.get("backend") in ("vllm", "sglang"):
-            _env_default(prefix + "QUANT", prof["quant"])
-        _env_default(prefix + "MODE", prof["mode"])
+            _env_default(profile_env_name(name, "QUANT"), prof["quant"])
+        _env_default(profile_env_name(name, "MODE"), prof["mode"])
         if prof.get("operator_override") is True:
-            _env_default(prefix + "OPERATOR_OVERRIDE", "true")
+            _env_default(profile_env_name(name, "OPERATOR_OVERRIDE"), "true")
 
     return 0
 
@@ -1569,14 +1585,14 @@ def _card_warnings(profiles: dict) -> dict:
     warnings = {}
     for name in profiles:
         prof = profiles[name]
-        upper = name.upper().replace("-", "_")
         w = []
         served_model = prof.get("served_model")
         file_model = prof.get("model")
         if served_model != file_model:
             other = file_model_owner.get(served_model)
             if other is not None and other != name:
-                w.append(f"profile {name} serves {other}'s file ({served_model}): A770B_{upper}_MODEL comes from the environment or builder.env and inverts the profiles; an earlier release named them the other way round")
+                variable = profile_env_name(name, "MODEL")
+                w.append(f"profile {name} serves {other}'s file ({served_model}): {variable} comes from the environment or builder.env and inverts the profiles; an earlier release named them the other way round")
         served_ctx = prof.get("served_ctx")
         file_ctx = prof.get("ctx")
         if isinstance(served_ctx, int) and isinstance(file_ctx, int) and served_ctx > file_ctx:
@@ -1663,7 +1679,6 @@ def cmd_card(args) -> int:
 
     profiles = data.get("profiles", {})
     for name, prof in profiles.items():
-        upper = name.upper().replace("-", "_")
         served = {
             "served_model": prof.get("model"),
             "served_ctx": prof.get("ctx"),
@@ -1672,12 +1687,13 @@ def cmd_card(args) -> int:
             "served_reasoning": prof.get("reasoning"),
         }
         if args.served:
+            ctx_name = profile_env_name(name, "CTX")
             overrides = {
-                "served_model": os.environ.get(f"A770B_{upper}_MODEL"),
-                "served_ctx": (int(os.environ[f"A770B_{upper}_CTX"]) if os.environ.get(f"A770B_{upper}_CTX", "").isdigit() else None),
-                "served_kv": os.environ.get(f"A770B_{upper}_KV"),
-                "served_kv_v": os.environ.get(f"A770B_{upper}_KV_V"),
-                "served_reasoning": os.environ.get(f"A770B_{upper}_REASONING"),
+                "served_model": os.environ.get(profile_env_name(name, "MODEL")),
+                "served_ctx": (int(os.environ[ctx_name]) if os.environ.get(ctx_name, "").isdigit() else None),
+                "served_kv": os.environ.get(profile_env_name(name, "KV")),
+                "served_kv_v": os.environ.get(profile_env_name(name, "KV_V")),
+                "served_reasoning": os.environ.get(profile_env_name(name, "REASONING")),
             }
             for k, v in overrides.items():
                 if v is not None:

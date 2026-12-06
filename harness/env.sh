@@ -375,8 +375,19 @@ prepare_model_mount() {
     fi
   fi
 }
+# The exportable name of one profile field. Hyphens become underscores so the
+# name can be exported; that is the spelling a770b_profile_var reads.
+profile_env_name() {
+  local n
+  n=$(printf '%s' "$1" | tr 'a-z-' 'A-Z_')
+  printf 'A770B_%s_%s\n' "$n" "$2"
+}
 # a770b_profile_var <profile> <FIELD> — the value of A770B_<PROFILE>_<FIELD> (name upper-cased, - → _); empty if unset
-a770b_profile_var(){ local n; n=$(printf '%s' "$1" | tr 'a-z-' 'A-Z_'); local v="A770B_${n}_$2"; printf '%s\n' "${!v:-}"; }
+a770b_profile_var() {
+  local v
+  v=$(profile_env_name "$1" "$2")
+  printf '%s\n' "${!v:-}"
+}
 uv_run_no_project(){ UV_CACHE_DIR="$A770B_UV_CACHE" uv run --offline --no-project "$@"; }
 # a770b_is_profile <name> — true when the name is in A770B_PROFILES
 a770b_is_profile(){ case " $A770B_PROFILES " in *" $1 "*) return 0;; *) return 1;; esac; }

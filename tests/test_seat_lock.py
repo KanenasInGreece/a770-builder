@@ -90,6 +90,13 @@ def _layout(tmp_path: Path, *, switch=None, file_lock=None, env_lock=None):
               stop) exit 0 ;;
               start)
                 if [ "${SERVE_FAIL_START:-0}" = 1 ]; then exit 1; fi
+                if [ "${SERVE_FAIL_FIRST:-0}" = 1 ]; then
+                  mark="${SERVE_FAIL_MARK:?}"
+                  if [ ! -e "$mark" ]; then
+                    : > "$mark"
+                    exit 1
+                  fi
+                fi
                 exit 0 ;;
               health) printf '%s\\n' "${STUB_HEALTH:-down}"; exit 0 ;;
               *) exit 0 ;;
@@ -306,10 +313,12 @@ def test_unknown_registry_name_in_the_file_does_not_unlock(tmp_path):
 
 def test_another_profile_is_refused_before_stop_or_start(tmp_path):
     box = _layout(tmp_path, file_lock=LOCKED)
+    brief = tmp_path / "brief.md"
+    brief.write_text("task\n", encoding="utf-8")
     for args in (
         ("serve", OTHER),
         ("bench", OTHER),
-        ("run", "/nonexistent/seat", "/nonexistent/brief.md", "--profile", OTHER),
+        ("run", "/nonexistent/seat", str(brief), "--profile", OTHER),
     ):
         box["serve_log"].write_text("", encoding="utf-8")
         refused = _run(box, *args)
@@ -382,6 +391,18 @@ def test_an_unknown_switch_value_refuses_before_start(tmp_path):
     assert not _started(box)
 
 
+def test_status_names_an_invalid_switch_value(tmp_path):
+    box = _layout(tmp_path, switch="sometimes")
+    status = _run(box, "status")
+    assert status.returncode == 0, status.stdout + status.stderr
+    assert "sometimes" in status.stdout
+    assert "ask, never or allow" in status.stdout
+    refused = _run(box, "serve", LOCKED)
+    assert refused.returncode != 0
+    assert "ask, never or allow" in refused.stderr
+    assert not _started(box)
+
+
 def test_the_same_loaded_profile_may_restart_under_ask(tmp_path, sleeper):
     box = _layout(tmp_path, switch="ask")
     requested = (box["models"] / QWEN).resolve()
@@ -408,6 +429,29 @@ def test_allow_keeps_the_pidfile_missing_refusal_without_stopping(tmp_path):
     refused = _run(box, "serve", LOCKED, env_extra={"SERVE_CONTAINER_UP": "1"})
     assert "pidfile is missing" in refused.stdout + refused.stderr
     assert not _started(box)
+
+
+def test_a_restored_model_is_a_failed_serve(tmp_path, sleeper):
+    box = _layout(tmp_path)
+    _live(box, sleeper, LOCKED)
+    mark = tmp_path / "failed-once"
+    restored = _run(
+        box, "serve", OTHER, "--replace",
+        env_extra={"SERVE_FAIL_FIRST": "1", "SERVE_FAIL_MARK": str(mark)},
+    )
+    assert restored.returncode != 0, restored.stdout + restored.stderr
+    assert f"rolling back to {LOCKED}" in restored.stdout
+    assert f"{LOCKED} is serving" in restored.stdout
+    assert any("profile=" + LOCKED in line and line.startswith("start ") for line in _lines(box))
+
+
+def test_a_missing_weight_names_an_exportable_model_variable(tmp_path):
+    box = _layout(tmp_path)
+    (box["models"] / QWEN).unlink()
+    refused = _run(box, "serve", LOCKED)
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert "A770B_QWEN35_9B_Q4KM_VULKAN_MODEL" in refused.stderr
+    assert "A770B_QWEN35-9B" not in refused.stderr
 
 
 def test_rollback_after_a_failed_reload_is_not_refused(tmp_path, sleeper):
@@ -909,6 +953,15 @@ def test_use_clear_says_when_an_empty_setting_still_overrides(tmp_path):
     assert "builder.env" in cleared.stdout
 
 
+def test_use_clear_does_not_warn_when_only_the_file_was_set(tmp_path):
+    box = _layout(tmp_path, file_lock=LOCKED)
+    cleared = _run(box, "use", "--clear")
+    assert cleared.returncode == 0, cleared.stdout + cleared.stderr
+    assert "seat lock: unlocked" in cleared.stdout
+    assert "still overrides the file" not in cleared.stdout
+    assert not box["lock_path"].exists()
+
+
 def test_an_exported_seat_profile_is_still_named_environment(tmp_path):
     box = _layout(tmp_path, file_lock=LOCKED)
     shown = _run(box, "status", env_extra={"A770B_SEAT_PROFILE": OTHER})
@@ -1130,6 +1183,24 @@ def test_a_base_name_alone_is_reported_when_the_loaded_path_is_absent(tmp_path, 
     assert served.returncode != 0, served.stdout + served.stderr
     assert "base name" in served.stderr
     assert "not compared" in served.stderr
+    refused = [line for line in served.stderr.splitlines() if "switch refused" in line]
+    assert refused
+    assert ".." not in refused[0]
+    assert refused[0].rstrip().endswith(".")
+    assert not _started(box)
+
+
+def test_a_different_loaded_file_is_one_sentence_per_stop(tmp_path, sleeper):
+    box = _layout(tmp_path, switch="ask")
+    _live(box, sleeper, LOCKED)
+    loaded = (box["models"] / QWEN).resolve()
+    (box["data"] / "logs" / "llamacpp-a770.model").write_text(f"{loaded}\n8192\n", encoding="utf-8")
+    refused = _run(box, "serve", OTHER, env_extra={"A770B_SWITCH": "ask"})
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    line = next(item for item in refused.stderr.splitlines() if "switch refused" in item)
+    assert ". The loaded file is " in line
+    assert ".." not in line
+    assert line.rstrip().endswith(".")
     assert not _started(box)
 
 

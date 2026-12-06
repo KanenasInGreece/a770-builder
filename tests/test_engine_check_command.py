@@ -3,14 +3,17 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -171,6 +174,30 @@ class _Server:
                                         "The modulus is 65521, the Adler prime. "
                                         "Other definitions: alpha_fn, beta_fn and gamma_fn."
                                     ),
+                                }
+                            }]
+                        }
+                    elif owner.mode == "depth-fail":
+                        body = {
+                            "choices": [{
+                                "message": {
+                                    "content": (
+                                        "Each byte is multiplied by its 1-based position, then xor with salt 4171. "
+                                        "The modulus is 65521, the Adler prime."
+                                    )
+                                }
+                            }]
+                        }
+                    elif owner.mode == "fail-word":
+                        body = {
+                            "choices": [{
+                                "message": {
+                                    "content": (
+                                        "FAIL: this sentence is the answer, not a grade. "
+                                        "Each byte is multiplied by its 1-based position, then xor with salt 4171. "
+                                        "The modulus is 65521, the Adler prime. "
+                                        "Other definitions: alpha_fn, beta_fn and gamma_fn."
+                                    )
                                 }
                             }]
                         }
@@ -383,13 +410,181 @@ def test_missing_speed_does_not_fail_the_check(tmp_path):
         box["server"].close()
 
 
+def test_a_question_fail_fails_the_check(tmp_path):
+    box = _layout(tmp_path, mode="depth-fail", lock=_lock())
+    try:
+        done = _run(box["env"], "check", PROFILE)
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert "FAIL: Q3" in done.stdout
+        assert "speed: not run" in done.stdout
+        assert _failure_lines(done) == ["check failed: depth"]
+        assert done.stdout.strip().splitlines()[-1] == "check failed: depth"
+        assert "check passed" not in done.stdout
+        entry = next(iter(json.loads((box["data"] / "engines.lock.json").read_text(encoding="utf-8"))["checks"].values()))
+        assert entry["status"] == "failed"
+        assert entry["failing_step"] == "depth"
+    finally:
+        box["server"].close()
+
+
+def _failure_lines(done) -> list[str]:
+    text = done.stdout + "\n" + done.stderr
+    return [line for line in text.splitlines() if line.startswith("check failed")]
+
+
+def _serve_that_refuses_start(box: dict, body: str) -> None:
+    bind = Path(box["env"]["PATH"].split(":")[0])
+    _script(bind / "serve", body)
+
+
+def test_a_failed_serve_names_serve_and_leaves_the_later_steps_unrun(tmp_path):
+    box = _layout(tmp_path, lock=_lock())
+    _serve_that_refuses_start(
+        box,
+        "#!/bin/bash\n"
+        "printf '%s\\n' \"$*\" >> \"$SERVE_LOG\"\n"
+        "case \"$1\" in\n"
+        "  health) echo down; exit 0 ;;\n"
+        "  start) exit 1 ;;\n"
+        "  *) exit 0 ;;\n"
+        "esac\n",
+    )
+    try:
+        done = _run(box["env"], "check", PROFILE)
+        text = done.stdout + done.stderr
+        assert done.returncode == 1, text
+        for name in ("load", "tool-call", "code-edit", "depth", "speed"):
+            assert f"{name}: not run" in done.stdout
+        assert _failure_lines(done) == ["check failed: serve"]
+        assert done.stdout.strip().splitlines()[-1] == "check failed: serve"
+        assert "check passed" not in done.stdout
+        assert "check failed at" not in text
+    finally:
+        box["server"].close()
+
+
+def test_a_rolled_back_serve_names_serve_and_leaves_the_later_steps_unrun(tmp_path):
+    box = _layout(tmp_path, lock=_lock())
+    data = json.loads(box["registry"].read_text(encoding="utf-8"))
+    prior = json.loads(json.dumps(data["profiles"][PROFILE]))
+    prior["weight_class"] = "31b"
+    data["profiles"]["prior-row"] = prior
+    box["registry"].write_text(json.dumps(data), encoding="utf-8")
+    logs = box["data"] / "logs"
+    pid = os.getpid()
+    (logs / "llamacpp-a770.pid").write_text(f"{pid}\n", encoding="utf-8")
+    subprocess.run(
+        [
+            sys.executable, str(ROOT / "harness" / "live_backend.py"), "write",
+            "--path", str(logs / "live-backend.json"),
+            "--card", "a770", "--backend", "vulkan", "--mode", "display",
+            "--model", "Qwen3.5-9B-Q4_K_M.gguf", "--profile", "prior-row",
+            "--pid", str(pid),
+        ],
+        check=True,
+    )
+    count = tmp_path / "serve.count"
+    _serve_that_refuses_start(
+        box,
+        "#!/bin/bash\n"
+        "printf '%s\\n' \"$*\" >> \"$SERVE_LOG\"\n"
+        "case \"$1\" in\n"
+        "  health) echo down; exit 0 ;;\n"
+        "  start)\n"
+        f"    if [ ! -s \"{count}\" ]; then printf '1\\n' > \"{count}\"; exit 1; fi\n"
+        "    exit 0 ;;\n"
+        "  *) exit 0 ;;\n"
+        "esac\n",
+    )
+    try:
+        done = _run(box["env"], "check", PROFILE)
+        text = done.stdout + done.stderr
+        assert done.returncode == 1, text
+        assert "reload failed: prior-row is serving" in text
+        for name in ("load", "tool-call", "code-edit", "depth", "speed"):
+            assert f"{name}: not run" in done.stdout
+        assert _failure_lines(done) == ["check failed: serve"]
+        assert "check passed" not in done.stdout
+        assert "check failed at" not in text
+    finally:
+        box["server"].close()
+
+
+def _raise_on_load(exc: BaseException):
+    def _step(_row, _env, _vram):
+        raise exc
+    return _step
+
+
+def _transport_step_failure(tmp_path, exc, monkeypatch, capsys):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        sys.path.insert(0, str(ROOT / "harness"))
+        import engine_check
+        env = box["env"]
+        key = engine_check.assess(PROFILE, env)["key"]
+        assert key
+        lock_path = box["data"] / "engines.lock.json"
+        doc = json.loads(lock_path.read_text(encoding="utf-8"))
+        doc["checks"][key] = {"status": "passed", "checked_at": "2026-01-01T00:00:00Z"}
+        lock_path.write_text(json.dumps(doc), encoding="utf-8")
+        monkeypatch.setattr(engine_check, "_step_load", _raise_on_load(exc))
+        rc = engine_check.cmd_steps(argparse.Namespace(profile=PROFILE, vram_used=""), env)
+        captured = capsys.readouterr()
+        assert rc == 1, captured.out + captured.err
+        failed = [line for line in (captured.out + "\n" + captured.err).splitlines() if line.startswith("check failed")]
+        assert failed == ["check failed: load"]
+        assert captured.out.strip().splitlines()[-1] == "check failed: load"
+        for name in ("tool-call", "code-edit", "depth", "speed"):
+            assert f"{name}: not run" in captured.out
+        assert "check failed at" not in captured.err
+        saved = json.loads(lock_path.read_text(encoding="utf-8"))["checks"][key]
+        assert saved["status"] == "failed"
+        assert saved["failing_step"] == "load"
+        assert saved["status"] != "passed"
+    finally:
+        box["server"].close()
+
+
+def test_a_url_error_in_a_step_is_a_failed_check(tmp_path, monkeypatch, capsys):
+    _transport_step_failure(tmp_path, urllib.error.URLError("down"), monkeypatch, capsys)
+
+
+def test_a_timeout_in_a_step_is_a_failed_check(tmp_path, monkeypatch, capsys):
+    _transport_step_failure(tmp_path, TimeoutError("slow"), monkeypatch, capsys)
+
+
+def test_an_os_error_in_a_step_is_a_failed_check(tmp_path, monkeypatch, capsys):
+    _transport_step_failure(tmp_path, OSError("disk"), monkeypatch, capsys)
+
+
+def test_an_answer_that_begins_with_fail_is_not_a_probe_failure(tmp_path):
+    box = _layout(tmp_path, mode="fail-word", lock=_lock())
+    try:
+        done = _run(box["env"], "check", PROFILE)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "FAIL: this sentence is the answer" in done.stdout
+        assert "check passed" in done.stdout
+        assert _failure_lines(done) == []
+        entry = next(iter(json.loads((box["data"] / "engines.lock.json").read_text(encoding="utf-8"))["checks"].values()))
+        assert entry["status"] == "passed"
+    finally:
+        box["server"].close()
+
+
 def test_a_failed_step_is_named_and_the_server_is_stopped(tmp_path):
     box = _layout(tmp_path, mode="bad-tool", lock=_lock())
     try:
         done = _run(box["env"], "check", PROFILE)
         assert done.returncode == 1, done.stdout + done.stderr
-        assert "check failed at tool-call" in done.stderr
         assert "--override-check" in done.stderr
+        assert _failure_lines(done) == ["check failed: tool-call"]
+        lines = [line for line in done.stdout.splitlines() if line.strip()]
+        assert lines[-1] == "check failed: tool-call"
+        assert "code-edit: not run" in lines
+        assert "depth: not run" in lines
+        assert "speed: not run" in lines
+        assert "check passed" not in done.stdout
         entry = next(iter(json.loads((box["data"] / "engines.lock.json").read_text(encoding="utf-8"))["checks"].values()))
         assert entry["status"] == "failed"
         assert entry["failing_step"] == "tool-call"
@@ -443,6 +638,59 @@ def test_check_refuses_a_server_it_did_not_start(tmp_path):
         box["server"].close()
 
 
+def test_a_die_inside_serve_still_ends_with_the_serve_verdict(tmp_path):
+    box = _layout(tmp_path, lock=_lock())
+    sys.path.insert(0, str(ROOT / "harness"))
+    import profiles
+    box["env"][profiles.profile_env_name(PROFILE, "MODEL")] = str(tmp_path / "missing.gguf")
+    try:
+        done = _run(box["env"], "check", PROFILE)
+        text = done.stdout + done.stderr
+        assert done.returncode == 1, text
+        assert "model not found" in text
+        for name in ("load", "tool-call", "code-edit", "depth", "speed"):
+            assert f"{name}: not run" in done.stdout
+        assert _failure_lines(done) == ["check failed: serve"]
+        assert done.stdout.strip().splitlines()[-1] == "check failed: serve"
+        assert "Traceback" not in text
+    finally:
+        box["server"].close()
+
+
+def test_a_failed_serve_replaces_a_stale_pass(tmp_path, monkeypatch):
+    box = _layout(tmp_path, lock=_lock())
+    sys.path.insert(0, str(ROOT / "harness"))
+    import engine_check
+    for name in ("A770B_DATA", "A770B_MODELS", "A770B_PROFILES_FILE", "A770B_CARD", "A770B_CARD_MODE"):
+        monkeypatch.setenv(name, box["env"][name])
+    key = engine_check.assess(PROFILE, box["env"])["key"]
+    assert key
+    lock_path = box["data"] / "engines.lock.json"
+    doc = json.loads(lock_path.read_text(encoding="utf-8"))
+    doc["checks"][key] = {"status": "passed", "checked_at": "2026-01-01T00:00:00Z"}
+    lock_path.write_text(json.dumps(doc), encoding="utf-8")
+    _serve_that_refuses_start(
+        box,
+        "#!/bin/bash\n"
+        "printf '%s\\n' \"$*\" >> \"$SERVE_LOG\"\n"
+        "case \"$1\" in\n"
+        "  health) echo down; exit 0 ;;\n"
+        "  start) exit 1 ;;\n"
+        "  *) exit 0 ;;\n"
+        "esac\n",
+    )
+    try:
+        done = _run(box["env"], "check", PROFILE)
+        text = done.stdout + done.stderr
+        assert done.returncode == 1, text
+        assert _failure_lines(done) == ["check failed: serve"]
+        saved = json.loads(lock_path.read_text(encoding="utf-8"))["checks"][key]
+        assert saved["status"] == "failed"
+        assert saved["failing_step"] == "serve"
+    finally:
+        box["server"].close()
+
+
 def test_check_refuses_a_host_that_is_not_loopback(tmp_path):
     box = _layout(tmp_path, lock=_lock())
     try:
@@ -453,6 +701,285 @@ def test_check_refuses_a_host_that_is_not_loopback(tmp_path):
         assert "not loopback" in done.stderr
         assert box["docker_log"].read_text(encoding="utf-8") == ""
         assert box["serve_log"].read_text(encoding="utf-8") == ""
+    finally:
+        box["server"].close()
+
+
+def test_a_loopback_refusal_ends_with_one_verdict(tmp_path):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        env = dict(box["env"])
+        env["A770B_HOST"] = "10.0.0.1"
+        done = _run(env, "check", PROFILE)
+        text = done.stdout + done.stderr
+        assert done.returncode == 2, text
+        assert "not loopback" in done.stderr
+        for name in ("load", "tool-call", "code-edit", "depth", "speed"):
+            assert f"{name}: not run" in done.stdout
+        assert _failure_lines(done) == ["check failed: loopback"]
+        assert done.stdout.strip().splitlines()[-1] == "check failed: loopback"
+        assert "Traceback" not in text
+    finally:
+        box["server"].close()
+
+
+def _quiet_steps(monkeypatch):
+    sys.path.insert(0, str(ROOT / "harness"))
+    import engine_check
+
+    def _ok(*_args, **_kwargs):
+        return None
+
+    for name in ("_step_load", "_step_tool", "_step_code", "_step_depth", "_step_speed"):
+        monkeypatch.setattr(engine_check, name, _ok)
+    return engine_check
+
+
+def test_a_check_error_from_a_step_replaces_a_stale_pass(tmp_path, monkeypatch, capsys):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        sys.path.insert(0, str(ROOT / "harness"))
+        import engine_check
+
+        env = box["env"]
+        key = engine_check.assess(PROFILE, env)["key"]
+        assert key
+        lock_path = box["data"] / "engines.lock.json"
+        doc = json.loads(lock_path.read_text(encoding="utf-8"))
+        doc["checks"][key] = {"status": "passed", "checked_at": "2026-01-01T00:00:00Z"}
+        lock_path.write_text(json.dumps(doc), encoding="utf-8")
+
+        def _step(_row, step_env, _vram):
+            step_env["A770B_CHECK_HTTP_TIMEOUT"] = "abc"
+            engine_check._timeout(step_env)
+
+        monkeypatch.setattr(engine_check, "_step_load", _step)
+        rc = engine_check.cmd_steps(argparse.Namespace(profile=PROFILE, vram_used=""), env)
+        captured = capsys.readouterr()
+        text = captured.out + "\n" + captured.err
+        assert rc == 1, text
+        assert "A770B_CHECK_HTTP_TIMEOUT must be a number" in captured.err
+        failed = [line for line in text.splitlines() if line.startswith("check failed")]
+        assert failed == ["check failed: load"]
+        assert captured.out.strip().splitlines()[-1] == "check failed: load"
+        assert "Traceback" not in text
+        saved = json.loads(lock_path.read_text(encoding="utf-8"))["checks"][key]
+        assert saved["status"] == "failed"
+        assert saved["failing_step"] == "load"
+        assert saved["checked_at"] != "2026-01-01T00:00:00Z"
+    finally:
+        box["server"].close()
+
+
+def test_a_missing_build_after_serve_records_a_failed_load(tmp_path, monkeypatch, capsys):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        sys.path.insert(0, str(ROOT / "harness"))
+        import engine_check
+
+        env = box["env"]
+        key = engine_check.assess(PROFILE, env)["key"]
+        assert key
+        lock_path = box["data"] / "engines.lock.json"
+        doc = json.loads(lock_path.read_text(encoding="utf-8"))
+        doc["checks"][key] = {"status": "passed", "checked_at": "2026-01-01T00:00:00Z"}
+        lock_path.write_text(json.dumps(doc), encoding="utf-8")
+        real = engine_check.assess
+
+        def _after_serve(*args, **kwargs):
+            sit = real(*args, **kwargs)
+            sit["kind"] = "none"
+            return sit
+
+        monkeypatch.setattr(engine_check, "assess", _after_serve)
+        rc = engine_check.cmd_steps(argparse.Namespace(profile=PROFILE, vram_used=""), env)
+        captured = capsys.readouterr()
+        text = captured.out + "\n" + captured.err
+        assert rc == 1, text
+        assert "check needs an installed build" in captured.err
+        failed = [line for line in text.splitlines() if line.startswith("check failed")]
+        assert failed == ["check failed: load"]
+        assert captured.out.strip().splitlines()[-1] == "check failed: load"
+        assert "Traceback" not in text
+        saved = json.loads(lock_path.read_text(encoding="utf-8"))["checks"][key]
+        assert saved["status"] == "failed"
+        assert saved["failing_step"] == "load"
+    finally:
+        box["server"].close()
+
+
+def test_a_missing_build_before_serve_stays_a_refusal(tmp_path):
+    box = _layout(tmp_path, lock={"schema": 1, "recipes": {}, "accepted_engines": {}, "checks": {}})
+    try:
+        done = _run(box["env"], "check", PROFILE)
+        text = done.stdout + done.stderr
+        assert done.returncode == 2, text
+        assert "check needs an installed build" in done.stderr
+        assert _failure_lines(done) == []
+        assert "start" not in box["serve_log"].read_text(encoding="utf-8")
+    finally:
+        box["server"].close()
+
+
+def test_a_check_error_after_a_failed_step_keeps_the_verdict(tmp_path, monkeypatch, capsys):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        engine_check = _quiet_steps(monkeypatch)
+
+        def _load(*_args, **_kwargs):
+            raise engine_check.StepFail("load", "load broke")
+
+        def _no_record(*_args, **_kwargs):
+            raise engine_check.CheckError("record was not written")
+
+        monkeypatch.setattr(engine_check, "_step_load", _load)
+        monkeypatch.setattr(engine_check, "_write_check", _no_record)
+        rc = engine_check.cmd_steps(argparse.Namespace(profile=PROFILE, vram_used=""), box["env"])
+        captured = capsys.readouterr()
+        text = captured.out + "\n" + captured.err
+        assert rc == 1, text
+        assert "load broke" in captured.err
+        assert "record was not written" in captured.err
+        failed = [line for line in text.splitlines() if line.startswith("check failed")]
+        assert failed == ["check failed: load"]
+        assert captured.out.strip().splitlines()[-1] == "check failed: load"
+        for name in ("tool-call", "code-edit", "depth", "speed"):
+            assert f"{name}: not run" in captured.out
+        assert "Traceback" not in text
+    finally:
+        box["server"].close()
+
+
+def test_a_lock_write_failure_after_the_probes_names_record(tmp_path, monkeypatch, capsys):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        engine_check = _quiet_steps(monkeypatch)
+        cases = (
+            engine_check.CheckError("record was not written"),
+            engine_check.engine_state.EngineLockError("lock busy"),
+            OSError("disk"),
+            urllib.error.URLError("down"),
+        )
+        for exc in cases:
+            def _fail(*_args, _exc=exc, **_kwargs):
+                raise _exc
+
+            monkeypatch.setattr(engine_check, "_write_check", _fail)
+            rc = engine_check.cmd_steps(argparse.Namespace(profile=PROFILE, vram_used=""), box["env"])
+            captured = capsys.readouterr()
+            text = captured.out + "\n" + captured.err
+            assert rc == 1, text
+            assert str(exc) in text
+            failed = [line for line in text.splitlines() if line.startswith("check failed")]
+            assert failed == ["check failed: record"], text
+            assert captured.out.strip().splitlines()[-1] == "check failed: record"
+            assert ": not run" not in captured.out
+            assert "Traceback" not in text
+    finally:
+        box["server"].close()
+
+
+def test_an_os_error_from_assess_is_a_refusal_with_a_verdict(tmp_path, monkeypatch, capsys):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        sys.path.insert(0, str(ROOT / "harness"))
+        import engine_check
+
+        def _down(*_args, **_kwargs):
+            raise OSError("disk")
+
+        monkeypatch.setattr(engine_check, "assess", _down)
+        rc = engine_check.cmd_steps(argparse.Namespace(profile=PROFILE, vram_used=""), box["env"])
+        captured = capsys.readouterr()
+        text = captured.out + "\n" + captured.err
+        assert rc == 1, text
+        assert "disk" in captured.err
+        failed = [line for line in text.splitlines() if line.startswith("check failed")]
+        assert failed == ["check failed: load"]
+        for name in ("tool-call", "code-edit", "depth", "speed"):
+            assert f"{name}: not run" in captured.out
+        assert "Traceback" not in text
+    finally:
+        box["server"].close()
+
+
+def test_a_label_assess_error_after_a_pass_still_passes(tmp_path, monkeypatch, capsys):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        engine_check = _quiet_steps(monkeypatch)
+        real = engine_check.assess
+        key = real(PROFILE, box["env"])["key"]
+        assert key
+        lock_path = box["data"] / "engines.lock.json"
+        cases = (
+            engine_check.CheckError("label check"),
+            engine_check.engine_state.EngineLockError("label lock"),
+            urllib.error.URLError("label down"),
+            OSError("label disk"),
+        )
+        for exc in cases:
+            calls = {"n": 0}
+
+            def _flaky(*args, _exc=exc, **kwargs):
+                calls["n"] += 1
+                if calls["n"] >= 2:
+                    raise _exc
+                return real(*args, **kwargs)
+
+            monkeypatch.setattr(engine_check, "assess", _flaky)
+            rc = engine_check.cmd_steps(argparse.Namespace(profile=PROFILE, vram_used=""), box["env"])
+            captured = capsys.readouterr()
+            text = captured.out + "\n" + captured.err
+            assert rc == 0, text
+            assert str(exc) in captured.err
+            assert "warning:" in captured.err
+            assert "check passed" in captured.out
+            assert captured.out.strip().splitlines()[-1] == "check passed"
+            failed = [line for line in text.splitlines() if line.startswith("check failed")]
+            assert failed == [], text
+            assert "Traceback" not in text
+            assert calls["n"] >= 2
+            saved = json.loads(lock_path.read_text(encoding="utf-8"))["checks"][key]
+            assert saved["status"] == "passed"
+    finally:
+        box["server"].close()
+
+
+def test_a_check_error_from_the_first_assess_prints_a_failed_load(tmp_path, monkeypatch, capsys):
+    box = _layout(tmp_path, lock=_lock())
+    try:
+        sys.path.insert(0, str(ROOT / "harness"))
+        import engine_check
+
+        env = box["env"]
+        key = engine_check.assess(PROFILE, env)["key"]
+        assert key
+        lock_path = box["data"] / "engines.lock.json"
+        doc = json.loads(lock_path.read_text(encoding="utf-8"))
+        stale = {"status": "passed", "checked_at": "2026-01-01T00:00:00Z"}
+        doc["checks"][key] = dict(stale)
+        lock_path.write_text(json.dumps(doc), encoding="utf-8")
+        cases = (
+            engine_check.CheckError("assess check"),
+            engine_check.engine_state.EngineLockError("assess lock"),
+        )
+        for exc in cases:
+            def _down(*_args, _exc=exc, **_kwargs):
+                raise _exc
+
+            monkeypatch.setattr(engine_check, "assess", _down)
+            rc = engine_check.cmd_steps(argparse.Namespace(profile=PROFILE, vram_used=""), env)
+            captured = capsys.readouterr()
+            text = captured.out + "\n" + captured.err
+            assert rc == 1, text
+            assert str(exc) in captured.err
+            failed = [line for line in text.splitlines() if line.startswith("check failed")]
+            assert failed == ["check failed: load"]
+            assert captured.out.strip().splitlines()[-1] == "check failed: load"
+            assert "check passed" not in captured.out
+            assert "Traceback" not in text
+            saved = json.loads(lock_path.read_text(encoding="utf-8"))["checks"][key]
+            assert saved == stale
     finally:
         box["server"].close()
 
@@ -919,7 +1446,15 @@ def test_the_qualify_offer_is_accepted_for_a_vllm_row(tmp_path):
 def test_steps_use_the_row_call_options_and_print_the_far_end(tmp_path):
     box = _layout(tmp_path, mode="tokens", lock=_lock("b10805"))
     try:
-        box["corpus"].write_text("def alpha_fn(value):\n    return value\n" * 20000, encoding="utf-8")
+        # The canned reply names these three. A corpus of only one of them fails Q3.
+        box["corpus"].write_text(
+            (
+                "def alpha_fn(value):\n    return value\n"
+                "def beta_fn(value):\n    return value\n"
+                "def gamma_fn(value):\n    return value\n"
+            ) * 20000,
+            encoding="utf-8",
+        )
         data = json.loads(box["registry"].read_text(encoding="utf-8"))
         row = data["profiles"][PROFILE]
         row.pop("requests", None)
@@ -943,13 +1478,31 @@ def test_steps_use_the_row_call_options_and_print_the_far_end(tmp_path):
         box["server"].close()
 
 
+def test_a_failed_step_exits_nonzero_and_is_not_recorded_as_checked(tmp_path):
+    box = _layout(tmp_path, mode="depth-fail", lock=_lock())
+    try:
+        done = _run(box["env"], "check", PROFILE)
+        assert done.returncode != 0, done.stdout + done.stderr
+        assert "check passed" not in done.stdout
+        entry = next(iter(json.loads((box["data"] / "engines.lock.json").read_text(encoding="utf-8"))["checks"].values()))
+        assert entry["status"] == "failed"
+        assert entry["failing_step"]
+        again = _run(box["env"], "serve", PROFILE)
+        text = again.stdout + again.stderr
+        assert again.returncode != 0, text
+        assert "checked on" not in text
+        assert "check failed" in text
+    finally:
+        box["server"].close()
+
+
 def test_a_code_edit_that_never_ends_is_a_failed_step(tmp_path):
     box = _layout(tmp_path, mode="hang-code", lock=_lock())
     box["env"]["A770B_CHECK_HTTP_TIMEOUT"] = "1"
     try:
         done = _run(box["env"], "check", PROFILE, timeout=40)
         assert done.returncode == 1, done.stdout + done.stderr
-        assert "check failed at code-edit" in done.stderr
+        assert _failure_lines(done) == ["check failed: code-edit"]
         assert "Traceback" not in done.stderr
         assert "Traceback" not in done.stdout
         entry = next(iter(json.loads((box["data"] / "engines.lock.json").read_text(encoding="utf-8"))["checks"].values()))
@@ -1131,7 +1684,7 @@ def test_unavailable_vram_fails_the_load_without_the_allowance(tmp_path):
     try:
         done = _run(box["env"], "check", "tiny-vllm")
         assert done.returncode == 1, done.stdout + done.stderr
-        assert "check failed at load" in done.stderr
+        assert _failure_lines(done) == ["check failed: load"]
         assert "not measured" not in done.stdout
     finally:
         box["server"].close()

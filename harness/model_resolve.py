@@ -1234,5 +1234,10 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# One definition, in profiles.py. `profiles env` must not import this module:
+# a scratch copy of the registry tools does not include it.
+from profiles import profile_env_name as profile_env_name  # noqa: E402
+
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -6,6 +6,7 @@ scratch home, config, data and model directories are the only ones these tests
 use. Nothing here contacts the network, a container runtime, or a GPU.
 """
 
+import hashlib
 import json
 import os
 import stat
@@ -140,3 +141,174 @@ def test_swap_out_refuses_the_served_model(tmp_path):
     assert (models / name).read_bytes() == body
     recorded = log.read_text(encoding="utf-8")
     assert f"label=com.docker.compose.project={PROJECT}" in recorded
+
+
+def _sha(body: bytes) -> str:
+    return hashlib.sha256(body).hexdigest()
+
+
+def _directory_row(model: str, files: list[tuple[str, bytes]]) -> dict:
+    data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    row = json.loads(json.dumps(data["profiles"][PROFILE]))
+    row["model"] = model
+    row["artifact"]["files"] = [
+        {"path": name, "bytes": len(body), "sha256": _sha(body)}
+        for name, body in files
+    ]
+    return row
+
+
+def _write_registry(path: Path, profiles: dict) -> None:
+    data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    data["profiles"] = profiles
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_swap_in_a_directory_weight_uses_the_directory(tmp_path):
+    env, models, store, _data, _log = _layout(tmp_path)
+    config = b'{"model_type":"qwen"}\n'
+    weights = b"not-a-real-weight"
+    tokenizer = b"{}\n"
+    row = _directory_row(
+        "CoderAutoRound",
+        [("config.json", config), ("model.safetensors", weights), ("tokenizer.json", tokenizer)],
+    )
+    registry = tmp_path / "registry.json"
+    _write_registry(registry, {"coder-dir": row})
+    env["A770B_PROFILES_FILE"] = str(registry)
+    env["A770B_ALLOW_NO_NVTOP"] = "1"
+    folder = store / "CoderAutoRound"
+    folder.mkdir()
+    (folder / "config.json").write_bytes(config)
+    (folder / "model.safetensors").write_bytes(weights)
+    (folder / "tokenizer.json").write_bytes(tokenizer)
+    done = _run(env, "swap", "in", "coder-dir")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "no storage copy of .gitattributes" not in done.stderr
+    copied = models / "CoderAutoRound"
+    assert (copied / "config.json").read_bytes() == config
+    assert (copied / "model.safetensors").read_bytes() == weights
+    assert (copied / "tokenizer.json").read_bytes() == tokenizer
+    copied.rename(tmp_path / "moved")
+    named = _run(env, "swap", "in", "CoderAutoRound")
+    assert named.returncode == 0, named.stdout + named.stderr
+    assert "no storage copy of .gitattributes" not in named.stderr
+    assert (models / "CoderAutoRound" / "model.safetensors").read_bytes() == weights
+
+
+def test_swap_in_names_the_model_store_when_the_copy_is_missing(tmp_path):
+    env, _models, store, _data, _log = _layout(tmp_path)
+    done = _run(env, "swap", "in", PROFILE)
+    text = done.stdout + done.stderr
+    assert done.returncode != 0, text
+    assert "no storage copy" in text
+    assert "fetch downloads a profile; swap in does not." in text
+    assert "A770B_MODEL_STORE" in text
+    assert str(store) in text
+
+
+def test_swap_in_says_when_the_model_store_is_unset(tmp_path):
+    env, _models, _store, _data, _log = _layout(tmp_path)
+    cfg = Path(env["XDG_CONFIG_HOME"]) / "a770-builder" / "builder.env"
+    kept = [line for line in cfg.read_text(encoding="utf-8").splitlines() if not line.startswith("A770B_MODEL_STORE=")]
+    cfg.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    done = _run(env, "swap", "in", PROFILE)
+    text = done.stdout + done.stderr
+    assert done.returncode != 0, text
+    assert "fetch downloads a profile; swap in does not." in text
+    assert "A770B_MODEL_STORE is unset" in text
+
+
+def _fill_dir(root: Path, name: str, files: dict[str, bytes]) -> None:
+    folder = root / name
+    folder.mkdir(exist_ok=True)
+    for filename, body in files.items():
+        (folder / filename).write_bytes(body)
+
+
+def test_swap_out_compares_a_file_with_its_own_row_only(tmp_path):
+    env, models, store, _data, _log = _layout(tmp_path)
+    own = b"own-readme"
+    other = b"other-readme"
+    shared = b"same-config"
+    own_row = _directory_row("OwnDir", [("README.md", own), ("config.json", shared)])
+    other_files = [("README.md", other), ("config.json", shared)]
+    other_row = _directory_row("OtherDir", other_files)
+    # Two rows of one task, class, backend and quant are refused. The other row is a different class.
+    other_row["weight_class"] = "8b"
+    # The other row is first, so a scan of every row would take its README digest.
+    registry = tmp_path / "registry.json"
+    _write_registry(registry, {"other-dir": other_row, "own-dir": own_row})
+    env["A770B_PROFILES_FILE"] = str(registry)
+    env["A770B_ALLOW_NO_NVTOP"] = "1"
+    for root in (models, store):
+        _fill_dir(root, "OwnDir", {"README.md": own, "config.json": shared})
+    done = _run(env, "swap", "out", "OwnDir", "--yes")
+    text = done.stdout + done.stderr
+    assert done.returncode == 0, text
+    assert "artifact sha256" not in text
+    assert not (models / "OwnDir").exists()
+
+    for root in (models, store):
+        _fill_dir(root, "OwnDir", {"README.md": own, "config.json": shared})
+    own_row["artifact"]["files"][0]["sha256"] = "ab" * 32
+    _write_registry(registry, {"other-dir": other_row, "own-dir": own_row})
+    warned = _run(env, "swap", "out", "OwnDir", "--yes")
+    warned_text = warned.stdout + warned.stderr
+    assert warned.returncode == 0, warned_text
+    assert "matches the storage copy but not the artifact sha256" in warned_text
+
+    # The directory copy would be a second README.md. This case is one loose file.
+    for root in (models, store):
+        leftover = root / "OwnDir"
+        if leftover.exists():
+            for child in leftover.iterdir():
+                child.unlink()
+            leftover.rmdir()
+    loose = b"loose-readme"
+    (models / "README.md").write_bytes(loose)
+    (store / "README.md").write_bytes(loose)
+    ambiguous = _run(env, "swap", "out", "README.md", "--yes")
+    ambiguous_text = ambiguous.stdout + ambiguous.stderr
+    assert ambiguous.returncode == 0, ambiguous_text
+    assert "artifact sha256" not in ambiguous_text
+    assert not (models / "README.md").exists()
+
+
+def test_rows_that_share_one_artifact_are_compared_when_they_agree(tmp_path):
+    env, models, store, _data, _log = _layout(tmp_path)
+    readme = b"shared-readme"
+    config = b"shared-config"
+    agreed = _directory_row("SharedDir", [("README.md", readme), ("config.json", config)])
+    other = _directory_row("SharedDir", [("README.md", readme), ("config.json", config)])
+    other["weight_class"] = "8b"
+    registry = tmp_path / "registry.json"
+    _write_registry(registry, {"shared-a": agreed, "shared-b": other})
+    env["A770B_PROFILES_FILE"] = str(registry)
+    env["A770B_ALLOW_NO_NVTOP"] = "1"
+    for root in (models, store):
+        _fill_dir(root, "SharedDir", {"README.md": readme, "config.json": config})
+    matched = _run(env, "swap", "out", "SharedDir", "--yes")
+    matched_text = matched.stdout + matched.stderr
+    assert matched.returncode == 0, matched_text
+    assert "artifact sha256" not in matched_text
+
+    for root in (models, store):
+        _fill_dir(root, "SharedDir", {"README.md": readme, "config.json": config})
+    wrong = "ab" * 32
+    agreed["artifact"]["files"][0]["sha256"] = wrong
+    other["artifact"]["files"][0]["sha256"] = wrong
+    _write_registry(registry, {"shared-a": agreed, "shared-b": other})
+    differed = _run(env, "swap", "out", "SharedDir", "--yes")
+    differed_text = differed.stdout + differed.stderr
+    assert differed.returncode == 0, differed_text
+    assert "matches the storage copy but not the artifact sha256" in differed_text
+
+    for root in (models, store):
+        _fill_dir(root, "SharedDir", {"README.md": readme, "config.json": config})
+    other["artifact"]["files"][0]["sha256"] = "cd" * 32
+    _write_registry(registry, {"shared-a": agreed, "shared-b": other})
+    split = _run(env, "swap", "out", "SharedDir", "--yes")
+    split_text = split.stdout + split.stderr
+    assert split.returncode == 0, split_text
+    assert "artifact sha256" not in split_text

@@ -597,7 +597,7 @@ def build_report(host, environ=None):
         if block["recipe_ignored"]:
             entry["recipe_ignored"] = block["recipe_ignored"]
         if missing:
-            variable = f"A770B_{name.upper().replace('-', '_')}_MODEL"
+            variable = model_resolve.profile_env_name(name, "MODEL")
             groups["weights_missing"].append(
                 dict(entry, expected=missing, override=variable, engine_reasons=reasons)
             )

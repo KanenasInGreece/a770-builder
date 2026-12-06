@@ -1006,6 +1006,19 @@ _different_file_clause() {
   printf ' The loaded file is %s and the requested file is %s.' "$loaded_raw" "$wanted"
 }
 
+# One sentence, with a single full stop. A reason that already ends with one
+# is not given another when the policy sentence is joined on.
+_sentence() {
+  local text="$1"
+  text="${text#"${text%%[![:space:]]*}"}"
+  text="${text%"${text##*[![:space:]]}"}"
+  [ -n "$text" ] || return 0
+  case "$text" in
+    *[.!?]) printf '%s' "$text" ;;
+    *) printf '%s.' "$text" ;;
+  esac
+}
+
 # Refuse replacing a loaded model. Call only while the card lock is held, so the
 # read and the later stop are one decision. The same profile may restart when the
 # loaded file is the one requested, or when no file was named. The loaded file is
@@ -1087,17 +1100,18 @@ switch_fence() {
       *) why="the card could not be read, so a loaded model cannot be ruled out" ;;
     esac
     if [ -n "$wanted" ]; then
-      why="$why$(_different_file_clause "$wanted")"
+      why="$(_sentence "$why")$(_different_file_clause "$wanted")"
     fi
   fi
+  why="$(_sentence "$why")"
   case "$policy" in
     ask)
       if [ "${A770B_REPLACE:-}" = 1 ]; then return 0; fi
-      echo "⛔ switch refused: $why. A770B_SWITCH=ask needs --replace to replace the loaded model." >&2
+      echo "⛔ switch refused: $why A770B_SWITCH=ask needs --replace to replace the loaded model." >&2
       return 2
       ;;
     never)
-      echo "⛔ switch refused: $why. A770B_SWITCH=never refuses a replacement even with --replace. Change A770B_SWITCH." >&2
+      echo "⛔ switch refused: $why A770B_SWITCH=never refuses a replacement even with --replace. Change A770B_SWITCH." >&2
       return 2
       ;;
   esac
