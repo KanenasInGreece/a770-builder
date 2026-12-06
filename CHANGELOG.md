@@ -4,6 +4,7 @@
 
 ### End-to-end
 
+- SKILL.md is shorter and has a state table, a lock section and an ask-first list. README points to `setup-opencode`, `use`, `--override-lock` and `A770B_SWITCH` in docs/src/running.md.
 - `check` prints `check passed` or one `check failed: <step>` line and exits non-zero when a question fails, the depth probe is short, serve does not stay up, the host is not loopback, or the record cannot be written; speed is reported and does not fail the check. A step that did not run is not a pass, a failed probe or a failed serve is recorded as failed, and a signal leaves the previous record. A lock write that fails before that verdict, for CheckError, EngineLockError, OSError or URLError, exits 1. A CheckError or EngineLockError from the first read after serve prints the error and one `check failed: load` line and exits 1. That read returned no key, so the previous record stays. A label read after a passed record is only a label: CheckError, EngineLockError, OSError or URLError prints a warning on stderr, and the check still prints `check passed` and exits 0. A host that is not loopback prints a verdict and exits 2. The other verdicts exit 1. A refusal before the serve starts (a server already up, the engine gate, the card lock, or the serve marker) is not a failed check and prints no verdict.
 - `swap in` of a profile whose weight is a directory copies that directory. It does not look for one file inside it.
 - A refusal that names a per-profile model variable uses the exportable spelling: upper case, with hyphens turned into underscores.
