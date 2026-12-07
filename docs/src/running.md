@@ -21,7 +21,10 @@ This page covers installing, configuring and operating the `local-build` skill d
 
    ```bash
    git clone https://github.com/KanenasInGreece/a770-builder.git ~/local-ai/A770_Builder
+   git -C ~/local-ai/A770_Builder checkout vX.Y.Z
    ```
+
+   `vX.Y.Z` is a release tag. The `VERSION` file in that checkout names the release. This route does not use `npx`.
 
 2. **Create the seat.** The seat (`A770B_SEAT`, default `~/local-ai/seat`) is the working tree the sandboxed model edits. Make it a standalone Git clone of the target repository:
 
@@ -44,13 +47,20 @@ This page covers installing, configuring and operating the `local-build` skill d
 
    **Never** commit host-specific `builder*.env` or Compose `.env` files, API keys, or Hugging Face tokens. Commit only the example configuration.
 
-6. **Install the `local-build` skill** into your coding agent's skill directory:
+6. **Install the `local-build` skill** into your coding agent's skill directory. Create the destination, then copy the skill's contents into it. That stays correct when the destination already exists.
+
+   ```bash
+   mkdir -p <agent-skill-directory>/local-build
+   cp -a ~/local-ai/A770_Builder/skills/local-build/. <agent-skill-directory>/local-build/
+   ```
+
+   Or install that same copy with `npx`:
 
    ```bash
    npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy
    ```
 
-   Or copy `skills/local-build/` into the agent's skill directory. `scripts/local-build.sh` finds the project from `A770B_PROJECT` in the environment, then the checkout it runs from, then `A770B_PROJECT=` in `${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env`, then `$HOME/local-ai/A770_Builder`. `skills/local-build/CONSTITUTION_SNIPPET.md` is an optional standing-rule block for an orchestrating agent; `python3 harness/profiles.py render --installed --card <card> --mode <mode>` prints the installed card's one-line summary to place between its `local-build:installed` markers.
+   `scripts/local-build.sh` finds the project from `A770B_PROJECT` in the environment, then the checkout it runs from, then `A770B_PROJECT=` in `${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env`, then `$HOME/local-ai/A770_Builder`. `skills/local-build/CONSTITUTION_SNIPPET.md` is an optional standing-rule block for an orchestrating agent; `python3 harness/profiles.py render --installed --card <card> --mode <mode>` prints the installed card's one-line summary to place between its `local-build:installed` markers.
 
 ## Setup plan
 
@@ -97,6 +107,7 @@ bash <skill-dir>/scripts/local-build.sh setup --apply --yes --engines llama-vulk
 - A target file or directory is not writable, or a target that must not be a symlink (`compose/`, the OpenCode directory, a new `builder.env` parent directory, `setup.flock`, or a managed `compose/vllm.env`) is a symlink.
 - `A770B_DATA` cannot be quoted in Docker Compose `.env` syntax when writing `compose/vllm.env` (for example, paths with `:`, newlines, or mixed quotes with `$`).
 - An existing `$A770B_DATA/setup-manifest.json` is a symlink, not a regular file, or cannot be parsed, or `config/engines.json` / `engines.lock.json` is invalid when `--engines` is given.
+- `A770B_CARD` names a known card whose role is not `builder`, and `A770B_CARD_ROLE` is not `builder`. The refusal is the same sentence `harness/env.sh` prints. The plan names that gap and still exits `0`.
 
 **`builder.env` syntax understood by `setup`:** `setup` reads `builder.env` and active `builder.<mode>.env` **without sourcing them**, so no shell code is executed. It accepts blank lines, `#` comments, and plain (`KEY=value`) or `export KEY=value` assignments. Inside values it understands single quotes, double quotes, backslash escapes, earlier assignments in the loaded files, `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, unquoted `~` at the start or after `:`, and empty-value fallbacks (such as an empty `A770B_DATA`). Any other line — or a value with unquoted whitespace, unquoted `;`, `&`, `|`, `$(`, or unescaped `$(` in double quotes — is a gap in the plan and refuses apply with file and line number.
 
@@ -106,7 +117,25 @@ bash <skill-dir>/scripts/local-build.sh setup --apply --yes --engines llama-vulk
 2. **Compose `.env` files and vLLM by-path directory.** Written only for container recipes named in `--engines` (Strata needs none). New files fill in this host's DRM by-path nodes and `render`/`video` group ids (plus resolved card and render nodes for SGLang) and comment out `A770B_*_IMAGE` so `engines.lock.json` supplies the built image. Existing compose `.env` files are untouched, except a setup-managed `compose/vllm.env` whose `A770B_BY_PATH_DIR` is empty: setup creates `$A770B_DATA/dri-by-path` with only the builder card's two links (`../card0` and `../renderD128`), backs up `compose/vllm.env` if rewriting it, preserves its mode, and quotes `A770B_BY_PATH_DIR` in Compose `.env` syntax. Any non-empty `A770B_BY_PATH_DIR` or a pre-existing directory with other entries is left alone. If a kept file's `A770B_DRM_CARD` or `A770B_DRM_RENDER` by-path node differs from the configured card (or, for SGLang, a resolved `A770B_SGLANG_CARD_NODE` or `A770B_SGLANG_RENDER_NODE` differs), the file stays unchanged and the step line and one remaining item per file name every differing line's current and expected values.
 3. **Engines, OpenCode, and `uv` cache.** Runs `engine build <recipe> --yes` for each chosen supported engine not already recorded as `tested` or `latest` in `engines.lock.json` (bring-your-own recipes remain manual). Installs OpenCode `1.19.6` via `setup-opencode --yes` only when no OpenCode 1 binary is selected. Warms `A770B_UV_CACHE` with `harness/warm_cache.sh` (a relative or unexpanded `A770B_UV_CACHE` is warmed without being recorded in the manifest). Prints remaining manual items at the end (such as `A770B_VRAM_CAP_GIB`, `A770B_REFUSE`, seat clone, missing host/compose steps, Strata/SGLang follow-ups, `local-build.sh models`, `local-build.sh fetch <profile>`, and `local-build.sh check <profile>`).
 
-**Manifest, locking, and interruptions:** concurrent runs wait on `$A770B_DATA/setup.flock` with a notice and re-read config under the lock. Each created file, directory, symlink, backup, added `builder.env` key, built engine, OpenCode directory, and tracked `uv` cache directory is recorded atomically in `$A770B_DATA/setup-manifest.json` and merged across runs; pre-existing resources (including a symlinked `A770B_DATA` or its target) are never listed as created. A later `uninstall` removes recorded directories only when empty. A step failure exits `1`, and `Ctrl-C` exits non-zero without a traceback, after naming what stopped, what already changed, and the command to re-run.
+**Manifest, locking, and interruptions:** concurrent runs wait on `$A770B_DATA/setup.flock` with a notice and re-read config under the lock. Each created file, directory, symlink, and backup is recorded in `$A770B_DATA/setup-manifest.json`. Added keys, built engines, the OpenCode directory, and the tracked `uv` cache are recorded there too. Runs merge that record. A resource that already existed is not listed as created. That includes a symlinked data directory and its target. Setup records a sha256 for each file it writes. It refreshes that hash only when the bytes before the rewrite still match. If those bytes differ, the hash is removed and uninstall keeps the file. A file with no hash never gains one from a rewrite. An older manifest without hashes still loads. Uninstall removes a recorded file only when the sha256 still matches. It removes a recorded directory only when that directory is empty. A step failure exits `1`, and `Ctrl-C` exits non-zero without a traceback, after naming what stopped, what already changed, and the command to re-run.
+
+## Uninstall
+
+`local-build.sh uninstall` reads `$A770B_DATA/setup-manifest.json`. It prints what it would remove and what it would keep. It changes nothing and exits `2`.
+
+`local-build.sh uninstall --yes` removes only recorded items that still match and sit in a directory setup writes. Those directories are the data directory, `${XDG_CONFIG_HOME:-~/.config}/a770-builder`, the project's `compose/` directory, and the recorded OpenCode and `uv` cache directories. Anything else is kept and named.
+
+A file goes only when its sha256 still matches. A recorded directory goes only when it is empty. The `uv` cache and the OpenCode directory that setup created go with their contents when the real path is strictly inside the data directory. A symlink is not followed. Otherwise that directory is kept and named. A changed file, a file with no sha256, and every backup stay, and each one is named.
+
+Lines are removed only from a file named `builder.env` or `builder.<mode>.env`, and only while each line still matches. Engines and container images stay. Model weights are not removed.
+
+Unset or empty `A770B_MODELS` still protects `$HOME/LLM/tested`. A configured models directory is protected as well. An unset download directory protects the first models directory, which is where a later fetch writes. `A770B_MODEL_STORE` is protected when it is set.
+
+A symlink above those write directories does not block uninstall. A symlink below them refuses the run, so a parent swapped for a symlink cannot lead a removal elsewhere. Each refusal states the next step.
+
+At the end, uninstall says what is left and why. The record file stays while anything is kept. It names backups and kept files you may delete by hand. A data directory that holds only the manifest and the lock is not described as full. A rerun with nothing to remove says `nothing to do`.
+
+The command refuses while a server of this seat is running or a run holds the lock. It refuses a path that is not absolute, or that is the home directory, `/`, the project directory, or a model directory. No manifest means there is nothing setup recorded, and the command exits `0`. A manifest that cannot be read exits `2`. `Ctrl-C` exits `130` without a traceback.
 
 ## First checks
 
@@ -145,8 +174,9 @@ Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is
 | `swap in <profile\|name>` · `swap out <name> --yes` | Copies storage into the working directory when there is room. Removes the working copy only with `--yes`, and only when a different storage copy matches. |
 | `reset [<seat>]` | Removes tracked, untracked and ignored changes in the seat (default `A770B_SEAT`), keeping the brief copy; the exception is on [security.html](security.html#after-the-model-has-finished). |
 | `setup [--plan \| --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]` | Prints the read-only plan in [Setup plan](#setup-plan), or applies it with `--apply --yes` (never runs `sudo`, never invents `A770B_VRAM_CAP_GIB`, and writes `$A770B_DATA/setup-manifest.json`). `--apply` without `--yes` prints the plan and exits `2`. |
+| `uninstall [--yes]` | Prints what setup recorded. Without `--yes` it changes nothing and exits `2`. With `--yes` it removes only recorded items that still match. See [Uninstall](#uninstall). |
 | `version` | Prints the skill's and checkout's versions; warns when they differ. |
-| `check-update` | Asks `A770B_UPDATE_URL` once for a newer release: exit `0` current, `1` newer, `2` offline. |
+| `check-update` | Asks `A770B_UPDATE_URL` once. Exit `0` is current, `1` is newer, and `2` is offline. A detached checkout names `git fetch --tags` and `git checkout v<latest>`. A branch names `git pull`. No project checkout does not name git. The line names the skill source and the `<agent-skill-directory>/local-build` target, then `npx`. |
 
 ### Check an installed build
 

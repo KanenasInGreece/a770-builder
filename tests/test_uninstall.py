@@ -1,0 +1,1197 @@
+"""Tests for uninstall, the release-tag update line, and the non-builder card refusal.
+
+Temporary HOME and data directories only. Nothing here runs setup or uninstall
+against the machine's own data directory.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "harness"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import setup_apply  # noqa: E402
+import strata_managed  # noqa: E402
+import test_setup_apply as apply_tests  # noqa: E402
+import uninstall  # noqa: E402
+
+
+@pytest.fixture
+def _bind_apply_bin(setup_system_bin: Path) -> None:
+    apply_tests._SYSTEM_BIN = setup_system_bin
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _env(tmp_path: Path) -> dict[str, str]:
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    project = tmp_path / "project"
+    xdg = tmp_path / "xdg"
+    for path in (home, data, project, xdg):
+        path.mkdir()
+    return {
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(xdg),
+        "A770B_DATA": str(data),
+        "A770B_PROJECT": str(project),
+        "PATH": "/usr/bin:/bin",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+
+def _data(env: dict[str, str]) -> Path:
+    return Path(env["A770B_DATA"])
+
+
+def _home(env: dict[str, str]) -> Path:
+    return Path(env["HOME"])
+
+
+def _user_builder_env(env: dict[str, str], name: str = "builder.env") -> Path:
+    path = Path(env["XDG_CONFIG_HOME"]) / "a770-builder" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _project(env: dict[str, str]) -> Path:
+    return Path(env["A770B_PROJECT"])
+
+
+def _empty() -> dict:
+    return setup_apply._empty_manifest()
+
+
+def _save(env: dict[str, str], doc: dict) -> None:
+    path = _data(env) / "setup-manifest.json"
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+def _load(env: dict[str, str]) -> dict:
+    return json.loads((_data(env) / "setup-manifest.json").read_text(encoding="utf-8"))
+
+
+def _file(env: dict[str, str], name: str, text: str, *, hashed: bool = True) -> tuple[dict, Path]:
+    path = _data(env) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(path)]
+    if hashed:
+        doc["file_hashes"] = {str(path): _sha(path)}
+    return doc, path
+
+
+def _call(env: dict[str, str], args: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[int, str, str]:
+    import io
+
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    code = uninstall.main(args, environ=dict(env))
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def test_no_manifest_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0
+    assert "nothing setup recorded" in out
+    assert "Traceback" not in err
+    assert not (_data(env) / "setup.flock").exists()
+
+
+def test_bad_manifest_exits_2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    (_data(env) / "setup-manifest.json").write_text("{broken", encoding="utf-8")
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "setup-manifest.json" in err
+    assert "Traceback" not in err
+
+
+def test_symlink_manifest_exits_2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    real = _data(env) / "real.json"
+    real.write_text("{}\n", encoding="utf-8")
+    (_data(env) / "setup-manifest.json").symlink_to(real)
+    code, _out, err = _call(env, [], monkeypatch)
+    assert code == 2
+    assert "Traceback" not in err
+
+
+def test_unknown_arg_and_repeated_yes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    code, _out, err = _call(env, ["--no"], monkeypatch)
+    assert code == 2
+    assert "unknown arg" in err
+    code, _out, err = _call(env, ["--yes", "--yes"], monkeypatch)
+    assert code == 2
+    assert "repeated --yes" in err
+
+
+def test_dry_run_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    before = path.read_bytes()
+    manifest_before = (_data(env) / "setup-manifest.json").read_bytes()
+    code, out, _err = _call(env, [], monkeypatch)
+    assert code == 2
+    assert "would remove" in out
+    assert str(path) in out
+    assert "kept:" in out
+    assert "nothing was removed" in out
+    assert "images are not removed" in out
+    assert path.read_bytes() == before
+    assert (_data(env) / "setup-manifest.json").read_bytes() == manifest_before
+    assert not (_data(env) / "setup.flock").exists()
+
+
+def test_yes_removes_matching_file_and_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "removed" in out
+    assert "Traceback" not in err
+    assert not path.exists()
+    assert not (_data(env) / "setup-manifest.json").exists()
+    assert not (_data(env) / "setup.flock").exists()
+
+
+def test_changed_file_is_kept_and_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    path.write_text("made\n" + "MINE=1\n", encoding="utf-8")
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "contents differ from what setup wrote" in out
+    assert str(path) in out
+    assert path.read_text(encoding="utf-8").endswith("MINE=1\n")
+    assert str(path) in _load(env)["files"]
+
+
+def test_missing_hash_keeps_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n", hashed=False)
+    _save(env, doc)
+    code, out, _err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0
+    assert "sha256 was not recorded" in out
+    assert path.read_text(encoding="utf-8") == "made\n"
+    assert "file_hashes" not in _load(env)
+
+
+def test_old_manifest_without_hashes_loads(tmp_path: Path) -> None:
+    path = tmp_path / "setup-manifest.json"
+    path.write_text(json.dumps(setup_apply._empty_manifest()) + "\n", encoding="utf-8")
+    doc = setup_apply.read_manifest(path)
+    assert doc is not None
+    assert "file_hashes" not in doc
+
+
+def test_record_file_stores_hash_and_second_write_is_stable(tmp_path: Path) -> None:
+    target = tmp_path / "made.txt"
+    target.write_text("v\n", encoding="utf-8")
+    manifest = tmp_path / "setup-manifest.json"
+    store = setup_apply.ManifestStore(manifest, None)
+    store.record_file(str(target))
+    first = manifest.read_text(encoding="utf-8")
+    assert store.doc["file_hashes"][str(target)] == _sha(target)
+    store.record_file(str(target))
+    store.note_written(str(target), _sha(target))
+    assert manifest.read_text(encoding="utf-8") == first
+    before = _sha(target)
+    target.write_text("v2\n", encoding="utf-8")
+    store.note_written(str(target), before)
+    assert store.doc["file_hashes"][str(target)] == _sha(target)
+
+
+def test_appended_lines_removed_only_when_they_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    path = _user_builder_env(env)
+    path.write_text("KEEP=1\n" + "A770B_PROJECT='x'\n", encoding="utf-8")
+    doc = _empty()
+    doc["builder_env_keys"] = {str(path): ["A770B_PROJECT"]}
+    doc["builder_env_lines"] = {str(path): ["A770B_PROJECT='x'"]}
+    doc["backups"] = [{"path": str(_data(env) / "builder.env.bak"), "of": str(path)}]
+    backup = _data(env) / "builder.env.bak"
+    backup.write_text("KEEP=1\n", encoding="utf-8")
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert path.read_text(encoding="utf-8") == "KEEP=1\n"
+    assert backup.read_text(encoding="utf-8") == "KEEP=1\n"
+    assert "backup is an earlier copy" in out
+    assert str(backup) in out
+    saved = _load(env)
+    assert "A770B_PROJECT" not in json.dumps(saved.get("builder_env_keys", {}))
+    assert saved["backups"][0]["path"] == str(backup)
+
+
+def test_changed_appended_line_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    path = _user_builder_env(env)
+    path.write_text("KEEP=1\n" + "A770B_PROJECT='y'\n", encoding="utf-8")
+    original = path.read_text(encoding="utf-8")
+    doc = _empty()
+    doc["builder_env_keys"] = {str(path): ["A770B_PROJECT"]}
+    doc["builder_env_lines"] = {str(path): ["A770B_PROJECT='x'"]}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert path.read_text(encoding="utf-8") == original
+    assert "line no longer matches what setup wrote" in out
+    assert "A770B_PROJECT" in out
+
+
+def test_unrecorded_appended_line_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    path = _user_builder_env(env)
+    path.write_text("KEEP=1\n" + "A770B_PROJECT='x'\n", encoding="utf-8")
+    original = path.read_bytes()
+    doc = _empty()
+    doc["builder_env_keys"] = {str(path): ["A770B_PROJECT"]}
+    _save(env, doc)
+    code, out, _err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0
+    assert path.read_bytes() == original
+    assert "appended line was not recorded" in out
+
+
+def test_directory_removed_only_when_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    empty = _data(env) / "empty-dir"
+    full = _data(env) / "full-dir"
+    empty.mkdir()
+    full.mkdir()
+    (full / "user.txt").write_text("mine\n", encoding="utf-8")
+    doc = _empty()
+    doc["directories"] = [str(empty), str(full)]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not empty.exists()
+    assert (full / "user.txt").read_text(encoding="utf-8") == "mine\n"
+    assert "directory is not empty" in out
+    assert str(full) in _load(env)["directories"]
+    assert str(empty) not in _load(env)["directories"]
+
+
+def test_uv_cache_and_opencode_stay_when_setup_did_not_create_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    cache = _data(env) / "uv-cache"
+    opencode = _data(env) / "opencode"
+    cache.mkdir()
+    (cache / "wheel").write_text("x", encoding="utf-8")
+    opencode.mkdir()
+    (opencode / "opencode").write_text("x", encoding="utf-8")
+    doc, path = _file(env, "made.txt", "made\n")
+    assert doc["uv_cache_dir"] is None
+    assert doc["opencode_dir"] is None
+    _save(env, doc)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not path.exists()
+    assert (cache / "wheel").read_text(encoding="utf-8") == "x"
+    assert (opencode / "opencode").read_text(encoding="utf-8") == "x"
+
+
+def test_created_cache_inside_data_is_removed_with_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    cache = _data(env) / "uv-cache"
+    cache.mkdir()
+    (cache / "wheel").write_text("x", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret"
+    secret.write_text("keep\n", encoding="utf-8")
+    (cache / "link").symlink_to(secret)
+    doc = _empty()
+    doc["uv_cache_dir"] = str(cache)
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not cache.exists()
+    assert secret.read_text(encoding="utf-8") == "keep\n"
+    assert str(cache) in out
+
+
+def test_link_removed_only_when_target_matches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    target = _data(env) / "target.txt"
+    target.write_text("keep\n", encoding="utf-8")
+    good = _data(env) / "good-link"
+    bad = _data(env) / "bad-link"
+    good.symlink_to(target.name)
+    bad.symlink_to("elsewhere")
+    doc = _empty()
+    doc["links"] = [
+        {"path": str(good), "target": target.name},
+        {"path": str(bad), "target": "recorded"},
+    ]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not good.exists()
+    assert target.read_text(encoding="utf-8") == "keep\n"
+    assert bad.is_symlink()
+    assert "symlink target differs" in out
+
+
+def test_recorded_file_that_is_now_a_symlink_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    target = _data(env) / "target.txt"
+    target.write_text("keep\n", encoding="utf-8")
+    recorded = _data(env) / "recorded"
+    recorded.symlink_to(target.name)
+    doc = _empty()
+    doc["files"] = [str(recorded)]
+    doc["file_hashes"] = {str(recorded): hashlib.sha256(b"keep\n").hexdigest()}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert recorded.is_symlink()
+    assert target.read_text(encoding="utf-8") == "keep\n"
+    assert "not following a symlink" in out
+
+
+def test_engines_and_images_are_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    marker = _data(env) / "engines" / "marker"
+    marker.parent.mkdir()
+    marker.write_text("weight\n", encoding="utf-8")
+    doc, path = _file(env, "made.txt", "made\n")
+    doc["engines"] = [{"recipe": "llama-vulkan", "build_id": "tested"}]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not path.exists()
+    assert marker.read_text(encoding="utf-8") == "weight\n"
+    assert "engines are not removed" in out
+    assert "images are not removed" in out
+    assert _load(env)["engines"] == [{"recipe": "llama-vulkan", "build_id": "tested"}]
+
+
+def test_refuses_path_under_a_model_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    models = _data(env) / "weights"
+    inside = models / "model.bin"
+    inside.parent.mkdir()
+    inside.write_text("weights\n", encoding="utf-8")
+    outside = _data(env) / "safe.txt"
+    outside.write_text("safe\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(inside), str(outside)]
+    doc["file_hashes"] = {str(inside): _sha(inside), str(outside): _sha(outside)}
+    _save(env, doc)
+    env["A770B_MODELS"] = str(models)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "overlaps a model directory" in err
+    assert inside.read_text(encoding="utf-8") == "weights\n"
+    assert outside.read_text(encoding="utf-8") == "safe\n"
+
+
+def test_refuses_path_that_contains_a_model_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    parent = _data(env) / "parent"
+    parent.mkdir()
+    outside = _data(env) / "safe.txt"
+    outside.write_text("safe\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(outside)]
+    doc["file_hashes"] = {str(outside): _sha(outside)}
+    doc["directories"] = [str(parent)]
+    _save(env, doc)
+    env["A770B_MODELS"] = str(parent / "weights")
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "overlaps a model directory" in err
+    assert parent.is_dir()
+    assert outside.read_text(encoding="utf-8") == "safe\n"
+
+
+def test_refuses_relative_home_root_and_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    safe = _data(env) / "safe.txt"
+    safe.write_text("safe\n", encoding="utf-8")
+
+    def manifest(extra_files: list[str] | None = None, directories: list[str] | None = None) -> None:
+        doc = _empty()
+        doc["files"] = [str(safe), *(extra_files or [])]
+        doc["file_hashes"] = {str(safe): _sha(safe)}
+        for item in extra_files or []:
+            doc["file_hashes"][item] = "a" * 64
+        doc["directories"] = directories or []
+        _save(env, doc)
+
+    manifest(extra_files=["rel/file"])
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "not an absolute path" in err
+    assert safe.read_text(encoding="utf-8") == "safe\n"
+
+    manifest(directories=[env["HOME"]])
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "home directory" in err
+    assert safe.read_text(encoding="utf-8") == "safe\n"
+
+    manifest(directories=["/"])
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "root directory" in err
+    assert safe.read_text(encoding="utf-8") == "safe\n"
+
+    manifest(directories=[env["A770B_PROJECT"]])
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "project directory" in err
+    assert safe.read_text(encoding="utf-8") == "safe\n"
+
+
+def test_refuses_symlink_ancestor_and_leaves_the_outside_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "secret"
+    secret.write_text("keep\n", encoding="utf-8")
+    link = _data(env) / "via"
+    link.symlink_to(outside)
+    safe = _data(env) / "safe.txt"
+    safe.write_text("safe\n", encoding="utf-8")
+    recorded = link / "secret"
+    doc = _empty()
+    doc["files"] = [str(recorded), str(safe)]
+    doc["file_hashes"] = {str(recorded): _sha(secret), str(safe): _sha(safe)}
+    _save(env, doc)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "not following a symlink" in err
+    assert secret.read_text(encoding="utf-8") == "keep\n"
+    assert safe.read_text(encoding="utf-8") == "safe\n"
+
+
+def test_refuses_while_a_server_is_running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    logs = _data(env) / "logs"
+    logs.mkdir()
+    identity = strata_managed.process_identity(os.getpid())
+    state = {
+        "pid": os.getpid(),
+        "start": identity,
+        "server_pid": os.getpid(),
+        "server_start": None,
+        "run": str(tmp_path / "run"),
+    }
+    (logs / "strata-instance.json").write_text(json.dumps(state), encoding="utf-8")
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "a server of this seat is running" in err
+    assert "local-build.sh stop" in err
+    assert "then run uninstall again" in err
+    assert path.read_text(encoding="utf-8") == "made\n"
+
+
+def test_refuses_while_a_run_holds_the_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    logs = _data(env) / "logs"
+    logs.mkdir()
+    lock = logs / "local-build.lock"
+    fd = os.open(str(lock), os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        code, _out, err = _call(env, ["--yes"], monkeypatch)
+        assert code == 2
+        assert "a run holds the lock" in err
+        assert "local-build.sh stop-run" in err
+        assert "then run uninstall again" in err
+        assert path.read_text(encoding="utf-8") == "made\n"
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    probe = os.open(str(lock), os.O_RDWR)
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(probe, fcntl.LOCK_UN)
+    finally:
+        os.close(probe)
+
+
+def test_partial_removal_updates_the_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    first = _data(env) / "one.txt"
+    second = _data(env) / "two.txt"
+    first.write_text("one\n", encoding="utf-8")
+    second.write_text("two\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(first), str(second)]
+    doc["file_hashes"] = {str(first): _sha(first), str(second): _sha(second)}
+    _save(env, doc)
+    real = os.unlink
+
+    def boom(path: str, *args: object, **kwargs: object) -> None:
+        if str(path) == str(second):
+            raise OSError("disk")
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", boom)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 1
+    assert "Traceback" not in err
+    assert not first.exists()
+    assert second.read_text(encoding="utf-8") == "two\n"
+    assert str(first) not in _load(env)["files"]
+    assert str(second) in _load(env)["files"]
+
+
+def test_interrupt_exits_130_without_a_traceback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    real = os.unlink
+
+    def boom(target: str, *args: object, **kwargs: object) -> None:
+        if str(target) == str(path):
+            raise KeyboardInterrupt
+        real(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", boom)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 130
+    assert "Traceback" not in err
+    assert path.read_text(encoding="utf-8") == "made\n"
+
+
+def test_interrupted_run_can_be_repeated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    first = _data(env) / "one.txt"
+    second = _data(env) / "two.txt"
+    first.write_text("one\n", encoding="utf-8")
+    second.write_text("two\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(first), str(second)]
+    doc["file_hashes"] = {str(first): _sha(first), str(second): _sha(second)}
+    _save(env, doc)
+    real = os.unlink
+    state = {"n": 0}
+
+    def boom(target: str, *args: object, **kwargs: object) -> None:
+        if Path(str(target)).name in ("one.txt", "two.txt"):
+            state["n"] += 1
+            if state["n"] >= 2:
+                raise KeyboardInterrupt
+        real(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", boom)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 130
+    assert "Traceback" not in err
+    assert not first.exists()
+    assert second.is_file()
+    monkeypatch.setattr(os, "unlink", real)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not second.exists()
+    assert not (_data(env) / "setup-manifest.json").exists()
+
+
+def test_kept_file_stays_recorded_and_matching_lock_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    kept = _data(env) / "kept.txt"
+    kept.write_text("original\n", encoding="utf-8")
+    original_hash = _sha(kept)
+    kept.write_text("edited\n", encoding="utf-8")
+    flock = _data(env) / "setup.flock"
+    flock.write_text("lock\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(kept), str(flock)]
+    doc["file_hashes"] = {str(kept): original_hash, str(flock): _sha(flock)}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert kept.read_text(encoding="utf-8") == "edited\n"
+    assert not flock.exists()
+    saved = _load(env)
+    assert str(kept) in saved["files"]
+    assert str(flock) not in saved["files"]
+    assert "contents differ from what setup wrote" in out
+
+
+def test_relative_data_dir_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _env(tmp_path)
+    env["A770B_DATA"] = "relative/data"
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "absolute" in err
+
+
+def test_check_update_lines(tmp_path: Path) -> None:
+    script = ROOT / "skills" / "local-build" / "scripts" / "local-build.sh"
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    curl = stub / "curl"
+    curl.write_text("#!/bin/sh\nprintf '%s\\n' 9.9.9\n", encoding="utf-8")
+    curl.chmod(0o755)
+    base = {
+        "HOME": str(tmp_path / "home"),
+        "PATH": os.pathsep.join((str(stub), "/usr/bin", "/bin")),
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    (tmp_path / "home").mkdir()
+
+    def checkout(detached: bool, git: bool) -> subprocess.CompletedProcess[str]:
+        repo = tmp_path / ("detached" if detached else "branch" if git else "plain")
+        repo.mkdir()
+        (repo / "VERSION").write_text("0.0.0\n", encoding="utf-8")
+        env = dict(base)
+        env["A770B_PROJECT"] = str(repo)
+        if git:
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, env=env, check=True, capture_output=True)
+            subprocess.run(["git", "add", "VERSION"], cwd=repo, env=env, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, env=env, check=True, capture_output=True)
+            if detached:
+                subprocess.run(["git", "tag", "v0.0.0"], cwd=repo, env=env, check=True, capture_output=True)
+                subprocess.run(["git", "checkout", "--detach", "v0.0.0"], cwd=repo, env=env, check=True, capture_output=True)
+        return subprocess.run(
+            ["bash", str(script), "check-update"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def names_copy(proc: subprocess.CompletedProcess[str], repo: Path) -> None:
+        assert proc.stdout.index("copy skills/local-build by hand") < proc.stdout.index("npx")
+        assert f"{repo}/skills/local-build" in proc.stdout
+        assert "<agent-skill-directory>/local-build" in proc.stdout
+
+    branch = checkout(False, True)
+    assert branch.returncode == 1, branch.stderr
+    assert "fetch --tags" not in branch.stdout
+    assert "git -C" in branch.stdout and "pull" in branch.stdout
+    names_copy(branch, tmp_path / "branch")
+
+    detached = checkout(True, True)
+    assert detached.returncode == 1, detached.stderr
+    assert "fetch --tags" in detached.stdout
+    assert "checkout v9.9.9" in detached.stdout
+    assert "pull" not in detached.stdout
+    names_copy(detached, tmp_path / "detached")
+
+    plain = checkout(False, False)
+    assert plain.returncode == 1, plain.stderr
+    assert "git -C" not in plain.stdout
+    assert "pull" not in plain.stdout
+    assert "fetch --tags" not in plain.stdout
+    names_copy(plain, tmp_path / "plain")
+
+    missing = tmp_path / "missing-project"
+    env = dict(base)
+    env["A770B_PROJECT"] = str(missing)
+    gone = subprocess.run(
+        ["bash", str(script), "check-update"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert gone.returncode == 1, gone.stderr
+    assert "git -C" not in gone.stdout
+    names_copy(gone, missing)
+
+
+def test_usage_lists_uninstall() -> None:
+    text = (ROOT / "skills" / "local-build" / "scripts" / "local-build.sh").read_text(encoding="utf-8")
+    assert "uninstall [--yes]" in text
+
+
+def test_apply_refuses_non_builder_card_before_write(
+    tmp_path: Path, _bind_apply_bin: None,
+) -> None:
+    layout = apply_tests._make_layout(tmp_path)
+    roots = apply_tests._roots(layout)
+    before = apply_tests._snapshot(roots)
+    result = apply_tests._run_setup(
+        layout,
+        ["--apply", "--yes", "--engines", "llama-vulkan"],
+        extra_env={"A770B_CARD": "b580"},
+    )
+    assert result.returncode == 2, result.stderr
+    assert "has role 'encoder'" in result.stderr
+    assert "must be a card with role 'builder'" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert apply_tests._snapshot(roots) == before
+    assert not (layout["proj"] / "compose" / "a770-vulkan.env").exists()
+
+
+def test_plan_names_the_non_builder_gap_and_a_role_override_clears_it(
+    tmp_path: Path, _bind_apply_bin: None,
+) -> None:
+    layout = apply_tests._make_layout(tmp_path)
+    named = apply_tests._run_setup(layout, [], extra_env={"A770B_CARD": "b580"})
+    assert named.returncode == 0, named.stderr
+    assert "has role 'encoder'" in named.stdout
+    overridden = apply_tests._run_setup(
+        layout,
+        [],
+        extra_env={"A770B_CARD": "b580", "A770B_CARD_ROLE": "builder"},
+    )
+    assert overridden.returncode == 0, overridden.stderr
+    assert "has role" not in overridden.stdout
+
+
+def _flag_parse() -> dict:
+    return {
+        "models_flag": False,
+        "store_flag": False,
+        "download_flag": False,
+        "refuse_flag": False,
+        "seat_flag": False,
+        "models": [],
+        "engines_preselected": False,
+        "engines": [],
+        "json": False,
+    }
+
+
+def test_note_written_drops_a_hash_when_the_user_edited(tmp_path: Path) -> None:
+    target = tmp_path / "made.txt"
+    target.write_text("v\n", encoding="utf-8")
+    store = setup_apply.ManifestStore(tmp_path / "setup-manifest.json", None)
+    store.record_file(str(target))
+    target.write_text("user\n", encoding="utf-8")
+    store.note_written(str(target), _sha(target))
+    assert str(target) not in store.doc.get("file_hashes", {})
+
+
+def test_note_written_never_adds_a_hash_that_was_not_recorded(tmp_path: Path) -> None:
+    target = tmp_path / "made.txt"
+    target.write_text("v\n", encoding="utf-8")
+    store = setup_apply.ManifestStore(tmp_path / "setup-manifest.json", None)
+    store.doc["files"].append(str(target))
+    store.note_written(str(target), _sha(target))
+    assert "file_hashes" not in store.doc
+    store.doc["file_hashes"] = {}
+    store.note_written(str(target), _sha(target))
+    assert store.doc["file_hashes"] == {}
+
+
+def test_builder_env_rewrite_drops_hash_after_a_user_edit(
+    tmp_path: Path, _bind_apply_bin: None,
+) -> None:
+    layout = apply_tests._make_layout(tmp_path)
+    first = apply_tests._run_setup(layout, ["--apply", "--yes"])
+    assert first.returncode == 0, first.stderr
+    user_env = layout["xdg"] / "a770-builder" / "builder.env"
+    manifest_path = layout["data"] / "setup-manifest.json"
+    recorded = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert recorded["file_hashes"][str(user_env)] == _sha(user_env)
+
+    user_env.write_text("USER=1\n", encoding="utf-8")
+    second = apply_tests._run_setup(layout, ["--apply", "--yes"])
+    assert second.returncode == 0, second.stderr
+    rewritten = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert str(user_env) not in rewritten.get("file_hashes", {})
+    text = user_env.read_text(encoding="utf-8")
+    assert text.startswith("USER=1\n")
+    assert "A770B_PROJECT=" in text
+
+
+def test_vllm_by_path_rewrite_drops_hash_after_a_user_edit(tmp_path: Path) -> None:
+    env_file = tmp_path / "vllm.env"
+    env_file.write_text("OTHER=1\n", encoding="utf-8")
+    store = setup_apply.ManifestStore(tmp_path / "setup-manifest.json", None)
+    store.record_file(str(env_file))
+    env_file.write_text("OTHER=1\nUSER=1\n", encoding="utf-8")
+    setup_apply._update_vllm_by_path_line(
+        env_file, tmp_path / "dri", manifest=store, take_backup=False,
+    )
+    assert str(env_file) not in store.doc.get("file_hashes", {})
+
+
+def _engine_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, user_edit: bool) -> tuple:
+    data = tmp_path / "data"
+    project = tmp_path / "project"
+    data.mkdir()
+    project.mkdir()
+    sidecar = data / "engines.lock.json"
+    sidecar.write_text("one\n", encoding="utf-8")
+    store = setup_apply.ManifestStore(data / "setup-manifest.json", None)
+    store.record_file(str(sidecar))
+    if user_edit:
+        sidecar.write_text("user\n", encoding="utf-8")
+
+    def child(argv: list[str], *, env: dict, cwd: str, json_mode: bool) -> subprocess.CompletedProcess[str]:
+        sidecar.write_text("two\n", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(setup_apply.setup_plan, "_catalog_recipes", lambda: ({"llama-vulkan": {}}, None))
+    monkeypatch.setattr(setup_apply.engine_state, "read_lock", lambda *_a, **_k: {})
+    monkeypatch.setattr(setup_apply, "_run_child", child)
+    parsed = _flag_parse()
+    parsed["engines_preselected"] = True
+    parsed["engines"] = ["llama-vulkan"]
+    setup_apply._step_engines(
+        parsed, project=str(project), data_dir=data, manifest=store, remaining=[],
+    )
+    return store, sidecar
+
+
+def test_engine_sidecar_rewrite_drops_hash_after_a_user_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, sidecar = _engine_step(tmp_path, monkeypatch, user_edit=True)
+    assert str(sidecar) not in store.doc.get("file_hashes", {})
+    assert sidecar.read_text(encoding="utf-8") == "two\n"
+
+
+def test_engine_sidecar_hash_tracks_a_rewrite_the_user_did_not_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, sidecar = _engine_step(tmp_path, monkeypatch, user_edit=False)
+    assert store.doc["file_hashes"][str(sidecar)] == _sha(sidecar)
+    assert sidecar.read_text(encoding="utf-8") == "two\n"
+
+
+def _file_under_default_models(env: dict[str, str]) -> Path:
+    data = _home(env) / "LLM" / "tested" / "seat-data"
+    data.mkdir(parents=True)
+    env["A770B_DATA"] = str(data)
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    return path
+
+
+def test_unset_models_protects_the_default_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    path = _file_under_default_models(env)
+    assert "A770B_MODELS" not in env
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "overlaps a model directory" in err
+    assert "then run uninstall again" in err
+    assert path.read_text(encoding="utf-8") == "made\n"
+
+
+def test_empty_models_protects_the_default_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    env["A770B_MODELS"] = ""
+    path = _file_under_default_models(env)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "overlaps a model directory" in err
+    assert path.read_text(encoding="utf-8") == "made\n"
+
+
+def test_configured_models_still_protects_the_default_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    custom = tmp_path / "custom-models"
+    custom.mkdir()
+    env["A770B_MODELS"] = str(custom)
+    path = _file_under_default_models(env)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "overlaps a model directory" in err
+    assert str(_home(env) / "LLM" / "tested") in err
+    assert path.read_text(encoding="utf-8") == "made\n"
+
+
+def test_symlink_above_a_write_root_does_not_block_uninstall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    real = tmp_path / "real"
+    (real / "data").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    env["A770B_DATA"] = str(link / "data")
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not path.exists()
+
+
+def test_symlinked_config_home_does_not_block_line_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    xdg = Path(env["XDG_CONFIG_HOME"])
+    xdg.rmdir()
+    dotfiles = tmp_path / "dotfiles"
+    (dotfiles / "a770-builder").mkdir(parents=True)
+    xdg.symlink_to(dotfiles, target_is_directory=True)
+    path = xdg / "a770-builder" / "builder.env"
+    path.write_text("KEEP=1\n" + "A770B_PROJECT='x'\n", encoding="utf-8")
+    doc = _empty()
+    doc["builder_env_keys"] = {str(path): ["A770B_PROJECT"]}
+    doc["builder_env_lines"] = {str(path): ["A770B_PROJECT='x'"]}
+    _save(env, doc)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert path.read_text(encoding="utf-8") == "KEEP=1\n"
+
+
+def test_recorded_path_outside_write_roots_is_kept_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    doc, safe = _file(env, "safe.txt", "safe\n")
+    outside = tmp_path / "elsewhere" / "notes.txt"
+    outside.parent.mkdir()
+    outside.write_text("mine\n", encoding="utf-8")
+    doc["files"].append(str(outside))
+    doc["file_hashes"][str(outside)] = _sha(outside)
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert outside.read_text(encoding="utf-8") == "mine\n"
+    assert "outside the directories uninstall may remove" in out
+    assert str(outside) in out
+    assert not safe.exists()
+
+
+def test_line_removal_requires_a_builder_env_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    notes = _data(env) / "notes.env"
+    notes.write_text("KEEP=1\n" + "A770B_PROJECT='x'\n", encoding="utf-8")
+    doc, safe = _file(env, "safe.txt", "safe\n")
+    doc["builder_env_keys"] = {str(notes): ["A770B_PROJECT"]}
+    doc["builder_env_lines"] = {str(notes): ["A770B_PROJECT='x'"]}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert notes.read_text(encoding="utf-8") == "KEEP=1\n" + "A770B_PROJECT='x'\n"
+    assert "not a builder env file" in out
+    assert not safe.exists()
+
+
+def test_builder_env_outside_the_config_directory_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    path = tmp_path / "builder.env"
+    path.write_text("KEEP=1\n" + "A770B_PROJECT='x'\n", encoding="utf-8")
+    doc, safe = _file(env, "safe.txt", "safe\n")
+    doc["builder_env_keys"] = {str(path): ["A770B_PROJECT"]}
+    doc["builder_env_lines"] = {str(path): ["A770B_PROJECT='x'"]}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "A770B_PROJECT='x'" in path.read_text(encoding="utf-8")
+    assert "outside the directories uninstall may remove" in out
+    assert not safe.exists()
+
+
+def test_mode_file_in_the_config_directory_loses_a_matching_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    path = _user_builder_env(env, "builder.inference.env")
+    path.write_text("KEEP=1\n" + "A770B_PROJECT='x'\n", encoding="utf-8")
+    doc = _empty()
+    doc["builder_env_keys"] = {str(path): ["A770B_PROJECT"]}
+    doc["builder_env_lines"] = {str(path): ["A770B_PROJECT='x'"]}
+    _save(env, doc)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert path.read_text(encoding="utf-8") == "KEEP=1\n"
+
+
+def test_project_config_mode_file_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    path = _project(env) / "config" / "builder.inference.env"
+    path.parent.mkdir(parents=True)
+    path.write_text("KEEP=1\n" + "A770B_PROJECT='x'\n", encoding="utf-8")
+    doc, safe = _file(env, "safe.txt", "safe\n")
+    doc["builder_env_keys"] = {str(path): ["A770B_PROJECT"]}
+    doc["builder_env_lines"] = {str(path): ["A770B_PROJECT='x'"]}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "A770B_PROJECT='x'" in path.read_text(encoding="utf-8")
+    assert "outside the directories uninstall may remove" in out
+    assert not safe.exists()
+
+
+def test_compose_file_with_a_matching_hash_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    dest = _project(env) / "compose" / "vllm.env"
+    dest.parent.mkdir(parents=True)
+    dest.write_text("A=1\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(dest)]
+    doc["file_hashes"] = {str(dest): _sha(dest)}
+    _save(env, doc)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not dest.exists()
+
+
+def test_opencode_inside_data_is_removed_with_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    dest = _data(env) / "opencode"
+    dest.mkdir()
+    (dest / "opencode").write_text("bin\n", encoding="utf-8")
+    doc = _empty()
+    doc["opencode_dir"] = str(dest)
+    _save(env, doc)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not dest.exists()
+
+
+def test_cache_outside_the_data_directory_is_kept_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    cache = tmp_path / "uv-cache"
+    opencode = tmp_path / "opencode"
+    cache.mkdir()
+    opencode.mkdir()
+    doc = _empty()
+    doc["uv_cache_dir"] = str(cache)
+    doc["opencode_dir"] = str(opencode)
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert cache.is_dir()
+    assert opencode.is_dir()
+    assert "outside the data directory" in out
+    assert str(cache) in out
+    assert str(opencode) in out
+    assert "The record file stays" in out
+
+
+def test_cache_with_a_kept_file_inside_is_not_wiped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    cache = _data(env) / "uv-cache"
+    cache.mkdir()
+    edited = cache / "made.txt"
+    edited.write_text("old\n", encoding="utf-8")
+    digest = _sha(edited)
+    edited.write_text("user\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(edited)]
+    doc["file_hashes"] = {str(edited): digest}
+    doc["uv_cache_dir"] = str(cache)
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert edited.read_text(encoding="utf-8") == "user\n"
+    assert cache.is_dir()
+    assert "a kept file is inside" in out
+
+
+def test_data_dir_holding_only_the_record_is_not_called_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    data = _data(env)
+    kept = _user_builder_env(env)
+    kept.write_text("setup\n", encoding="utf-8")
+    digest = _sha(kept)
+    kept.write_text("user\n", encoding="utf-8")
+    (data / "setup.flock").write_text("lock\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(kept)]
+    doc["file_hashes"] = {str(kept): digest}
+    doc["directories"] = [str(data)]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert f"{data} (directory is not empty)" not in out
+    assert "the record stays while something is kept" in out
+    assert f"The record file stays at {data / 'setup-manifest.json'}" in out
+    assert "You may delete these by hand" in out
+    assert str(kept) in out
+    assert kept.read_text(encoding="utf-8") == "user\n"
+    assert (data / "setup-manifest.json").is_file()
+
+
+def test_only_the_record_and_lock_do_not_fill_the_data_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    data = _data(env)
+    (data / "setup.flock").write_text("lock\n", encoding="utf-8")
+    doc = _empty()
+    doc["directories"] = [str(data)]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "directory is not empty" not in out
+    assert not (data / "setup-manifest.json").exists()
+    assert not (data / "setup.flock").exists()
+    assert not data.exists()
+
+
+def test_rerun_with_nothing_to_remove_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    missing = _data(env) / "gone.txt"
+    doc = _empty()
+    doc["files"] = [str(missing)]
+    doc["file_hashes"] = {str(missing): "a" * 64}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "nothing to do" in out
+    assert "directory is not empty" not in out
+    assert "Traceback" not in err

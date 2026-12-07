@@ -3,8 +3,10 @@
 
 Preflight runs read-only and refuses with exit 2 before any write or flock
 creation. Every newly created resource—including `setup.flock` when created by
-setup—updates `$A770B_DATA/setup-manifest.json` atomically; a later `uninstall`
-removes recorded directories (including shared parents) only if empty.
+setup—updates `$A770B_DATA/setup-manifest.json` atomically, including a sha256
+for each file setup writes. A later `uninstall` removes a recorded file only
+when that hash still matches, and removes recorded directories (including
+shared parents) only if empty.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import copy
 from datetime import datetime, timezone
 import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,6 +36,8 @@ import setup_plan
 MANIFEST_SCHEMA = 1
 MANIFEST_NAME = "setup-manifest.json"
 FLOCK_NAME = "setup.flock"
+# Absent on manifests written before hashes existed. An unknown other key still fails.
+_OPTIONAL_MANIFEST_KEYS = frozenset({"file_hashes", "builder_env_lines"})
 
 _BACKEND_COMPOSE_ENV: dict[str, tuple[str, str, str] | None] = {
     "vulkan": ("compose/a770-vulkan.env", "compose/a770-vulkan.env.example", "A770B_LLAMA_IMAGE"),
@@ -87,7 +92,7 @@ def _validate_manifest_doc(doc: Any, path: Path) -> None:
     if not isinstance(doc, dict):
         raise ManifestError(f"{path}: manifest must be a JSON object")
     expected_keys = set(_empty_manifest())
-    extra = set(doc) - expected_keys
+    extra = set(doc) - expected_keys - _OPTIONAL_MANIFEST_KEYS
     if extra:
         raise ManifestError(f"{path}: unknown manifest key {sorted(extra)[0]!r}")
     missing = expected_keys - set(doc)
@@ -133,6 +138,60 @@ def _validate_manifest_doc(doc: Any, path: Path) -> None:
         val = doc.get(opt_key)
         if val is not None and (not isinstance(val, str) or not val):
             raise ManifestError(f"{path}: {opt_key} must be null or a non-empty string")
+    _validate_optional_string_map(doc, path, "file_hashes", _is_sha256_hex)
+    _validate_optional_string_map(doc, path, "builder_env_lines", None)
+
+
+def _is_sha256_hex(value: str) -> bool:
+    return len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _validate_optional_string_map(doc: dict, path: Path, key: str, item_ok) -> None:
+    """Check an optional path → list-or-hash map. A missing key is valid."""
+    if key not in doc:
+        return
+    val = doc[key]
+    if not isinstance(val, dict):
+        raise ManifestError(f"{path}: {key} must be an object")
+    for map_key, map_val in val.items():
+        if not isinstance(map_key, str) or not map_key:
+            raise ManifestError(f"{path}: {key} keys must be non-empty strings")
+        if key == "file_hashes":
+            if not isinstance(map_val, str) or item_ok is None or not item_ok(map_val):
+                raise ManifestError(f"{path}: {key}[{map_key!r}] must be a lowercase sha256")
+            continue
+        if (
+            not isinstance(map_val, list)
+            or any(not isinstance(item, str) or not item for item in map_val)
+        ):
+            raise ManifestError(f"{path}: {key}[{map_key!r}] must be a list of non-empty strings")
+
+
+def file_sha256(path: str) -> str | None:
+    """sha256 of a regular file. A symlink or unreadable path returns None.
+
+    O_NOFOLLOW refuses to hash a file by walking out through a symlink.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
 
 
 def read_manifest(path: Path) -> dict[str, Any] | None:
@@ -191,6 +250,10 @@ class ManifestStore:
     def _flush(self) -> None:
         engine_state._atomic_write_json(self.path, self.doc)
 
+    def flush(self) -> None:
+        """Write the current document. Uninstall calls this after each removal."""
+        self._flush()
+
     def record_dirs(self, dirs: list[str]) -> None:
         added = False
         for d in dirs:
@@ -202,10 +265,62 @@ class ManifestStore:
             self._flush()
 
     def record_file(self, path: str) -> None:
-        if path not in self.doc["files"]:
+        new = path not in self.doc["files"]
+        if new:
             self.doc["files"].append(path)
             self.this_run.append(f"created file {path}")
+        changed = self._store_hash(path)
+        if new or changed:
             self._flush()
+
+    def note_written(self, path: str, before: str | None = None) -> None:
+        """Refresh the sha256 only when the bytes before this rewrite still match.
+
+        ``before`` is the sha256 of the file immediately before setup rewrote it.
+        A path setup did not record is left alone. A file with no recorded hash
+        never gains one here. A mismatch drops the hash, so uninstall keeps the
+        file. An unchanged hash does not rewrite the manifest.
+        """
+        if path not in self.doc["files"]:
+            return
+        hashes = self.doc.get("file_hashes")
+        if not isinstance(hashes, dict):
+            return
+        recorded = hashes.get(path)
+        if not isinstance(recorded, str) or not recorded:
+            return
+        if before != recorded:
+            self._drop_hash(path)
+            return
+        digest = file_sha256(path)
+        if digest is None or digest == recorded:
+            if digest is None:
+                self._drop_hash(path)
+            return
+        hashes[path] = digest
+        self._flush()
+
+    def _drop_hash(self, path: str) -> None:
+        hashes = self.doc.get("file_hashes")
+        if not isinstance(hashes, dict) or path not in hashes:
+            return
+        hashes.pop(path, None)
+        if not hashes:
+            self.doc.pop("file_hashes", None)
+        self._flush()
+
+    def _store_hash(self, path: str) -> bool:
+        digest = file_sha256(path)
+        if digest is None:
+            return False
+        hashes = self.doc.get("file_hashes")
+        if not isinstance(hashes, dict):
+            hashes = {}
+            self.doc["file_hashes"] = hashes
+        if hashes.get(path) == digest:
+            return False
+        hashes[path] = digest
+        return True
 
     def record_link(self, path: str, target: str) -> None:
         entry = {"path": path, "target": target}
@@ -221,18 +336,50 @@ class ManifestStore:
             self.this_run.append(f"created backup {bak_path}")
             self._flush()
 
-    def record_builder_env_keys(self, file_path: str, keys: list[str]) -> None:
+    def record_builder_env_keys(
+        self,
+        file_path: str,
+        keys: list[str],
+        lines: list[str] | None = None,
+    ) -> None:
+        """Record keys appended to a builder.env that existed before setup.
+
+        `lines` are the exact assignment lines, without a trailing newline.
+        They are stored only when the stored list stays aligned with the keys.
+        An older manifest that already has keys and no lines is left that way,
+        so uninstall keeps those lines instead of guessing their bytes.
+        """
         if not keys:
             return
         cur = self.doc["builder_env_keys"].setdefault(file_path, [])
-        added: list[str] = []
-        for k in keys:
-            if k not in cur:
-                cur.append(k)
-                added.append(k)
-        if added:
-            self.this_run.append(f"added keys {', '.join(added)} to {file_path}")
-            self._flush()
+        added_at: list[int] = []
+        for index, key in enumerate(keys):
+            if key not in cur:
+                cur.append(key)
+                added_at.append(index)
+        if not added_at:
+            return
+        added = [keys[index] for index in added_at]
+        self.this_run.append(f"added keys {', '.join(added)} to {file_path}")
+        prior_count = len(cur) - len(added_at)
+        aligned = (
+            lines is not None
+            and len(lines) == len(keys)
+            and all(isinstance(lines[index], str) and lines[index] for index in added_at)
+        )
+        if aligned:
+            bag = self.doc.get("builder_env_lines")
+            fresh = [lines[index] for index in added_at]
+            if bag is None:
+                if prior_count == 0:
+                    self.doc["builder_env_lines"] = {file_path: fresh}
+            elif isinstance(bag, dict):
+                stored = bag.get(file_path)
+                if stored is None and prior_count == 0:
+                    bag[file_path] = fresh
+                elif isinstance(stored, list) and len(stored) == prior_count:
+                    stored.extend(fresh)
+        self._flush()
 
     def record_engine(self, recipe: str, build_id: str) -> None:
         entry = {"recipe": recipe, "build_id": build_id}
@@ -853,6 +1000,17 @@ def _run_preflight(
             if need_git and not (tools.get("git") or {}).get("present"):
                 errors.append(f"missing tool: git (needed to clone chosen engine sources). Fix: {_tool_fix_hint('git', plan)}")
 
+    mode_values = [vals for _p, _ex, vals in per_mode_files if vals]
+    role_sentence = cards.named_card_refusal(
+        project,
+        setup_plan._env_or_file("A770B_CARD", [project_values, user_values, *mode_values], "") or "",
+        setup_plan._env_or_file("A770B_CARD_ROLE", [project_values, user_values, *mode_values], "") or "",
+        cards_file=os.environ.get("A770B_CARDS_FILE") or None,
+        config_home=setup_plan._config_home(),
+    )
+    if role_sentence:
+        errors.append(role_sentence)
+
     return (len(errors) == 0), errors
 
 
@@ -914,14 +1072,20 @@ def _step_builder_env(
             target = Path(os.path.realpath(user_path))
             st = target.stat()
             orig_mode = stat.S_IMODE(st.st_mode)
+            prior = file_sha256(str(target))
             orig_bytes = target.read_bytes()
             bak = _create_unique_backup(target, orig_bytes, orig_mode)
             manifest.record_backup(str(bak), str(target))
             sep = b"" if (not orig_bytes or orig_bytes.endswith(b"\n")) else b"\n"
             _atomic_write_mode(target, orig_bytes + sep + lines_bytes, orig_mode)
             added_keys = [k for k, _ in added_pairs]
+            added_lines = [
+                f"{k}={engine_state._sh_single_quote(v)}" for k, v in added_pairs
+            ]
             if str(target) not in manifest.doc["files"]:
-                manifest.record_builder_env_keys(str(target), added_keys)
+                manifest.record_builder_env_keys(str(target), added_keys, added_lines)
+            else:
+                manifest.note_written(str(target), prior)
             status = "done"
             detail = (
                 f"updated {user_path} (backup {bak.name}) adding keys: {', '.join(added_keys)}"
@@ -1188,6 +1352,7 @@ def _update_vllm_by_path_line(
             f"A770B_BY_PATH_DIR path {by_path_dir} cannot be safely quoted in {vllm_env}",
         )
     orig_mode = stat.S_IMODE(vllm_env.stat().st_mode)
+    prior = file_sha256(str(vllm_env))
     orig_bytes = vllm_env.read_bytes()
     text = orig_bytes.decode("utf-8")
     out: list[str] = []
@@ -1207,6 +1372,8 @@ def _update_vllm_by_path_line(
         if manifest is not None:
             manifest.record_backup(str(bak), str(vllm_env))
     _atomic_write_mode(vllm_env, ("\n".join(out) + "\n").encode("utf-8"), orig_mode)
+    if manifest is not None and str(vllm_env) in manifest.doc["files"]:
+        manifest.note_written(str(vllm_env), prior)
     return bak
 
 
@@ -1529,6 +1696,13 @@ def _step_engines(
             data_dir / "engines.lock.json.bak",
         )
         existed_before = {p: os.path.lexists(p) for p in lock_sidecars}
+        # Hash before the build. The child rewrites these files, and a hash
+        # taken afterwards would treat a user's earlier edit as setup's bytes.
+        prior_digest = {
+            str(sidecar): file_sha256(str(sidecar))
+            for sidecar, had_before in existed_before.items()
+            if had_before
+        }
         try:
             res = _run_child(
                 ["bash", script, "engine", "build", name, "--yes"],
@@ -1540,6 +1714,8 @@ def _step_engines(
             for sidecar, had_before in existed_before.items():
                 if not had_before and os.path.lexists(sidecar) and not sidecar.is_symlink():
                     manifest.record_file(str(sidecar))
+                elif had_before and str(sidecar) in manifest.doc["files"]:
+                    manifest.note_written(str(sidecar), prior_digest.get(str(sidecar)))
         if res.returncode != 0:
             raise ApplyStepError(
                 "engines",

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `local-build.sh uninstall` removes only what setup recorded. Without `--yes` it prints the plan and exits 2.
+- With `--yes` it deletes a file only when the sha256 still matches. It deletes an ordinary directory only when that directory is empty.
+- A setup-created uv cache or OpenCode directory goes with its contents only when it is strictly inside the data directory. A symlink is not followed. Otherwise it is kept and named.
+- A changed file, a file with no sha256, and a backup stay. Appended lines go only from `builder.env` or `builder.<mode>.env`, and only while they still match.
+- A path outside the data directory, the per-user config directory, `compose/`, and the recorded cache directories is kept and named.
+- Uninstall refuses while a server is running or a run holds the lock. Each refusal names the next step.
+- Unset or empty `A770B_MODELS` still protects `$HOME/LLM/tested`. A configured models directory is protected as well. An unset download directory protects the first models directory.
+- A symlink above the directories setup writes does not block uninstall. A symlink below them still refuses the run.
+- The record stays while anything is kept. Uninstall names backups and kept files you may delete by hand. A rerun with nothing to remove says nothing to do.
+- A data directory that holds only the manifest and the lock is not described as full.
+- Engines and images stay. Setup records a sha256 for each file it writes. A rewrite refreshes that hash only when the previous bytes still match. Otherwise the hash is dropped. A file with no hash never gains one.
+- An older manifest without hashes still loads, and those files are kept.
+- Setup apply refuses before any write when the named card is not a builder and no role override is set. The plan shows that gap.
+- A release-tag install is clone, checkout `vX.Y.Z`, then copy the contents of `skills/local-build`. An existing destination does not nest another `local-build` directory.
+- On a detached checkout, `check-update` names `git fetch --tags` and `git checkout`. On a branch it names `git pull`. It does not name git when there is no project checkout.
+- The update line names the skill source and the destination. Copying the skill by hand is named before `npx`.
 - `local-build.sh setup --apply --yes` applies the setup plan. It writes missing keys to per-user `builder.env` and missing `compose/*.env` files for chosen engines. It also builds those engines, installs OpenCode `1.19.6` if needed, and warms the `uv` cache.
 - Setup never runs `sudo`, installs OS packages, starts a server, or downloads model weights. It never overwrites existing settings, never writes `A770B_VRAM_CAP_GIB`, and adds `A770B_SWITCH=ask` only on a new install.
 - Read-only preflight checks exit `2` before any write on host, path, `builder.env` syntax, or permission errors, or when `--yes` is omitted.
