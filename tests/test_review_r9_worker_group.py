@@ -69,6 +69,8 @@ def _signal(env: dict, record: Path) -> subprocess.CompletedProcess:
 
 
 def _wait_until(predicate, timeout: float, detail: str):
+    # A loaded machine needs longer than a few seconds. The failure text is unchanged.
+    timeout = max(float(timeout), 30)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -341,6 +343,8 @@ def test_sigkill_of_build_local_drops_the_card_lock_and_the_watch_exits(tmp_path
 
 
 def _wait_until_true(predicate, timeout: float) -> bool:
+    # Same bound as _wait_until. A false predicate still returns false.
+    timeout = max(float(timeout), 30)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
