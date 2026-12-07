@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import engine_build  # noqa: E402
 import setup_apply  # noqa: E402
 import strata_managed  # noqa: E402
 import test_setup_apply as apply_tests  # noqa: E402
@@ -183,7 +185,7 @@ def test_changed_file_is_kept_and_named(tmp_path: Path, monkeypatch: pytest.Monk
     _save(env, doc)
     code, out, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
-    assert "contents differ from what setup wrote" in out
+    assert "its contents are not what setup alone wrote" in out
     assert str(path) in out
     assert path.read_text(encoding="utf-8").endswith("MINE=1\n")
     assert str(path) in _load(env)["files"]
@@ -195,7 +197,7 @@ def test_missing_hash_keeps_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyP
     _save(env, doc)
     code, out, _err = _call(env, ["--yes"], monkeypatch)
     assert code == 0
-    assert "setup has no record of its contents (older record)" in out
+    assert "its contents are not what setup alone wrote" in out
     assert "you changed it after setup wrote it" not in out
     assert "sha256" not in out.lower()
     assert path.read_text(encoding="utf-8") == "made\n"
@@ -242,7 +244,7 @@ def test_appended_lines_removed_only_when_they_match(tmp_path: Path, monkeypatch
     assert code == 0, err
     assert path.read_text(encoding="utf-8") == "KEEP=1\n"
     assert backup.read_text(encoding="utf-8") == "KEEP=1\n"
-    assert "backup is an earlier copy" in out
+    assert "a backup is a copy from before setup changed that file" in out
     assert str(backup) in out
     saved = _load(env)
     assert "A770B_PROJECT" not in json.dumps(saved.get("builder_env_keys", {}))
@@ -375,7 +377,7 @@ def test_a_dropped_hash_does_not_claim_the_user_changed_the_file(
     code, first, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
     assert "you changed it after setup wrote it" not in first
-    assert "setup has no record of its contents (older record)" in first
+    assert "its contents are not what setup alone wrote" in first
     assert not other.exists()
     assert changed.read_text(encoding="utf-8") == "user\n"
     saved = _load(env)
@@ -385,7 +387,7 @@ def test_a_dropped_hash_does_not_claim_the_user_changed_the_file(
     code, second, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
     assert "you changed it after setup wrote it" not in second
-    assert "setup has no record of its contents (older record)" in second
+    assert "its contents are not what setup alone wrote" in second
 
     fresh = data / "fresh.txt"
     fresh.write_text("fresh\n", encoding="utf-8")
@@ -395,7 +397,7 @@ def test_a_dropped_hash_does_not_claim_the_user_changed_the_file(
     code, third, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
     assert "you changed it after setup wrote it" not in third
-    assert "setup has no record of its contents (older record)" in third
+    assert "its contents are not what setup alone wrote" in third
     assert not fresh.exists()
     assert changed.read_text(encoding="utf-8") == "user\n"
     assert _load(env).get("file_hashes") == {}
@@ -418,17 +420,13 @@ def test_edited_settings_file_is_explained_without_a_digest(
     assert code == 0, err
     assert path.read_text(encoding="utf-8") == "USER=1\n"
     assert "you changed it after setup wrote it" not in out
-    assert "setup has no record of its contents (older record)" in out
+    assert "its contents are not what setup alone wrote" in out
+    assert "a backup is a copy from before setup changed that file" in out
     assert "sha256" not in out.lower()
-    assert "You may delete these by hand:" not in out
-    assert out.count("A kept settings file holds your own settings.") == 1
-    hand = out.split("You may delete these by hand", 1)[1]
-    assert "you changed it after setup wrote it" not in hand
-    assert "backup is an earlier copy" not in hand
-    assert [line for line in hand.splitlines() if line.startswith("  ")] == [
-        f"  {path}",
-        f"  {backup}",
-    ]
+    assert "You may delete these by hand" not in out
+    assert "A kept settings file holds your own settings." not in out
+    assert f"  {path} (its contents are not what setup alone wrote)" in out
+    assert f"  {backup} (a backup is a copy from before setup changed that file)" in out
 
 
 def test_yes_is_headed_uninstalled_and_engines_are_named_once(
@@ -568,6 +566,71 @@ def test_engines_and_images_are_kept(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert "engines are not removed" in out
     assert "images are not removed" in out
     assert _load(env)["engines"] == [{"recipe": "llama-vulkan", "build_id": "tested"}]
+
+
+def test_engine_list_still_knows_an_engine_setup_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Setup records the lock and its sidecars. Uninstall leaves them while an engine is recorded."""
+    env = _env(tmp_path)
+    data = _data(env)
+    monkeypatch.setenv("A770B_PROJECT", str(ROOT))
+    monkeypatch.setenv("A770B_DATA", str(data))
+    lock = {
+        "schema": 1,
+        "recipes": {
+            "strata": {
+                "active_build": "v0.2.23",
+                "builds": {
+                    "v0.2.23": {
+                        "channel": "tested",
+                        "built_at": "2026-01-01T00:00:00Z",
+                        "ca_refreshed": False,
+                    }
+                },
+            }
+        },
+    }
+
+    def child(argv: list[str], *, env: dict, cwd: str, json_mode: bool) -> subprocess.CompletedProcess[str]:
+        (data / "engines.lock.json").write_text(json.dumps(lock) + "\n", encoding="utf-8")
+        (data / "engines.lock.json.bak").write_text("{}\n", encoding="utf-8")
+        (data / "engines.lock.flock").write_text("", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(setup_apply, "_run_child", child)
+    store = setup_apply.ManifestStore(data / "setup-manifest.json", None)
+    parsed = _flag_parse()
+    parsed["engines_preselected"] = True
+    parsed["engines"] = ["strata"]
+    setup_apply._step_engines(
+        parsed, project=str(ROOT), data_dir=data, manifest=store, remaining=[],
+    )
+    assert store.doc["engines"] == [{"recipe": "strata", "build_id": "v0.2.23"}]
+    sidecars = [
+        data / "engines.lock.json",
+        data / "engines.lock.json.bak",
+        data / "engines.lock.flock",
+    ]
+    assert all(path.is_file() for path in sidecars)
+    assert set(store.doc["files"]) >= {str(path.resolve()) for path in sidecars}
+
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    for path in sidecars:
+        stored = os.path.realpath(path)
+        assert os.path.isfile(stored)
+        assert f"{stored} (engines are not removed)" in out
+    assert _load(env)["engines"] == [{"recipe": "strata", "build_id": "v0.2.23"}]
+
+    listing = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", listing)
+    monkeypatch.setenv("A770B_DATA", str(data))
+    monkeypatch.setenv("A770B_PROJECT", str(ROOT))
+    assert engine_build.main(["list"]) == 0
+    text = listing.getvalue()
+    assert "strata" in text
+    assert "active=v0.2.23" in text
 
 
 def test_refuses_path_under_a_model_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -821,7 +884,7 @@ def test_kept_file_stays_recorded_and_matching_lock_is_removed(
     saved = _load(env)
     assert str(kept) in saved["files"]
     assert str(flock) not in saved["files"]
-    assert "contents differ from what setup wrote" in out
+    assert "its contents are not what setup alone wrote" in out
 
 
 def test_relative_data_dir_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -912,10 +975,10 @@ def test_check_update_lines(tmp_path: Path) -> None:
     names_copy(gone, missing)
 
 
-def test_hand_list_is_only_a_backup_or_a_file_setup_created(
+def test_kept_list_names_a_changed_file_and_a_backup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Do not tell the user to delete a shared parent or a file that existed before setup."""
+    """The kept list is the whole explanation. A shared parent is not named."""
     env = _env(tmp_path)
     config = Path(env["XDG_CONFIG_HOME"])
     (config / "other-program").mkdir()
@@ -942,18 +1005,39 @@ def test_hand_list_is_only_a_backup_or_a_file_setup_created(
     assert code == 0, err
     assert (config / "other-program" / "cfg").read_text(encoding="utf-8") == "used\n"
     assert preexisting.read_text(encoding="utf-8") == "KEEP=1\n"
+    assert "You may delete these by hand" not in out
     assert f"  {config} (" not in out
-    hand = out.split("You may delete these by hand", 1)[1]
-    assert [line.strip() for line in hand.splitlines() if line.startswith("  ")] == [
-        str(created),
-        str(backup),
-    ]
-    assert str(config) not in hand
-    assert str(own) not in hand
-    assert str(preexisting) not in hand
+    assert f"  {created} (its contents are not what setup alone wrote)" in out
+    assert f"  {backup} (a backup is a copy from before setup changed that file)" in out
     saved = _load(env)
     assert str(config) not in saved["directories"]
     assert str(own) in saved["directories"]
+
+
+def test_opencode_folders_under_the_builder_folder_stay_in_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    share = tmp_path / "share"
+    env["XDG_DATA_HOME"] = str(share)
+    root = share / "a770-builder"
+    parent = root / "opencode"
+    dest = parent / "1.19.6"
+    dest.mkdir(parents=True)
+    (dest / "opencode").write_text("bin\n", encoding="utf-8")
+    store = setup_apply.ManifestStore(_data(env) / "setup-manifest.json", None)
+    store.record_dirs([str(root), str(parent)])
+    store.record_opencode_dir(str(dest))
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert dest.is_dir()
+    assert (dest / "opencode").read_text(encoding="utf-8") == "bin\n"
+    assert "nothing to do" not in out
+    assert "The record file stays" in out
+    saved = _load(env)
+    assert str(root) in saved["directories"]
+    assert str(parent) in saved["directories"]
+    assert saved.get("opencode_dir") == str(dest)
 
 
 def test_nonempty_shared_parent_does_not_keep_the_record(
@@ -974,6 +1058,8 @@ def test_nonempty_shared_parent_does_not_keep_the_record(
     assert "You may delete these by hand" not in out
     assert "directory is not empty" not in out
     assert "The record file stays" not in out
+    assert "nothing to do" not in out
+    assert "Nothing setup created is left, except what the lines above name." in out
     assert not (_data(env) / "setup-manifest.json").exists()
 
 
@@ -1011,7 +1097,7 @@ def test_a_file_with_no_hash_is_not_called_changed_when_another_file_has_one(
     code, out, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
     assert "you changed it after setup wrote it" not in out
-    assert "setup has no record of its contents (older record)" in out
+    assert "its contents are not what setup alone wrote" in out
     assert old.read_text(encoding="utf-8") == "old\n"
     assert not new.exists()
     assert str(old) in _load(env)["files"]
@@ -1045,7 +1131,7 @@ def test_symlinked_config_records_builder_env_as_one_file(
     assert store.doc["file_hashes"][str(target)] == _sha(target)
     code, out, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
-    assert "contents differ from what setup wrote" not in out
+    assert "its contents are not what setup alone wrote" not in out
     assert "you changed it after setup wrote it" not in out
     assert not target.exists()
 
@@ -1074,6 +1160,35 @@ def test_running_container_is_seen_through_local_build(tmp_path: Path) -> None:
     assert "a container of this seat is running" in proc.stderr
     assert path.read_text(encoding="utf-8") == "made\n"
     assert (_data(env) / "setup-manifest.json").is_file()
+    assert "containers could not be checked" not in proc.stdout
+
+
+def test_docker_that_cannot_be_checked_does_not_refuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing program, an empty docker command, or a docker that cannot be reached continues."""
+    def once(name: str, docker: str) -> None:
+        root = tmp_path / name
+        root.mkdir()
+        env = _env(root)
+        doc, path = _file(env, "made.txt", "made\n")
+        _save(env, doc)
+        env["A770B_DOCKER"] = docker
+        env["A770B_COMPOSE_PROJECT"] = "a770-builder"
+        code, out, err = _call(env, ["--yes"], monkeypatch)
+        assert code == 0, err
+        assert "containers could not be checked" in out
+        assert out.count("containers could not be checked") == 1
+        assert "a container of this seat is running" not in err
+        assert not path.exists()
+
+    once("missing", str(tmp_path / "missing-docker"))
+    once("empty", "")
+    stub = tmp_path / "bin" / "docker"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    stub.chmod(0o755)
+    once("unreachable", str(stub))
 
 
 def test_uv_cache_permission_error_names_the_error(
@@ -1262,32 +1377,42 @@ def _file_under_default_models(env: dict[str, str]) -> Path:
     return path
 
 
-def test_unset_models_protects_the_default_directory(
+def test_unset_models_leaves_a_data_directory_inside_the_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = _env(tmp_path)
     path = _file_under_default_models(env)
+    outside = _user_builder_env(env)
+    outside.write_text("A=1\n", encoding="utf-8")
+    doc = _load(env)
+    doc["files"].append(str(outside))
+    doc["file_hashes"][str(outside)] = _sha(outside)
+    _save(env, doc)
     assert "A770B_MODELS" not in env
-    code, _out, err = _call(env, ["--yes"], monkeypatch)
-    assert code == 2
-    assert "overlaps a model directory" in err
-    assert "then run uninstall again" in err
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "overlaps a model directory" not in err
+    assert "uninstall will not remove files there. This path stays." in out
+    assert str(path) in out
     assert path.read_text(encoding="utf-8") == "made\n"
+    assert not outside.exists()
+    assert str(path) in _load(env)["files"]
 
 
-def test_empty_models_protects_the_default_directory(
+def test_empty_models_leaves_a_data_directory_inside_the_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = _env(tmp_path)
     env["A770B_MODELS"] = ""
     path = _file_under_default_models(env)
-    code, _out, err = _call(env, ["--yes"], monkeypatch)
-    assert code == 2
-    assert "overlaps a model directory" in err
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "overlaps a model directory" not in err
+    assert "uninstall will not remove files there. This path stays." in out
     assert path.read_text(encoding="utf-8") == "made\n"
 
 
-def test_configured_models_still_protects_the_default_directory(
+def test_configured_models_still_leaves_the_default_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = _env(tmp_path)
@@ -1295,10 +1420,10 @@ def test_configured_models_still_protects_the_default_directory(
     custom.mkdir()
     env["A770B_MODELS"] = str(custom)
     path = _file_under_default_models(env)
-    code, _out, err = _call(env, ["--yes"], monkeypatch)
-    assert code == 2
-    assert "overlaps a model directory" in err
-    assert str(_home(env) / "LLM" / "tested") in err
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "overlaps a model directory" not in err
+    assert "uninstall will not remove files there. This path stays." in out
     assert path.read_text(encoding="utf-8") == "made\n"
 
 
@@ -1336,6 +1461,35 @@ def test_symlinked_config_home_does_not_block_line_removal(
     code, _out, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
     assert path.read_text(encoding="utf-8") == "KEEP=1\n"
+
+
+def test_symlinked_config_directory_is_kept_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    xdg = Path(env["XDG_CONFIG_HOME"])
+    real = tmp_path / "real-config"
+    real.mkdir()
+    config = xdg / "a770-builder"
+    config.symlink_to(real, target_is_directory=True)
+    recorded = config / "builder.env"
+    recorded.write_text("A=1\n", encoding="utf-8")
+    doc, safe = _file(env, "safe.txt", "safe\n")
+    doc["files"].append(str(recorded))
+    doc["file_hashes"][str(recorded)] = _sha(recorded)
+    doc["directories"] = [str(config)]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "refusing" not in err
+    assert not safe.exists()
+    assert config.is_symlink()
+    assert recorded.read_text(encoding="utf-8") == "A=1\n"
+    assert f"{config} (not following a symlink)" in out
+    assert f"{recorded} (not following a symlink)" in out
+    saved = _load(env)
+    assert str(config) in saved["directories"]
+    assert str(recorded) in saved["files"]
 
 
 def test_recorded_path_outside_write_roots_is_kept_and_named(
@@ -1519,8 +1673,8 @@ def test_data_dir_holding_only_the_record_is_not_called_full(
     assert f"{data} (directory is not empty)" not in out
     assert "the record stays while something is kept" in out
     assert f"The record file stays at {data / 'setup-manifest.json'}" in out
-    assert "You may delete these by hand" in out
-    assert str(kept) in out
+    assert "You may delete these by hand" not in out
+    assert f"{kept} (its contents are not what setup alone wrote)" in out
     assert kept.read_text(encoding="utf-8") == "user\n"
     assert (data / "setup-manifest.json").is_file()
 
@@ -1559,7 +1713,7 @@ def test_when_setup_created_files_are_gone_user_files_are_not_called_gone(
     assert out.index("container images are not removed") < out.index(closing)
 
 
-def test_rerun_with_nothing_to_remove_says_so(
+def test_removing_the_record_does_not_say_nothing_to_do(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env = _env(tmp_path)
@@ -1570,6 +1724,8 @@ def test_rerun_with_nothing_to_remove_says_so(
     _save(env, doc)
     code, out, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
-    assert "nothing to do" in out
+    assert "nothing to do" not in out
+    assert "Nothing setup created is left, except what the lines above name." in out
     assert "directory is not empty" not in out
+    assert not (_data(env) / "setup-manifest.json").exists()
     assert "Traceback" not in err

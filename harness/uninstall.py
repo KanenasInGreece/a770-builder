@@ -8,7 +8,8 @@ recorded directory goes when it is empty after deeper paths in that run are
 removed. A uv cache or OpenCode directory that
 setup created goes with its contents when its real path is strictly inside the
 data directory, and a symlink is not followed. Changed files, backups, engines,
-and container images stay. There is no network access.
+and container images stay. The engine lock stays while an engine is recorded.
+A docker that cannot be checked does not stop the run. There is no network access.
 """
 
 from __future__ import annotations
@@ -116,17 +117,18 @@ def _execute(argv: list[str]) -> int:
         str(data_dir / setup_apply.FLOCK_NAME),
         str(data_dir),
         write_roots,
+        roots,
     )
     unsafe = _removal_safety(entries, home, project, roots, write_roots)
     if unsafe:
         print(f"⛔ {unsafe}", file=sys.stderr)
         return 2
-    busy = _busy(data_dir)
+    busy, note = _busy(data_dir)
     if busy:
         print(f"⛔ {busy}", file=sys.stderr)
         return 2
     if not yes:
-        sys.stdout.write(_render(entries, applied=False, manifest_path=str(manifest_path)))
+        sys.stdout.write(_render(entries, applied=False, manifest_path=str(manifest_path), note=note))
         return 2
 
     flock_path = data_dir / setup_apply.FLOCK_NAME
@@ -159,18 +161,20 @@ def _execute(argv: list[str]) -> int:
             print(f"⛔ {hard}", file=sys.stderr)
             return 2
         write_roots = _write_roots(doc, str(data_dir), project)
-        entries = _classify(doc, str(manifest_path), str(flock_path), str(data_dir), write_roots)
+        entries = _classify(
+            doc, str(manifest_path), str(flock_path), str(data_dir), write_roots, roots,
+        )
         unsafe = _removal_safety(entries, home, project, roots, write_roots)
         if unsafe:
             print(f"⛔ {unsafe}", file=sys.stderr)
             return 2
-        busy = _busy(data_dir)
+        busy, note = _busy(data_dir)
         if busy:
             print(f"⛔ {busy}", file=sys.stderr)
             return 2
         store = setup_apply.ManifestStore(manifest_path, doc)
         _apply(store, entries, manifest_path, flock_path, created_flock, write_roots, str(data_dir))
-        sys.stdout.write(_render(entries, applied=True, manifest_path=str(manifest_path)))
+        sys.stdout.write(_render(entries, applied=True, manifest_path=str(manifest_path), note=note))
         return 0
     finally:
         if lock_fd is not None:
@@ -478,13 +482,17 @@ def _classify(
     flock_path: str,
     data_dir: str,
     write_roots: list[str],
+    model_roots: list[str],
 ) -> list[Entry]:
     entries: list[Entry] = []
     hashes = doc.get("file_hashes") if isinstance(doc.get("file_hashes"), dict) else {}
     line_map = doc.get("builder_env_lines") if isinstance(doc.get("builder_env_lines"), dict) else {}
 
+    keep_engine_record = bool(doc["engines"])
     for path in doc["files"]:
-        entries.append(_classify_file(path, hashes.get(path), write_roots))
+        entries.append(_classify_file(
+            path, hashes.get(path), write_roots, keep_engine_record=keep_engine_record,
+        ))
 
     for path, keys in doc["builder_env_keys"].items():
         if path in doc["files"]:
@@ -506,7 +514,12 @@ def _classify(
     _confine(entries, write_roots)
 
     for item in doc["backups"]:
-        entries.append(Entry("backup", item["path"], "keep", "backup is an earlier copy"))
+        entries.append(Entry(
+            "backup",
+            item["path"],
+            "keep",
+            "a backup is a copy from before setup changed that file",
+        ))
     if doc["engines"]:
         for item in doc["engines"]:
             entries.append(Entry("engine", f"{item['recipe']}={item['build_id']}", "keep", "engines are not removed"))
@@ -514,6 +527,8 @@ def _classify(
         entries.append(Entry("engine", "engines", "keep", "engines are not removed"))
     entries.append(Entry("image", "container images", "keep", "images are not removed"))
     _forget_shared_parents(entries, write_roots)
+    _hold_data_inside_model(entries, data_dir, model_roots)
+    _keep_symlinked_config(entries, write_roots)
     return entries
 
 
@@ -533,7 +548,21 @@ def _confine(entries: list[Entry], roots: list[str]) -> None:
             entry.reason = "outside the directories uninstall may remove"
 
 
-def _classify_file(path: str, digest: str | None, write_roots: list[str]) -> Entry:
+def _is_engine_sidecar(path: str) -> bool:
+    """True for engines.lock.json and every sidecar setup records beside it."""
+    return os.path.basename(os.path.normpath(path)).startswith("engines.lock.")
+
+
+def _classify_file(
+    path: str,
+    digest: str | None,
+    write_roots: list[str],
+    *,
+    keep_engine_record: bool,
+) -> Entry:
+    # The lock stays while it still names an engine. engine list reads this file.
+    if keep_engine_record and _is_engine_sidecar(path):
+        return Entry("file", path, "keep", "engines are not removed")
     # A symlink below a write root is not opened. A recorded hash makes this a
     # removal, so the safety check refuses the whole run before anything is unlinked.
     if _symlink_below(path, write_roots):
@@ -544,11 +573,9 @@ def _classify_file(path: str, digest: str | None, write_roots: list[str]) -> Ent
         return Entry("file", path, "remove", "already absent")
     if Path(path).is_symlink():
         return Entry("file", path, "keep", "not following a symlink")
-    if digest is None:
-        return Entry("file", path, "keep", "setup has no record of its contents (older record)")
-    current = setup_apply.file_sha256(path)
-    if current != digest:
-        return Entry("file", path, "keep", "contents differ from what setup wrote")
+    # No stored hash, or bytes that are not that hash: one reason either way.
+    if digest is None or setup_apply.file_sha256(path) != digest:
+        return Entry("file", path, "keep", "its contents are not what setup alone wrote")
     return Entry("file", path, "remove", "")
 
 
@@ -794,12 +821,54 @@ def _forget_shared_parents(entries: list[Entry], write_roots: list[str]) -> None
     as the config home is not one of those. It is not listed and does not keep
     the record.
     """
+    own_builder = os.path.join(setup_plan._data_home(), "a770-builder")
     for entry in entries:
         if entry.kind != "dir" or entry.action != "keep" or entry.reason != "directory is not empty":
             continue
-        if _inside_any(entry.path, write_roots):
+        # OpenCode's folders live under this directory. They are setup's, not a shared parent.
+        if _inside_any(entry.path, write_roots) or _lex_inside(entry.path, own_builder):
             continue
         entry.action = "drop"
+
+
+def _path_inside(path: str, root: str) -> bool:
+    """True when ``path`` is ``root`` or a path inside it."""
+    real = os.path.realpath(path)
+    base = os.path.realpath(root)
+    if real == base:
+        return True
+    try:
+        return os.path.commonpath([real, base]) == base
+    except ValueError:
+        return False
+
+
+def _hold_data_inside_model(entries: list[Entry], data_dir: str, model_roots: list[str]) -> None:
+    """A data directory inside a model directory is left in place, with its paths named."""
+    if not any(_path_inside(data_dir, root) for root in model_roots):
+        return
+    for entry in entries:
+        if entry.action != "remove" or entry.reason == "already absent":
+            continue
+        if entry.kind in ("engine", "image"):
+            continue
+        if any(_path_inside(entry.path, root) for root in model_roots):
+            entry.action = "keep"
+            entry.reason = "uninstall will not remove files there. This path stays."
+
+
+def _keep_symlinked_config(entries: list[Entry], write_roots: list[str]) -> None:
+    """A config directory that is now a symlink is kept and named. The run continues."""
+    config = os.path.normpath(str(Path(setup_plan._config_home()) / "a770-builder"))
+    if not Path(config).is_symlink():
+        return
+    for entry in entries:
+        if entry.action != "remove" or entry.reason == "already absent":
+            continue
+        ancestor = _symlink_below(entry.path, write_roots)
+        if ancestor and os.path.normpath(ancestor) == config:
+            entry.action = "keep"
+            entry.reason = "not following a symlink"
 
 
 def _apply(
@@ -1208,7 +1277,7 @@ def _norm(path: str) -> str:
     return os.path.normpath(path)
 
 
-def _render(entries: list[Entry], *, applied: bool, manifest_path: str) -> str:
+def _render(entries: list[Entry], *, applied: bool, manifest_path: str, note: str = "") -> str:
     verb = "removed" if applied else "would remove"
     # A --yes run has already removed what it is going to remove. It is not a plan.
     title = "uninstalled" if applied else "uninstall plan"
@@ -1228,9 +1297,11 @@ def _render(entries: list[Entry], *, applied: bool, manifest_path: str) -> str:
         lines.append("  (none)")
     for entry in keeps:
         lines.append(f"  {_kept_line(entry)}")
-    lines.extend(_closing(entries, manifest_path))
+    lines.extend(_closing(entries, manifest_path, applied=applied))
     if not applied:
         lines.append("nothing was removed")
+    if note:
+        lines.append(note)
     return "\n".join(lines) + "\n"
 
 
@@ -1248,42 +1319,19 @@ def _record_stays(entries: list[Entry]) -> bool:
     return False
 
 
-def _closing(entries: list[Entry], manifest_path: str) -> list[str]:
-    """What remains, why the record stays, and which leftovers a person may delete."""
-    live = [entry for entry in entries if entry.action == "remove" and entry.reason != "already absent"]
+def _closing(entries: list[Entry], manifest_path: str, *, applied: bool) -> list[str]:
+    """What remains, and why the record stays. The kept list above already says why."""
     stays = _record_stays(entries)
+    changes = any(entry.action in ("remove", "drop") for entry in entries)
+    record_removed = applied and not os.path.lexists(manifest_path)
     lines: list[str] = []
     if stays:
         lines.append(f"The record file stays at {manifest_path} while anything is kept.")
-        lines.extend(_hand_lines(entries))
-    if not live and not stays:
-        lines.append("nothing to do")
-    elif not stays:
+    elif changes or record_removed:
         lines.append("Nothing setup created is left, except what the lines above name.")
+    else:
+        lines.append("nothing to do")
     return lines
-
-
-def _hand_lines(entries: list[Entry]) -> list[str]:
-    """Backups, and files setup created and kept. Not directories or appended lines."""
-    line_paths = {entry.path for entry in entries if entry.kind == "lines"}
-    paths: list[str] = []
-    seen: set[str] = set()
-    settings = False
-    for entry in entries:
-        if entry.action != "keep" or entry.kind not in ("file", "backup"):
-            continue
-        if entry.path in seen or entry.path in line_paths:
-            continue
-        seen.add(entry.path)
-        paths.append(entry.path)
-        if entry.kind == "file" and _builder_env_filename(entry.path):
-            settings = True
-    if not paths:
-        return ["No backup or kept file has to be deleted by hand."]
-    intro = "You may delete these by hand."
-    if settings:
-        intro += " A kept settings file holds your own settings."
-    return [intro, *(f"  {path}" for path in paths)]
 
 
 def _kept_line(entry: Entry) -> str:
@@ -1301,23 +1349,24 @@ def _label(entry: Entry) -> str:
     return entry.path
 
 
-def _busy(data_dir: Path) -> str | None:
+def _busy(data_dir: Path) -> tuple[str | None, str]:
+    """A refusal, and a note when containers could not be checked."""
     live = _live_server(data_dir)
     if live:
-        return live
+        return live, ""
     llama = _guard_alive("llama_pid_alive", data_dir / "logs" / "llamacpp-a770.pid", server=True)
     if llama:
-        return llama
+        return llama, ""
     strata = _strata_busy(data_dir / "logs" / "strata-instance.json")
     if strata:
-        return strata
-    docker = _docker_busy()
+        return strata, ""
+    docker, note = _docker_busy()
     if docker:
-        return docker
+        return docker, ""
     run_lock = _run_lock_busy(data_dir / "logs" / "local-build.lock")
     if run_lock:
-        return run_lock
-    return _guard_alive("run_pid_alive", data_dir / "logs" / "run.pid", server=False)
+        return run_lock, note
+    return _guard_alive("run_pid_alive", data_dir / "logs" / "run.pid", server=False), note
 
 
 def _live_server(data_dir: Path) -> str | None:
@@ -1346,11 +1395,17 @@ def _strata_busy(path: Path) -> str | None:
     return None
 
 
-def _docker_busy() -> str | None:
+def _docker_busy() -> tuple[str | None, str]:
+    """Refuse only when docker answers and lists a container of this seat.
+
+    A missing program, an empty docker command, or a docker that cannot be
+    reached is a note. A host that only runs Strata has no docker.
+    """
+    unchecked = "containers could not be checked"
     docker = os.environ.get("A770B_DOCKER", "")
     compose = os.environ.get("A770B_COMPOSE_PROJECT", "")
     if not docker or not compose:
-        return None
+        return None, unchecked
     try:
         result = subprocess.run(
             [docker, "ps", "-q", "--filter", f"label=com.docker.compose.project={compose}"],
@@ -1359,22 +1414,17 @@ def _docker_busy() -> str | None:
             timeout=15,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return (
-            f"could not ask docker whether a container is running ({exc}). "
-            "Start docker or leave it, then run uninstall again."
-        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, unchecked
     if result.returncode != 0:
-        return (
-            "could not ask docker whether a container is running. "
-            "Start docker or leave it, then run uninstall again."
-        )
+        return None, unchecked
     if result.stdout.strip():
         return (
             "a container of this seat is running. "
-            "Stop it with local-build.sh stop, then run uninstall again."
+            "Stop it with local-build.sh stop, then run uninstall again.",
+            "",
         )
-    return None
+    return None, ""
 
 
 def _run_lock_busy(path: Path) -> str | None:
