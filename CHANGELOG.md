@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Setup
+
+- `local-build.sh setup` prints a plan and changes nothing. It reads the distribution, the kernel, whether the process is root, the discrete card row, the DRM nodes, the render and video groups, and the versions of the host tools. A missing tool or card stays a line in the plan, and the command exits 0. `setup --plan` is that same plan. `setup --apply` is not in this release: it exits 2 and names `setup --plan`. The plan never runs sudo. A Fedora-family host gets a `dnf` line and a Debian-family host an `apt` line, and the plan says those lines are not executed. There is no default engine. Profiled models are suggestions, shown by `local-build.sh models` and by `local-build.sh fetch <profile>` without `--yes`. A value of `A770B_PROJECT` in builder.env may be unquoted or wrapped in single or double quotes, and a leading tilde is expanded. The file is not sourced.
+
 ### End-to-end
 
 - SKILL.md is shorter and has a state table, a lock section and an ask-first list. README points to `setup-opencode`, `use`, `--override-lock` and `A770B_SWITCH` in docs/src/running.md.
