@@ -355,10 +355,10 @@ def test_record_statement_matches_disk_and_nothing_created_is_left_unrecorded(
         assert not uv.exists()
 
 
-def test_user_change_reason_stays_true_on_later_runs(
+def test_a_dropped_hash_does_not_claim_the_user_changed_the_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A dropped hash is a user change. The next uninstall, and one after a later setup, say so."""
+    """No hash means setup has no record of the contents, including after a later setup."""
     env = _env(tmp_path)
     data = _data(env)
     changed = data / "changed.txt"
@@ -374,8 +374,8 @@ def test_user_change_reason_stays_true_on_later_runs(
 
     code, first, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
-    assert "you changed it after setup wrote it" in first
-    assert "older record" not in first
+    assert "you changed it after setup wrote it" not in first
+    assert "setup has no record of its contents (older record)" in first
     assert not other.exists()
     assert changed.read_text(encoding="utf-8") == "user\n"
     saved = _load(env)
@@ -384,8 +384,8 @@ def test_user_change_reason_stays_true_on_later_runs(
 
     code, second, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
-    assert "you changed it after setup wrote it" in second
-    assert "older record" not in second
+    assert "you changed it after setup wrote it" not in second
+    assert "setup has no record of its contents (older record)" in second
 
     fresh = data / "fresh.txt"
     fresh.write_text("fresh\n", encoding="utf-8")
@@ -394,8 +394,8 @@ def test_user_change_reason_stays_true_on_later_runs(
     assert str(changed) not in later.doc["file_hashes"]
     code, third, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
-    assert "you changed it after setup wrote it" in third
-    assert "older record" not in third
+    assert "you changed it after setup wrote it" not in third
+    assert "setup has no record of its contents (older record)" in third
     assert not fresh.exists()
     assert changed.read_text(encoding="utf-8") == "user\n"
     assert _load(env).get("file_hashes") == {}
@@ -417,8 +417,8 @@ def test_edited_settings_file_is_explained_without_a_digest(
     code, out, err = _call(env, ["--yes"], monkeypatch)
     assert code == 0, err
     assert path.read_text(encoding="utf-8") == "USER=1\n"
-    assert "you changed it after setup wrote it" in out
-    assert "setup has no record of its contents (older record)" not in out
+    assert "you changed it after setup wrote it" not in out
+    assert "setup has no record of its contents (older record)" in out
     assert "sha256" not in out.lower()
     assert "You may delete these by hand:" not in out
     assert out.count("A kept settings file holds your own settings.") == 1
@@ -910,6 +910,194 @@ def test_check_update_lines(tmp_path: Path) -> None:
     assert gone.returncode == 1, gone.stderr
     assert "git -C" not in gone.stdout
     names_copy(gone, missing)
+
+
+def test_hand_list_is_only_a_backup_or_a_file_setup_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not tell the user to delete a shared parent or a file that existed before setup."""
+    env = _env(tmp_path)
+    config = Path(env["XDG_CONFIG_HOME"])
+    (config / "other-program").mkdir()
+    (config / "other-program" / "cfg").write_text("used\n", encoding="utf-8")
+    own = config / "a770-builder"
+    own.mkdir()
+    preexisting = own / "builder.env"
+    preexisting.write_text("KEEP=1\n" + "A770B_PROJECT='x'\n", encoding="utf-8")
+    created = _data(env) / "made.txt"
+    created.write_text("setup\n", encoding="utf-8")
+    digest = _sha(created)
+    created.write_text("user\n", encoding="utf-8")
+    backup = _data(env) / "builder.env.bak"
+    backup.write_text("KEEP=1\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(created)]
+    doc["file_hashes"] = {str(created): digest}
+    doc["directories"] = [str(config), str(own)]
+    doc["builder_env_keys"] = {str(preexisting): ["A770B_PROJECT"]}
+    doc["builder_env_lines"] = {str(preexisting): ["A770B_PROJECT='x'"]}
+    doc["backups"] = [{"path": str(backup), "of": str(preexisting)}]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert (config / "other-program" / "cfg").read_text(encoding="utf-8") == "used\n"
+    assert preexisting.read_text(encoding="utf-8") == "KEEP=1\n"
+    assert f"  {config} (" not in out
+    hand = out.split("You may delete these by hand", 1)[1]
+    assert [line.strip() for line in hand.splitlines() if line.startswith("  ")] == [
+        str(created),
+        str(backup),
+    ]
+    assert str(config) not in hand
+    assert str(own) not in hand
+    assert str(preexisting) not in hand
+    saved = _load(env)
+    assert str(config) not in saved["directories"]
+    assert str(own) in saved["directories"]
+
+
+def test_nonempty_shared_parent_does_not_keep_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    share = tmp_path / "share"
+    share.mkdir()
+    (share / "other").write_text("used\n", encoding="utf-8")
+    doc = _empty()
+    doc["directories"] = [str(share)]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert share.is_dir()
+    assert (share / "other").read_text(encoding="utf-8") == "used\n"
+    assert f"  {share} (" not in out
+    assert "You may delete these by hand" not in out
+    assert "directory is not empty" not in out
+    assert "The record file stays" not in out
+    assert not (_data(env) / "setup-manifest.json").exists()
+
+
+def test_a_missing_file_is_dropped_with_or_without_a_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    plain = _data(env) / "plain.txt"
+    hashed = _data(env) / "hashed.txt"
+    doc = _empty()
+    doc["files"] = [str(plain), str(hashed)]
+    doc["file_hashes"] = {str(hashed): "ab" * 32}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "you changed it after setup wrote it" not in out
+    assert "older record" not in out
+    assert str(plain) in out
+    assert str(hashed) in out
+    assert not (_data(env) / "setup-manifest.json").exists()
+
+
+def test_a_file_with_no_hash_is_not_called_changed_when_another_file_has_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    old = _data(env) / "old.txt"
+    new = _data(env) / "new.txt"
+    old.write_text("old\n", encoding="utf-8")
+    new.write_text("new\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(old), str(new)]
+    doc["file_hashes"] = {str(new): _sha(new)}
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "you changed it after setup wrote it" not in out
+    assert "setup has no record of its contents (older record)" in out
+    assert old.read_text(encoding="utf-8") == "old\n"
+    assert not new.exists()
+    assert str(old) in _load(env)["files"]
+    assert str(new) not in _load(env)["files"]
+
+
+def test_symlinked_config_records_builder_env_as_one_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    xdg = Path(env["XDG_CONFIG_HOME"])
+    xdg.rmdir()
+    real = tmp_path / "dotfiles"
+    (real / "a770-builder").mkdir(parents=True)
+    xdg.symlink_to(real, target_is_directory=True)
+    logical = xdg / "a770-builder" / "builder.env"
+    logical.write_text("# header\n" + "A770B_CARD='a770'\n", encoding="utf-8")
+    target = Path(os.path.realpath(logical))
+    assert str(logical) != str(target)
+    store = setup_apply.ManifestStore(_data(env) / "setup-manifest.json", None)
+    store.record_file(str(logical))
+    prior = setup_apply.file_sha256(str(target))
+    added = "A770B_REFUSE='/live'"
+    target.write_text(target.read_text(encoding="utf-8") + added + "\n", encoding="utf-8")
+    if str(target) not in store.doc["files"]:
+        store.record_builder_env_keys(str(target), ["A770B_REFUSE"], [added])
+    else:
+        store.note_written(str(target), prior)
+    assert store.doc["files"] == [str(target)]
+    assert store.doc["builder_env_keys"] == {}
+    assert store.doc["file_hashes"][str(target)] == _sha(target)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "contents differ from what setup wrote" not in out
+    assert "you changed it after setup wrote it" not in out
+    assert not target.exists()
+
+
+def test_running_container_is_seen_through_local_build(tmp_path: Path) -> None:
+    script = ROOT / "skills" / "local-build" / "scripts" / "local-build.sh"
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    docker = stub / "docker"
+    docker.write_text("#!/bin/sh\nprintf '%s\\n' abcdef\nexit 0\n", encoding="utf-8")
+    docker.chmod(0o755)
+    env["PATH"] = os.pathsep.join((str(stub), "/usr/bin", "/bin"))
+    env["A770B_PROJECT"] = str(ROOT)
+    proc = subprocess.run(
+        ["bash", str(script), "uninstall", "--yes"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2, proc.stderr
+    assert "a container of this seat is running" in proc.stderr
+    assert path.read_text(encoding="utf-8") == "made\n"
+    assert (_data(env) / "setup-manifest.json").is_file()
+
+
+def test_uv_cache_permission_error_names_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    cache = _data(env) / "uv-cache"
+    cache.mkdir()
+    (cache / "wheel").write_text("x", encoding="utf-8")
+    doc = _empty()
+    doc["uv_cache_dir"] = str(cache)
+    doc["directories"] = [str(cache)]
+    _save(env, doc)
+    cache.chmod(0)
+    try:
+        code, _out, err = _call(env, ["--yes"], monkeypatch)
+    finally:
+        cache.chmod(0o755)
+    assert code == 1
+    assert "symlink" not in err.lower()
+    assert "Permission denied" in err
+    assert "Fix the permissions, then run uninstall again." in err
+    assert cache.is_dir()
+    assert (cache / "wheel").read_text(encoding="utf-8") == "x"
 
 
 def test_usage_lists_uninstall() -> None:

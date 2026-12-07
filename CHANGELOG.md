@@ -4,15 +4,22 @@
 
 - `local-build.sh uninstall` removes only what setup recorded. Without `--yes` it prints the plan and exits 2. With `--yes` the heading is `uninstalled`.
 - With `--yes` it deletes a file only when its recorded hash still matches. It deletes a directory when that directory is empty after deeper paths in the same run are gone. The plan names those same paths.
-- A setup-created uv cache or OpenCode directory goes with its contents only when it is strictly inside the data directory. A symlink is not followed. Otherwise it is kept and named.
-- A changed file and a backup stay. A file with no recorded hash stays. The line says you changed it after setup wrote it, or that an older record has no note of its contents. That user-changed reason stays on a later uninstall, including one after a later setup. Uninstall does not say sha256. Appended lines go only from `builder.env` or `builder.<mode>.env`, and only while they still match.
-- A path outside the data directory, the per-user config directory, `compose/`, and the recorded cache directories is kept and named.
+- A setup-created uv cache or OpenCode directory goes with its contents only when it is strictly inside the data directory. A symlink is not followed. Otherwise it is kept and named. An OpenCode install outside the data directory is kept.
+- A changed file and a backup stay. A file with no recorded hash stays. A file with no hash says setup has no record of its contents. It does not say you changed that file. Uninstall does not say sha256. Appended lines go only from `builder.env` or `builder.<mode>.env`, and only while they still match.
+- A recorded file that is already gone is dropped from the record, with or without a hash.
+- Setup stores one path for one file. A symlinked config directory does not make an unedited builder.env look edited.
+- Uninstall asks docker about a running container. The docker command defaults to docker. The project name defaults to a770-builder.
+- A permission error while clearing the uv cache reports that error. The next step is to fix the permissions.
+- You may delete by hand only a backup or a file setup created and kept. A directory is not listed. A file that existed before setup is not listed. A path named for appended lines is not listed.
+- A shared parent setup created that is not empty is dropped from the record. It is not listed. It does not keep the record.
+- A path outside the data directory, the per-user config directory, `compose/`, and the recorded cache directories is kept and named. A non-empty shared parent is the exception and is dropped.
 - Uninstall refuses while a server is running or a run holds the lock. Each refusal names the next step.
 - Unset or empty `A770B_MODELS` still protects `$HOME/LLM/tested`. A configured models directory is protected as well. An unset download directory protects the first models directory.
 - A symlink above the directories setup writes does not block uninstall. A symlink below them still refuses the run.
-- The record stays while anything setup created is kept, and it is not removed while a created directory remains. What uninstall says matches what is left. Paths you may delete by hand are one per line. A kept settings file holds your own settings. A rerun with nothing to remove says nothing to do. When everything setup created is gone, uninstall says nothing setup created is left, except what the lines above name.
+- The record stays while anything setup created is kept. A dropped shared parent does not keep it. What uninstall says matches what is left. Paths you may delete by hand are one per line. A kept settings file holds your own settings.
+- When nothing is removed and nothing setup created is kept, uninstall says nothing to do. When everything setup created is gone, uninstall says nothing setup created is left, except what the lines above name.
 - A data directory that holds only the manifest and the lock is not described as full.
-- Engines and container images stay, each as one line. Setup records a sha256 for each file it writes. A rewrite refreshes that hash only when the previous bytes still match. Otherwise the hash is dropped and the map stays, so an edit is distinct from an older record. A file with no hash never gains one.
+- Engines and container images stay, each as one line. Setup records a sha256 for each file it writes. A rewrite refreshes that hash only when the previous bytes still match. Otherwise the hash is dropped and the map stays. A file with no hash never gains one.
 - An older manifest without hashes still loads, and those files are kept.
 - Setup apply refuses before any write when the named card is not a builder and no role override is set. The plan shows that gap.
 - A release-tag install is clone, checkout `vX.Y.Z`, then copy the contents of `skills/local-build`. An existing destination does not nest another `local-build` directory.

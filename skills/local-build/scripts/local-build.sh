@@ -1585,13 +1585,16 @@ setup_cmd() {
     python3 -B "$A770B_PROJECT/harness/setup_plan.py" "$@"
 }
 # Remove only what setup recorded. Without --yes the plan is printed and nothing changes.
-# Python asks docker only when both A770B_DOCKER and A770B_COMPOSE_PROJECT are set.
+# Defaults match harness/env.sh. Do not source that file: it refuses a missing uv and creates directories.
 uninstall_cmd() {
   export PYTHONDONTWRITEBYTECODE=1
   if [ ! -r "$A770B_PROJECT/harness/uninstall.py" ]; then
     die "project not found at $A770B_PROJECT (set A770B_PROJECT in $_cfg or the environment). Next: local-build.sh uninstall"
   fi
   command -v python3 >/dev/null 2>&1 || die "python3 is missing. Next: install python3, then local-build.sh uninstall"
+  : "${A770B_DOCKER:=docker}"
+  : "${A770B_COMPOSE_PROJECT:=a770-builder}"
+  export A770B_DOCKER A770B_COMPOSE_PROJECT
   python3 -B "$A770B_PROJECT/harness/uninstall.py" "$@"
 }
 # Print the pinned OpenCode download, or install it with --yes. A run never calls this.

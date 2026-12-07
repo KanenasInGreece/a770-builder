@@ -481,13 +481,10 @@ def _classify(
 ) -> list[Entry]:
     entries: list[Entry] = []
     hashes = doc.get("file_hashes") if isinstance(doc.get("file_hashes"), dict) else {}
-    has_hash_map = isinstance(doc.get("file_hashes"), dict)
     line_map = doc.get("builder_env_lines") if isinstance(doc.get("builder_env_lines"), dict) else {}
 
     for path in doc["files"]:
-        entries.append(_classify_file(
-            path, hashes.get(path), write_roots, has_hash_map=has_hash_map,
-        ))
+        entries.append(_classify_file(path, hashes.get(path), write_roots))
 
     for path, keys in doc["builder_env_keys"].items():
         if path in doc["files"]:
@@ -516,6 +513,7 @@ def _classify(
     else:
         entries.append(Entry("engine", "engines", "keep", "engines are not removed"))
     entries.append(Entry("image", "container images", "keep", "images are not removed"))
+    _forget_shared_parents(entries, write_roots)
     return entries
 
 
@@ -535,14 +533,7 @@ def _confine(entries: list[Entry], roots: list[str]) -> None:
             entry.reason = "outside the directories uninstall may remove"
 
 
-def _missing_hash_reason(has_hash_map: bool) -> str:
-    """Why a recorded file with no hash stays. The words are for the person running uninstall."""
-    if has_hash_map:
-        return "you changed it after setup wrote it"
-    return "setup has no record of its contents (older record)"
-
-
-def _classify_file(path: str, digest: str | None, write_roots: list[str], *, has_hash_map: bool) -> Entry:
+def _classify_file(path: str, digest: str | None, write_roots: list[str]) -> Entry:
     # A symlink below a write root is not opened. A recorded hash makes this a
     # removal, so the safety check refuses the whole run before anything is unlinked.
     if _symlink_below(path, write_roots):
@@ -550,13 +541,11 @@ def _classify_file(path: str, digest: str | None, write_roots: list[str], *, has
             return Entry("file", path, "keep", "not following a symlink")
         return Entry("file", path, "remove", "")
     if not os.path.lexists(path):
-        if digest is None:
-            return Entry("file", path, "keep", _missing_hash_reason(has_hash_map))
         return Entry("file", path, "remove", "already absent")
     if Path(path).is_symlink():
         return Entry("file", path, "keep", "not following a symlink")
     if digest is None:
-        return Entry("file", path, "keep", _missing_hash_reason(has_hash_map))
+        return Entry("file", path, "keep", "setup has no record of its contents (older record)")
     current = setup_apply.file_sha256(path)
     if current != digest:
         return Entry("file", path, "keep", "contents differ from what setup wrote")
@@ -797,6 +786,22 @@ def _list_children(path: str, write_roots: list[str]) -> list[str] | None:
     return [_norm(os.path.join(path, name)) for name in names]
 
 
+def _forget_shared_parents(entries: list[Entry], write_roots: list[str]) -> None:
+    """A non-empty directory that is not one of setup's own folders leaves the record.
+
+    Setup's own folders are the write roots: the data directory, the per-user
+    config directory, ``compose/``, and a recorded cache. A shared parent such
+    as the config home is not one of those. It is not listed and does not keep
+    the record.
+    """
+    for entry in entries:
+        if entry.kind != "dir" or entry.action != "keep" or entry.reason != "directory is not empty":
+            continue
+        if _inside_any(entry.path, write_roots):
+            continue
+        entry.action = "drop"
+
+
 def _apply(
     store: setup_apply.ManifestStore,
     entries: list[Entry],
@@ -807,6 +812,9 @@ def _apply(
     data_dir: str,
 ) -> None:
     doc = store.doc
+    if _forget_recorded(store, entries):
+        if store.path.is_file():
+            store.flush()
     _apply_lines(store, entries, write_roots)
     for entry in entries:
         if entry.kind == "link" and entry.action == "remove":
@@ -848,6 +856,16 @@ def _apply(
             reverse=True,
         ):
             _rmdir_if_empty(entry.path, write_roots)
+
+
+def _forget_recorded(store: setup_apply.ManifestStore, entries: list[Entry]) -> bool:
+    dropped = False
+    for entry in entries:
+        if entry.action != "drop":
+            continue
+        _drop_dir(store.doc, entry.path)
+        dropped = True
+    return dropped
 
 
 def _apply_lines(store: setup_apply.ManifestStore, entries: list[Entry], write_roots: list[str]) -> None:
@@ -1021,10 +1039,16 @@ def _clear_children(path: str) -> None:
     try:
         fd = os.open(path, flags)
     except OSError as exc:
-        raise UninstallError(
-            f"refusing {path}: not following a symlink ({exc}). "
-            "Replace that symlink with a real directory, then run uninstall again."
-        ) from exc
+        if exc.errno == errno.ELOOP:
+            raise UninstallError(
+                f"refusing {path}: not following a symlink ({exc}). "
+                "Replace that symlink with a real directory, then run uninstall again."
+            ) from exc
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            step = "Fix the permissions, then run uninstall again."
+        else:
+            step = "Fix that path, then run uninstall again."
+        raise UninstallError(f"could not clear {path} ({exc}). {step}") from exc
     try:
         names = os.listdir(fd)
         for name in names:
@@ -1126,9 +1150,6 @@ def _drop_file(doc: dict[str, Any], path: str) -> None:
     hashes = doc.get("file_hashes")
     if isinstance(hashes, dict):
         hashes.pop(path, None)
-        # An empty map stays. Its absence means an older record that never stored
-        # hashes. Removing it would call a file the user changed an older record
-        # on the next uninstall, including one after a later setup.
     keys = doc["builder_env_keys"]
     if path in keys:
         _drop_keys(doc, path, list(keys[path]))
@@ -1243,18 +1264,19 @@ def _closing(entries: list[Entry], manifest_path: str) -> list[str]:
 
 
 def _hand_lines(entries: list[Entry]) -> list[str]:
-    """Paths a person may delete. Reasons stay in the kept list, once."""
+    """Backups, and files setup created and kept. Not directories or appended lines."""
+    line_paths = {entry.path for entry in entries if entry.kind == "lines"}
     paths: list[str] = []
     seen: set[str] = set()
     settings = False
     for entry in entries:
-        if entry.action != "keep" or entry.kind not in ("file", "backup", "lines", "link", "dir", "uv", "opencode"):
+        if entry.action != "keep" or entry.kind not in ("file", "backup"):
             continue
-        if entry.path in seen:
+        if entry.path in seen or entry.path in line_paths:
             continue
         seen.add(entry.path)
         paths.append(entry.path)
-        if _builder_env_filename(entry.path):
+        if entry.kind == "file" and _builder_env_filename(entry.path):
             settings = True
     if not paths:
         return ["No backup or kept file has to be deleted by hand."]

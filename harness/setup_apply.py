@@ -167,6 +167,11 @@ def _validate_optional_string_map(doc: dict, path: Path, key: str, item_ok) -> N
             raise ManifestError(f"{path}: {key}[{map_key!r}] must be a list of non-empty strings")
 
 
+def _file_key(path: str) -> str:
+    """One path for one file. A symlinked parent must not split the record."""
+    return os.path.realpath(path)
+
+
 def file_sha256(path: str) -> str | None:
     """sha256 of a regular file. A symlink or unreadable path returns None.
 
@@ -265,6 +270,7 @@ class ManifestStore:
             self._flush()
 
     def record_file(self, path: str) -> None:
+        path = _file_key(path)
         new = path not in self.doc["files"]
         if new:
             self.doc["files"].append(path)
@@ -281,6 +287,7 @@ class ManifestStore:
         never gains one here. A mismatch drops the hash, so uninstall keeps the
         file. An unchanged hash does not rewrite the manifest.
         """
+        path = _file_key(path)
         if path not in self.doc["files"]:
             return
         hashes = self.doc.get("file_hashes")
@@ -305,7 +312,6 @@ class ManifestStore:
         if not isinstance(hashes, dict) or path not in hashes:
             return
         hashes.pop(path, None)
-        # An empty map stays. Its absence means an older record that never stored hashes.
         self._flush()
 
     def _store_hash(self, path: str) -> bool:
@@ -350,6 +356,7 @@ class ManifestStore:
         """
         if not keys:
             return
+        file_path = _file_key(file_path)
         cur = self.doc["builder_env_keys"].setdefault(file_path, [])
         added_at: list[int] = []
         for index, key in enumerate(keys):
