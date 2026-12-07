@@ -3,8 +3,9 @@
 
 Without ``--yes`` this prints what would be removed and what is kept, changes
 nothing, and exits 2. With ``--yes`` it removes a recorded file only when the
-sha256 still matches and the path is inside a directory setup writes. A recorded
-directory goes only when it is empty. A uv cache or OpenCode directory that
+recorded hash still matches and the path is inside a directory setup writes. A
+recorded directory goes when it is empty after deeper paths in that run are
+removed. A uv cache or OpenCode directory that
 setup created goes with its contents when its real path is strictly inside the
 data directory, and a symlink is not followed. Changed files, backups, engines,
 and container images stay. There is no network access.
@@ -480,10 +481,13 @@ def _classify(
 ) -> list[Entry]:
     entries: list[Entry] = []
     hashes = doc.get("file_hashes") if isinstance(doc.get("file_hashes"), dict) else {}
+    has_hash_map = isinstance(doc.get("file_hashes"), dict)
     line_map = doc.get("builder_env_lines") if isinstance(doc.get("builder_env_lines"), dict) else {}
 
     for path in doc["files"]:
-        entries.append(_classify_file(path, hashes.get(path) if isinstance(hashes, dict) else None, write_roots))
+        entries.append(_classify_file(
+            path, hashes.get(path), write_roots, has_hash_map=has_hash_map,
+        ))
 
     for path, keys in doc["builder_env_keys"].items():
         if path in doc["files"]:
@@ -531,7 +535,14 @@ def _confine(entries: list[Entry], roots: list[str]) -> None:
             entry.reason = "outside the directories uninstall may remove"
 
 
-def _classify_file(path: str, digest: str | None, write_roots: list[str]) -> Entry:
+def _missing_hash_reason(has_hash_map: bool) -> str:
+    """Why a recorded file with no hash stays. The words are for the person running uninstall."""
+    if has_hash_map:
+        return "you changed it after setup wrote it"
+    return "setup has no record of its contents (older record)"
+
+
+def _classify_file(path: str, digest: str | None, write_roots: list[str], *, has_hash_map: bool) -> Entry:
     # A symlink below a write root is not opened. A recorded hash makes this a
     # removal, so the safety check refuses the whole run before anything is unlinked.
     if _symlink_below(path, write_roots):
@@ -540,12 +551,12 @@ def _classify_file(path: str, digest: str | None, write_roots: list[str]) -> Ent
         return Entry("file", path, "remove", "")
     if not os.path.lexists(path):
         if digest is None:
-            return Entry("file", path, "keep", "sha256 was not recorded")
+            return Entry("file", path, "keep", _missing_hash_reason(has_hash_map))
         return Entry("file", path, "remove", "already absent")
     if Path(path).is_symlink():
         return Entry("file", path, "keep", "not following a symlink")
     if digest is None:
-        return Entry("file", path, "keep", "sha256 was not recorded")
+        return Entry("file", path, "keep", _missing_hash_reason(has_hash_map))
     current = setup_apply.file_sha256(path)
     if current != digest:
         return Entry("file", path, "keep", "contents differ from what setup wrote")
@@ -619,6 +630,8 @@ def _classify_dirs(
     for path, kind in cache_kinds.items():
         if all(item != path for item, _kind in labeled):
             labeled.append((path, kind))
+    # Deepest first, so a parent is judged after the child this run will remove.
+    labeled.sort(key=lambda item: len(Path(item[0]).parts), reverse=True)
     ignore = set(file_remove) | set(link_remove)
     own = {_norm(manifest_path), _norm(flock_path)}
     # The record and the lock are setup's. Ignore them when the record itself
@@ -654,12 +667,55 @@ def _classify_dirs(
             entries.append(Entry(kind, path, "remove", ""))
             removable.add(norm)
             continue
-        children = _list_children(path, write_roots) or []
-        if children and all(child in own for child in children):
-            entries.append(Entry(kind, path, "keep", "the record stays while something is kept"))
-        else:
-            entries.append(Entry(kind, path, "keep", "directory is not empty"))
+        entries.append(Entry(
+            kind, path, "keep", _dir_keep_reason(path, ignore, removable, own, write_roots),
+        ))
+    _recheck_emptiness(entries, ignore, recorded, removable, own, write_roots)
     return entries
+
+
+def _dir_keep_reason(
+    path: str,
+    ignore: set[str],
+    removable: set[str],
+    own: set[str],
+    write_roots: list[str],
+) -> str:
+    """Why a directory stays, ignoring children this same run removes."""
+    children = _list_children(path, write_roots) or []
+    left = [child for child in children if child not in removable and child not in ignore]
+    if children and all(child in own for child in left):
+        return "the record stays while something is kept"
+    return "directory is not empty"
+
+
+def _recheck_emptiness(
+    entries: list[Entry],
+    ignore: set[str],
+    recorded: set[str],
+    removable: set[str],
+    own: set[str],
+    write_roots: list[str],
+) -> None:
+    """A parent kept as full can go once a deeper recorded path is marked for removal."""
+    changed = True
+    while changed:
+        changed = False
+        for entry in entries:
+            if entry.kind != "dir" or entry.action != "keep" or entry.reason != "directory is not empty":
+                continue
+            if not os.path.lexists(entry.path) or Path(entry.path).is_symlink() or not Path(entry.path).is_dir():
+                continue
+            if _dir_can_go(entry.path, ignore, recorded, removable, write_roots):
+                entry.action = "remove"
+                entry.reason = ""
+                removable.add(_norm(entry.path))
+                changed = True
+                continue
+            reason = _dir_keep_reason(entry.path, ignore, removable, own, write_roots)
+            if entry.reason != reason:
+                entry.reason = reason
+                changed = True
 
 
 def _classify_cache(
@@ -775,7 +831,12 @@ def _apply(
     elif created_flock and flock_path.is_file() and not flock_path.is_symlink():
         os.unlink(flock_path)
     _rmdir_pass(store, entries, write_roots, data_dir)
-    if _document_can_drop(doc, str(manifest_path), str(flock_path), write_roots):
+    removable_dirs = {
+        _norm(entry.path)
+        for entry in entries
+        if entry.action == "remove" and entry.kind in ("dir", "uv", "opencode")
+    }
+    if _document_can_drop(doc, str(manifest_path), str(flock_path), write_roots, removable_dirs):
         # The lock is setup's own file. It must not keep the record or the data directory.
         if flock_path.is_file() and not flock_path.is_symlink():
             os.unlink(flock_path)
@@ -1011,6 +1072,7 @@ def _document_can_drop(
     manifest_path: str,
     flock_path: str,
     write_roots: list[str],
+    removable_dirs: set[str],
 ) -> bool:
     if doc["files"] or doc["links"] or doc["backups"] or doc["engines"] or doc["builder_env_keys"]:
         return False
@@ -1022,6 +1084,10 @@ def _document_can_drop(
     lines = doc.get("builder_env_lines")
     if isinstance(lines, dict) and lines:
         return False
+    for path in doc["directories"]:
+        # A created directory we are not removing must stay recorded.
+        if os.path.lexists(path) and _norm(path) not in removable_dirs:
+            return False
     return all(
         _only_manifest_or_recorded(path, doc["directories"], manifest_path, flock_path, write_roots)
         for path in doc["directories"]
@@ -1122,7 +1188,9 @@ def _norm(path: str) -> str:
 
 def _render(entries: list[Entry], *, applied: bool, manifest_path: str) -> str:
     verb = "removed" if applied else "would remove"
-    lines = ["uninstall plan", f"{verb}:"]
+    # A --yes run has already removed what it is going to remove. It is not a plan.
+    title = "uninstalled" if applied else "uninstall plan"
+    lines = [title, f"{verb}:"]
     removals = [entry for entry in entries if entry.action == "remove"]
     if not removals:
         lines.append("  (none)")
@@ -1137,7 +1205,7 @@ def _render(entries: list[Entry], *, applied: bool, manifest_path: str) -> str:
     if not keeps:
         lines.append("  (none)")
     for entry in keeps:
-        lines.append(f"  {_label(entry)} ({entry.reason})")
+        lines.append(f"  {_kept_line(entry)}")
     lines.extend(_closing(entries, manifest_path))
     if not applied:
         lines.append("nothing was removed")
@@ -1165,24 +1233,43 @@ def _closing(entries: list[Entry], manifest_path: str) -> list[str]:
     lines: list[str] = []
     if stays:
         lines.append(f"The record file stays at {manifest_path} while anything is kept.")
-        hand: list[str] = []
-        seen: set[str] = set()
-        for entry in entries:
-            if entry.action != "keep" or entry.kind not in ("file", "backup", "lines", "link", "dir", "uv", "opencode"):
-                continue
-            if entry.path in seen:
-                continue
-            seen.add(entry.path)
-            hand.append(f"{entry.path} ({entry.reason})")
-        if hand:
-            lines.append("You may delete these by hand: " + "; ".join(hand) + ".")
-        else:
-            lines.append("No backup or kept file has to be deleted by hand.")
+        lines.extend(_hand_lines(entries))
     if not live and not stays:
         lines.append("nothing to do")
     elif not stays:
         lines.append("Nothing of yours is left.")
     return lines
+
+
+def _hand_lines(entries: list[Entry]) -> list[str]:
+    """Paths a person may delete. Reasons stay in the kept list, once."""
+    paths: list[str] = []
+    seen: set[str] = set()
+    settings = False
+    for entry in entries:
+        if entry.action != "keep" or entry.kind not in ("file", "backup", "lines", "link", "dir", "uv", "opencode"):
+            continue
+        if entry.path in seen:
+            continue
+        seen.add(entry.path)
+        paths.append(entry.path)
+        if _builder_env_filename(entry.path):
+            settings = True
+    if not paths:
+        return ["No backup or kept file has to be deleted by hand."]
+    intro = "You may delete these by hand."
+    if settings:
+        intro += " A kept settings file holds your own settings."
+    return [intro, *(f"  {path}" for path in paths)]
+
+
+def _kept_line(entry: Entry) -> str:
+    """One plain line. Do not repeat the same words in the label and the reason."""
+    if entry.kind == "engine" and entry.path == "engines":
+        return "engines are not removed"
+    if entry.kind == "image":
+        return "container images are not removed"
+    return f"{_label(entry)} ({entry.reason})"
 
 
 def _label(entry: Entry) -> str:

@@ -5,8 +5,8 @@ Preflight runs read-only and refuses with exit 2 before any write or flock
 creation. Every newly created resource—including `setup.flock` when created by
 setup—updates `$A770B_DATA/setup-manifest.json` atomically, including a sha256
 for each file setup writes. A later `uninstall` removes a recorded file only
-when that hash still matches, and removes recorded directories (including
-shared parents) only if empty.
+when that hash still matches, and removes a recorded directory only when it
+is empty, including a parent emptied because this run removed what it held.
 """
 
 from __future__ import annotations
@@ -305,8 +305,7 @@ class ManifestStore:
         if not isinstance(hashes, dict) or path not in hashes:
             return
         hashes.pop(path, None)
-        if not hashes:
-            self.doc.pop("file_hashes", None)
+        # An empty map stays. Its absence means an older record that never stored hashes.
         self._flush()
 
     def _store_hash(self, path: str) -> bool:

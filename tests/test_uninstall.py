@@ -195,7 +195,9 @@ def test_missing_hash_keeps_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyP
     _save(env, doc)
     code, out, _err = _call(env, ["--yes"], monkeypatch)
     assert code == 0
-    assert "sha256 was not recorded" in out
+    assert "setup has no record of its contents (older record)" in out
+    assert "you changed it after setup wrote it" not in out
+    assert "sha256" not in out.lower()
     assert path.read_text(encoding="utf-8") == "made\n"
     assert "file_hashes" not in _load(env)
 
@@ -275,6 +277,131 @@ def test_unrecorded_appended_line_is_kept(tmp_path: Path, monkeypatch: pytest.Mo
     assert code == 0
     assert path.read_bytes() == original
     assert "appended line was not recorded" in out
+
+
+def _block(text: str, start: str) -> list[str]:
+    rows: list[str] = []
+    taking = False
+    absent = " (already absent)"
+    for line in text.splitlines():
+        if line == start:
+            taking = True
+            continue
+        if not taking:
+            continue
+        if not line.startswith("  "):
+            break
+        item = line.strip()
+        if item == "(none)":
+            continue
+        if item.endswith(absent):
+            item = item[: -len(absent)]
+        rows.append(item)
+    return rows
+
+
+def test_parent_emptied_by_this_run_is_removed_and_the_plan_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    data = _data(env)
+    seat = data / "seat-cache"
+    uv = seat / "uv"
+    uv.mkdir(parents=True)
+    (uv / "wheel").write_text("wheel\n", encoding="utf-8")
+    doc = _empty()
+    doc["directories"] = [str(seat)]
+    doc["uv_cache_dir"] = str(uv)
+    _save(env, doc)
+    code, plan, err = _call(env, [], monkeypatch)
+    assert code == 2, err
+    assert "directory is not empty" not in plan
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "directory is not empty" not in out
+    assert not uv.exists()
+    assert not seat.exists()
+    assert str(seat) in _block(out, "removed:")
+    assert str(uv) in _block(out, "removed:")
+    assert _block(plan, "would remove:") == _block(out, "removed:")
+
+
+def test_record_statement_matches_disk_and_nothing_created_is_left_unrecorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    data = _data(env)
+    seat = data / "seat-cache"
+    uv = seat / "uv"
+    uv.mkdir(parents=True)
+    (uv / "wheel").write_text("wheel\n", encoding="utf-8")
+    doc = _empty()
+    doc["directories"] = [str(seat)]
+    doc["uv_cache_dir"] = str(uv)
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    manifest = data / "setup-manifest.json"
+    claimed = f"The record file stays at {manifest}" in out
+    assert claimed is manifest.is_file()
+    if manifest.is_file():
+        saved = _load(env)
+        if seat.exists():
+            assert str(seat) in saved["directories"]
+        if uv.exists():
+            assert saved.get("uv_cache_dir") == str(uv)
+    else:
+        assert not seat.exists()
+        assert not uv.exists()
+
+
+def test_edited_settings_file_is_explained_without_a_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    path = _user_builder_env(env)
+    path.write_text("USER=1\n", encoding="utf-8")
+    backup = _data(env) / "builder.env.bak"
+    backup.write_text("setup\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(path)]
+    doc["file_hashes"] = {}
+    doc["backups"] = [{"path": str(backup), "of": str(path)}]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert path.read_text(encoding="utf-8") == "USER=1\n"
+    assert "you changed it after setup wrote it" in out
+    assert "setup has no record of its contents (older record)" not in out
+    assert "sha256" not in out.lower()
+    assert "You may delete these by hand:" not in out
+    assert out.count("A kept settings file holds your own settings.") == 1
+    hand = out.split("You may delete these by hand", 1)[1]
+    assert "you changed it after setup wrote it" not in hand
+    assert "backup is an earlier copy" not in hand
+    assert [line for line in hand.splitlines() if line.startswith("  ")] == [
+        f"  {path}",
+        f"  {backup}",
+    ]
+
+
+def test_yes_is_headed_uninstalled_and_engines_are_named_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    doc, _path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    code, plan, _err = _call(env, [], monkeypatch)
+    assert code == 2
+    assert plan.startswith("uninstall plan\n")
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert out.startswith("uninstalled\n")
+    assert "uninstall plan" not in out
+    assert "engines (engines are not removed)" not in out
+    assert "container images (images are not removed)" not in out
+    assert "\n  engines are not removed\n" in out
+    assert "\n  container images are not removed\n" in out
 
 
 def test_directory_removed_only_when_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -800,7 +927,7 @@ def test_note_written_drops_a_hash_when_the_user_edited(tmp_path: Path) -> None:
     store.record_file(str(target))
     target.write_text("user\n", encoding="utf-8")
     store.note_written(str(target), _sha(target))
-    assert str(target) not in store.doc.get("file_hashes", {})
+    assert store.doc["file_hashes"] == {}
 
 
 def test_note_written_never_adds_a_hash_that_was_not_recorded(tmp_path: Path) -> None:
