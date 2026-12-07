@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -218,32 +219,227 @@ def _scripts():
     return {f"a770b-qualify-{name}": STUB for name in names}
 
 
+def _read_proc(pid, name):
+    """Text of one /proc file, or None if it is gone. A bad byte becomes U+FFFD."""
+    try:
+        raw = Path(f"/proc/{pid}/{name}").read_bytes()
+    except OSError:
+        return None
+    return raw.decode("utf-8", "replace")
+
+
+def _proc_ppid(pid):
+    text = _read_proc(pid, "status")
+    if text is None:
+        return None
+    for line in text.splitlines():
+        if line.startswith("PPid:"):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def _cmdline(pid):
+    text = _read_proc(pid, "cmdline")
+    if text is None:
+        return ""
+    return text.replace("\0", " ")
+
+
+def _children_map():
+    kids = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        ppid = _proc_ppid(pid)
+        if ppid is None:
+            continue
+        kids.setdefault(ppid, []).append(pid)
+    return kids
+
+
+def _descendant_pids(root, kids=None):
+    """Pids under root, by parent pid. The runner's helpers are not in its group."""
+    if kids is None:
+        kids = _children_map()
+    found = []
+    stack = list(kids.get(root, []))
+    seen = {root}
+    while stack:
+        pid = stack.pop()
+        if pid in seen or pid <= 1:
+            continue
+        seen.add(pid)
+        found.append(pid)
+        stack.extend(kids.get(pid, []))
+    return found
+
+
+def _live_pid(pid):
+    """True while the pid is running. A zombie still answers kill -0, but it is already dead."""
+    text = _read_proc(pid, "stat")
+    if text is None:
+        return False
+    try:
+        state = text.rsplit(")", 1)[1].split()[0]
+    except (IndexError, ValueError):
+        return False
+    return state != "Z"
+
+
+def _kill_pid(pid):
+    """Signal this pid. A group leader takes its group with it. Never this test's group."""
+    if pid <= 1 or pid == os.getpid():
+        return
+    mine = os.getpgrp()
+    pgid = None
+    text = _read_proc(pid, "stat")
+    if text is not None:
+        try:
+            pgid = int(text.rsplit(")", 1)[1].split()[2])
+        except (IndexError, ValueError):
+            pgid = None
+    if pgid and pgid == pid and pgid not in (mine, 1):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+            return
+        except OSError:
+            pass
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _signal_pid(pid, sig):
+    """Signal this one pid. Never pid 1, never this test, never a group."""
+    if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        return
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def _stop_tree(root):
+    """Freeze the live root and every live descendant, then kill them leaf first.
+
+    A stopped process cannot fork, so nothing new leaves between the last scan
+    and the kill. The root may already have exited; then this only stops what
+    is still under it. The exit path kills anything this call stopped.
+    """
+    if not isinstance(root, int) or root <= 1 or root == os.getpid():
+        return
+    stopped = set()
+    seen = set()
+    if _live_pid(root):
+        _signal_pid(root, signal.SIGSTOP)
+        stopped.add(root)
+    try:
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            kids = _children_map()
+            desc = _descendant_pids(root, kids)
+            seen.update(desc)
+            live = [pid for pid in desc if _live_pid(pid)]
+            # A zombie stays listed under its parent until that parent is gone. It is not a helper to stop.
+            fresh = [pid for pid in live if pid not in stopped]
+            if not fresh:
+                break
+            for pid in fresh:
+                _signal_pid(pid, signal.SIGSTOP)
+                stopped.add(pid)
+        # A pid that will not die is left for the caller. Do not spin on it.
+        guard = 0
+        kill_deadline = time.monotonic() + 5
+        while guard < 10000 and time.monotonic() < kill_deadline:
+            guard += 1
+            kids = _children_map()
+            live = [pid for pid in seen if _live_pid(pid)]
+            if not live:
+                break
+            live_set = set(live)
+            leaves = [pid for pid in live if not (set(kids.get(pid, [])) & live_set)]
+            if not leaves:
+                break
+            for pid in leaves:
+                _kill_pid(pid)
+            if any(_live_pid(pid) for pid in seen):
+                time.sleep(0.02)
+        # A pid from an earlier scan may have exited and been reused.
+        for pid in seen:
+            if _live_pid(pid):
+                _kill_pid(pid)
+        if _live_pid(root):
+            _kill_pid(root)
+    finally:
+        for pid in list(stopped):
+            _kill_pid(pid)
+        for pid in list(seen):
+            if _live_pid(pid):
+                _kill_pid(pid)
+        if _live_pid(root):
+            _kill_pid(root)
+
+
+def _stop_recorded_run(pid, job):
+    """Stop a runner only when this pid is still that job's qualify run."""
+    if not pid:
+        return
+    text = _cmdline(int(pid))
+    if "qualify.sh" not in text or str(job) not in text:
+        return
+    _stop_tree(int(pid))
+
+
+def _qualify_runs_for(root):
+    """Pids whose command line names this directory and a qualify run or its watch."""
+    needle = str(root)
+    # A directory ending in _0 must not match one ending in _01.
+    path_hit = re.compile(re.escape(needle) + r"(?!\w)")
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        text = _cmdline(pid)
+        if path_hit.search(text) is None:
+            continue
+        if "qualify.sh run" in text or "qualify_watch.sh" in text:
+            found.append(pid)
+    return found
+
+
+def _assert_no_qualify_run(root):
+    """Poll, then fail if a run or watch whose command line names this test's directory remains."""
+    deadline = time.monotonic() + 5
+    found = _qualify_runs_for(root)
+    while found and time.monotonic() < deadline:
+        time.sleep(0.1)
+        found = _qualify_runs_for(root)
+    assert not found, f"qualify run still alive for this test: {found}"
+
+
 @pytest.fixture
 def box(tmp_path):
     bindir = tmp_path / "bin"
     _make_bin(bindir, _scripts())
     env = _env(tmp_path, bindir)
     yield env
-    root = Path(env["A770B_DATA"]) / "qualify"
-    if not root.exists():
-        return
-    for job in root.iterdir():
-        status = job / "status.json"
-        if not status.is_file():
-            continue
+    for status in tmp_path.glob("**/qualify/*/status.json"):
+        job = status.parent
         try:
             pid = json.loads(status.read_text()).get("pid")
         except ValueError:
             continue
-        if not pid:
-            continue
-        try:
-            os.killpg(int(pid), signal.SIGTERM)
-        except OSError:
-            try:
-                os.kill(int(pid), signal.SIGTERM)
-            except OSError:
-                pass
+        _stop_recorded_run(pid, job)
+    # A helper forked after the test's own list, or reparented once the runner died, is still named here.
+    for pid in _qualify_runs_for(tmp_path):
+        _stop_tree(pid)
+    _assert_no_qualify_run(tmp_path)
 
 
 def _gguf(env, extra=None):
@@ -614,9 +810,17 @@ def test_i2_lost_when_runner_dies_and_finished_is_not_edited(box, tmp_path):
                 break
         time.sleep(0.1)
     assert job is not None
-    pid = json.loads((job / "status.json").read_text())["pid"]
-    os.kill(int(pid), signal.SIGKILL)
+    pid = int(json.loads((job / "status.json").read_text())["pid"])
+    # SIGKILL skips the runner's cleanup. Helpers start after state is running.
+    # List them once they exist, and again immediately before the kill.
+    deadline = time.time() + 10
+    while time.time() < deadline and not _descendant_pids(pid):
+        time.sleep(0.05)
+    left = _descendant_pids(pid)
+    os.kill(pid, signal.SIGKILL)
     proc.wait(timeout=10)
+    for child in left:
+        _stop_tree(child)
     shown = _run(box, ["status", job.name])
     assert shown.returncode == 0
     assert json.loads(shown.stdout)["state"] == "lost"
@@ -1142,8 +1346,11 @@ def test_a_paused_suite_does_not_inherit_replace(box):
         assert stopped.returncode == 0, stopped.stderr
     finally:
         if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=10)
+            _stop_tree(proc.pid)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def test_llama_cpp_serve_receives_replace_only_on_its_command(box, tmp_path):
@@ -1209,6 +1416,145 @@ def test_llama_cpp_serve_receives_replace_only_on_its_command(box, tmp_path):
         assert "A770B_REPLACE=1" in line
         assert "serve_compose.sh" in line
     finally:
-        if proc.poll() is None:
-            proc.kill()
+        # The serve child and the heartbeat are their own groups. Stop them with the runner.
+        _stop_tree(proc.pid)
+        try:
             proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _pids_naming(marker):
+    """Pids whose command line contains marker. Never this test process."""
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid <= 1 or pid == os.getpid():
+            continue
+        if marker in _cmdline(pid):
+            found.append(pid)
+    return found
+
+
+def test_stop_tree_kills_setsid_sleeps_forked_while_it_scans(tmp_path):
+    """A root that forks a new session every 50 ms leaves no sleeper behind.
+
+    GNU sleep rejects a second operand, so the marker is argv0 and 30 is the duration.
+    """
+    marker = str(tmp_path / "marker")
+    script = tmp_path / "fork.sh"
+    script.write_text(
+        "#!/bin/bash\n"
+        "marker=$1\n"
+        "while true; do\n"
+        "  setsid bash -c 'exec -a \"sleep 30 $1\" /usr/bin/sleep 30' _ \"$marker\" &\n"
+        "  sleep 0.05\n"
+        "done\n"
+    )
+    script.chmod(0o755)
+    proc = subprocess.Popen(
+        ["bash", str(script), marker],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if any(pid != proc.pid for pid in _pids_naming(marker)):
+                break
+            time.sleep(0.02)
+        assert any(pid != proc.pid for pid in _pids_naming(marker))
+        _stop_tree(proc.pid)
+        deadline = time.monotonic() + 5
+        left = _pids_naming(marker)
+        while left and time.monotonic() < deadline:
+            time.sleep(0.05)
+            left = _pids_naming(marker)
+        assert not left
+    finally:
+        if proc.poll() is None:
+            _kill_pid(proc.pid)
+        for pid in _pids_naming(marker):
+            _kill_pid(pid)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def test_stop_tree_kills_child_whose_comm_is_not_utf8(tmp_path):
+    """A child whose comm is not UTF-8 is killed, and the tree is not left stopped.
+
+    The link name is the bad byte. Starting that link puts the byte in comm.
+    """
+    link = os.path.join(os.fsencode(tmp_path), b"s\xff")
+    try:
+        os.symlink(b"/usr/bin/sleep", link)
+    except OSError as exc:
+        pytest.skip(f"filesystem rejects a non-UTF-8 name: {exc}")
+
+    def state(pid):
+        # State T is stopped. Bytes, so the bad name cannot hide the field.
+        try:
+            raw = Path(f"/proc/{pid}/stat").read_bytes()
+        except OSError:
+            return None
+        text = raw.decode("utf-8", "replace")
+        try:
+            return text.rsplit(")", 1)[1].split()[0]
+        except (IndexError, ValueError):
+            return None
+
+    proc = subprocess.Popen(
+        ["bash", "-c", '"$1" 30 & wait', "bash", os.fsdecode(link)],
+        start_new_session=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    tree = {proc.pid}
+    try:
+        deadline = time.monotonic() + 2
+        child = []
+        while time.monotonic() < deadline:
+            child = []
+            for pid in _pids_naming(str(tmp_path)):
+                if pid == proc.pid:
+                    continue
+                try:
+                    raw = Path(f"/proc/{pid}/stat").read_bytes()
+                except OSError:
+                    continue
+                if b"\xff" in raw:
+                    child.append(pid)
+            if child:
+                break
+            time.sleep(0.02)
+        assert child, "child whose name contains the bad byte did not start"
+        tree.update(child)
+        _stop_tree(proc.pid)
+        deadline = time.monotonic() + 5
+        left = _pids_naming(str(tmp_path))
+        while left and time.monotonic() < deadline:
+            time.sleep(0.05)
+            left = _pids_naming(str(tmp_path))
+        assert not left
+        for pid in tree:
+            assert state(pid) != "T"
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        for pid in tree:
+            if pid > 1 and pid != os.getpid():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass

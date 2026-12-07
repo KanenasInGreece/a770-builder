@@ -71,6 +71,10 @@
 - The `strata` recipe has had one build from its public sources. The `vllm-exl3` and `sglang` recipes have not. The observation and its limits are under Engine recipes on the running page.
 - The `local-build.sh` usage lines include `--sycl-target`.
 
+### Tests
+
+- The test suite no longer leaves the runner, its watch and their helpers behind and now fails if one survives a test. The stop-run selftest waits until the new process's command line is visible before it asks whether the pid is a run. The worker-group tests wait up to 30 s on their conditions.
+
 ## 0.6.12
 
 **Engine recipes, row identity, and one remeasured profile.** This release adds `local-build.sh` commands that list, build and update six engine recipes, and registry rows that can name their weights, the engine build that measured them, and a short allow-list of container settings. The running, security, prerequisites, catalogue and profile pages describe those commands and fields. The shipped Inkling 2 Mini profile is now the llama.cpp b12855 measurement.

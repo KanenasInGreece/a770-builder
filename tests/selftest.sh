@@ -1067,22 +1067,38 @@ out=$( ( _iso; unset A770B_GPU_MATCH; export A770B_CARD=b70 A770B_VRAM_CAP_GIB=2
   && echo "ok   cards: A770B_CARD + config/cards.json injects inputs, doctor reports no MISSING for them" \
   || { echo "FAIL cards: doctor reported MISSING for card inputs with A770B_CARD=b70"; printf '%s\n' "$out" | tail -20; fail=1; }
 # the stop-run gate: run_pid_alive is the proof a pid is ours before any signal is sent, proved here without the card
+# $! is the forked shell until exec. Wait until its command line shows the program the gate has to see.
+wait_for_cmdline() {
+  local pid=$1 need=$2 n=0 line
+  while [ "$n" -lt 100 ]; do
+    [ -r "/proc/$pid/cmdline" ] || return 0
+    line=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+    case "$line" in
+      *"$need"*) return 0 ;;
+    esac
+    n=$((n + 1))
+    sleep 0.1
+  done
+}
 RUNPID="$A770B_DATA/logs/run.pid"
 rm -f "$RUNPID"
 pid=$(run_pid_alive "$RUNPID" 2>/dev/null); rc=$?
 if [ "$rc" != 0 ] && [ -z "$pid" ]; then echo "ok   gate: no pidfile, no pid"; else echo "FAIL gate: a missing pidfile did not refuse cleanly (rc=$rc pid='$pid')"; fail=1; fi
 sleep 30 & sp=$!
 printf '%s\n' "$sp" > "$RUNPID"
+wait_for_cmdline "$sp" "sleep"
 pid=$(run_pid_alive "$RUNPID" 2>/dev/null)
 if [ -z "$pid" ]; then echo "ok   gate: a foreign pid is refused"; else echo "FAIL gate: a foreign (sleep) pid was accepted"; fail=1; fi
 kill "$sp" 2>/dev/null
 timeout 30 bash -c 'sleep 30' & tp=$!
 printf '%s\n' "$tp" > "$RUNPID"
+wait_for_cmdline "$tp" "timeout"
 pid=$(run_pid_alive "$RUNPID" 2>/dev/null)
 if [ -z "$pid" ]; then echo "ok   gate: a timeout that is not a run is refused"; else echo "FAIL gate: a timeout not naming sandbox_run.sh or opencode run was accepted"; fail=1; fi
 kill "$tp" 2>/dev/null
 timeout 30 bash -c 'true sandbox_run.sh; sleep 30' & rp=$!
 printf '%s\n' "$rp" > "$RUNPID"
+wait_for_cmdline "$rp" "sandbox_run.sh"
 pid=$(run_pid_alive "$RUNPID" 2>/dev/null)
 if [ "$pid" = "$rp" ] && bash "$here/skills/local-build/scripts/local-build.sh" stop-run >/dev/null 2>&1; then
   for _ in $(seq 1 5); do kill -0 "$rp" 2>/dev/null || break; sleep 1; done
