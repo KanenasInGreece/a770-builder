@@ -634,34 +634,12 @@ def _row_for_pci(rows: dict, pci: str) -> str | None:
 
 def _propose_sentence() -> str:
     """The one next step cards.py prints for a PCI id it does not know."""
-    text = cards._unverified_message({"unverified": ["0000:ff:00.0"]}, [], None)
+    text = cards._unverified_message({"unverified": ["0000:ff:00.0"]}, None, None)
     mark = "Next: python3 harness/cards.py propose"
     start = text.find(mark)
     if start < 0:
         return ""
     return text[start:].strip()
-
-
-def _set_card_line(card_id: str, bdf: str, role: str) -> str:
-    """Same shape as the detector's line for a row it already knows."""
-    if role != "builder":
-        return f"Next: set A770B_CARD={card_id} for {bdf} and A770B_CARD_ROLE=builder."
-    return f"Next: set A770B_CARD={card_id} for {bdf}."
-
-
-def _drop_propose(message: str) -> str:
-    mark = "Next: python3 harness/cards.py propose"
-    start = message.find(mark)
-    if start < 0:
-        return message
-    return message[:start].rstrip()
-
-
-def _card_role(rows: dict, card_id: str) -> str:
-    row = rows.get(card_id)
-    if isinstance(row, dict):
-        return str(row.get("role") or "builder")
-    return "builder"
 
 
 def _expand_env_vars(
@@ -827,6 +805,7 @@ def _card(project: str, files: list[dict[str, str]]) -> dict:
             verified_unknown = True
             if bdf:
                 unmatched.append(bdf)
+    unverified_unknown = False
     for bdf in found.get("unverified") or []:
         pci = _pci_id(root, bdf)
         card_id = _row_for_pci(rows, pci) if pci else None
@@ -839,6 +818,7 @@ def _card(project: str, files: list[dict[str, str]]) -> dict:
                 "size_unverified": True,
             })
         else:
+            unverified_unknown = True
             unmatched.append(bdf)
     dri = _dri(os.environ.get(_DRI) or "/dev/dri")
     gap = None
@@ -846,23 +826,19 @@ def _card(project: str, files: list[dict[str, str]]) -> dict:
         gap = "no discrete Arc card row matches " + ", ".join(unmatched) + "."
     elif not matches:
         gap = f"no discrete Arc card under {pci_root}."
+    effective_card = _env_or_file("A770B_CARD", files, "") or ""
+    effective_role = _env_or_file("A770B_CARD_ROLE", files, "") or ""
     next_line = None
-    unverified_unknown = False
     if found.get("unverified"):
-        message = cards._unverified_message(found, [], pci_root)
-        local_lines = []
-        for bdf in found.get("unverified") or []:
-            pci = _pci_id(root, bdf)
-            card_id = _row_for_pci(rows, pci) if pci else None
-            if card_id and card_id not in shipped_ids:
-                local_lines.append(_set_card_line(card_id, bdf, _card_role(rows, card_id)))
-            elif not card_id:
-                unverified_unknown = True
-        # The detector reads shipped rows only. A local row still gets its set line.
-        if not unverified_unknown:
-            message = _drop_propose(message)
-        if local_lines:
-            message = (message + " " + " ".join(local_lines)).strip()
+        message = cards._unverified_message(
+            found,
+            None,
+            pci_root,
+            nvtop_note="setup did not read nvtop.",
+            cards_map=rows if overlay_error is None else None,
+            selected_card=effective_card,
+            selected_role=effective_role,
+        )
         next_line = message or None
     if verified_unknown and not unverified_unknown:
         propose = _propose_sentence()
@@ -1086,12 +1062,27 @@ def _path_rows(value: str | None) -> list[dict]:
     return rows
 
 
+def _edit_target_for(
+    key: str,
+    user_path: Path,
+    mode_files: list[tuple[Path, bool, dict[str, str]]],
+) -> Path:
+    """Return the per-mode file when it sets key empty (shadowing user_path), else user_path."""
+    blocker: Path | None = None
+    for path, _ex, vals in mode_files:
+        if key in vals:
+            blocker = path if vals[key] == "" else None
+    return blocker if blocker is not None else user_path
+
+
 def _install(
     user_exists: bool,
     user_values: dict[str, str],
     project_exists: bool,
     project_values: dict[str, str],
     per_mode_files: list[tuple[Path, bool, dict[str, str]]] | None = None,
+    *,
+    user_path: Path | None = None,
 ) -> tuple[str, str]:
     existing_dicts: list[dict[str, str]] = []
     if project_exists:
@@ -1103,14 +1094,18 @@ def _install(
             existing_dicts.append(vals)
     if not existing_dicts:
         return "NEW", "setup --apply --yes will write A770B_SWITCH=ask on a new install"
-    eff_switch = ""
-    for vals in existing_dicts:
-        if "A770B_SWITCH" in vals:
-            eff_switch = vals["A770B_SWITCH"]
+    eff_switch = _env_or_file("A770B_SWITCH", existing_dicts, "") or ""
     if not eff_switch:
+        switch_target = (
+            _edit_target_for("A770B_SWITCH", user_path, per_mode_files or [])
+            if user_path is not None
+            else Path(_config_home()) / "a770-builder" / "builder.env"
+        )
         return (
             "UPGRADED",
-            "setup --apply --yes will not write A770B_SWITCH=ask over an upgraded host",
+            "A770B_SWITCH is not set, so a different loaded model is replaced without asking; "
+            "setup --apply --yes will not write A770B_SWITCH=ask over an upgraded host "
+            f"(a new user can add A770B_SWITCH=ask to {switch_target})",
         )
     return (
         "UPGRADED",
@@ -1233,11 +1228,15 @@ def plan_builder_env_changes(
     }
 
 
-def _actions(install: str, choices: dict, opencode_selected: bool, env_plan: dict) -> list[dict]:
-    if choices["engines_preselected"]:
-        chosen = ", ".join(choices["engines"]) or "none"
-    else:
-        chosen = "none chosen; no engine is preselected"
+def _actions(
+    install: str,
+    choices: dict,
+    opencode_selected: bool,
+    env_plan: dict,
+    *,
+    compose_plan: dict,
+    engine_plan: dict,
+) -> list[dict]:
     write_items = [
         "A770B_SWITCH=ask" if key == "A770B_SWITCH" else key
         for key, _val in env_plan["added_pairs"]
@@ -1259,17 +1258,53 @@ def _actions(install: str, choices: dict, opencode_selected: bool, env_plan: dic
         step1_text = f"keep builder.env unchanged ({'; '.join(notes)})"
     else:
         step1_text = "keep builder.env unchanged"
+
+    if not choices["engines_preselected"]:
+        step2_text = "skip compose env files (no engines chosen)"
+    elif not compose_plan["needed"]:
+        step2_text = "skip compose env files (chosen engines use no compose env file)"
+    else:
+        c_parts: list[str] = []
+        if compose_plan["to_create"]:
+            create_text = "create " + ", ".join(compose_plan["to_create"])
+            if compose_plan["needs_by_path"]:
+                create_text += " and the vLLM by-path directory"
+            c_parts.append(create_text)
+        if compose_plan["existing"]:
+            c_parts.append("keep existing " + ", ".join(compose_plan["existing"]))
+            if compose_plan["needs_by_path"] and not compose_plan["to_create"]:
+                c_parts.append("configure the vLLM by-path directory")
+        step2_text = "; ".join(c_parts)
+
+    if not choices["engines_preselected"]:
+        step3_text = (
+            "skip engines (none chosen; no engine is preselected). "
+            "Images are built on this host from public bases; this project publishes no images"
+        )
+    else:
+        e_parts: list[str] = []
+        if engine_plan["to_build"]:
+            e_parts.append("build or pull " + ", ".join(engine_plan["to_build"]))
+        if engine_plan["kept"]:
+            e_parts.append(
+                "keep existing " + ", ".join(engine_plan["kept"]) + " from engines.lock.json"
+            )
+        if engine_plan["byo"]:
+            e_parts.append("leave bring-your-own " + ", ".join(engine_plan["byo"]) + " manual")
+        step3_text = "; ".join(e_parts) if e_parts else "skip engines"
+        if engine_plan["to_build"]:
+            step3_text += (
+                ". Images are built on this host from public bases; "
+                "this project publishes no images"
+            )
+
     opencode = "install OpenCode with local-build.sh setup-opencode --yes"
     if opencode_selected:
         opencode += " (already selected; that command would download nothing)"
     steps = [
         ("writing", step1_text),
-        ("writing", "create the compose env files and the by-path directory"),
-        (
-            "downloading/building",
-            "build or pull the chosen engines (" + chosen + "). "
-            "Images are built on this host from public bases; this project publishes no images",
-        ),
+        ("writing", step2_text),
+        ("downloading/building", step3_text),
         ("downloading/building", opencode),
         ("downloading/building", "warm the cache with bash harness/warm_cache.sh"),
         ("writing", "write the manifest"),
@@ -1338,7 +1373,12 @@ def build_plan(parsed: dict) -> dict:
         seat_raw = _env_or_file("A770B_SEAT", files, os.path.join(data, "seat") if data else None)
         seat = _expand_env_vars(seat_raw, data) if seat_raw else None
     install, switch = _install(
-        user_exists, user_values, project_exists, project_values, per_mode_files
+        user_exists or os.path.lexists(user_path),
+        user_values,
+        project_exists or os.path.lexists(project_path),
+        project_values,
+        per_mode_files,
+        user_path=user_path,
     )
     recipes, catalog_error = _catalog_recipes()
     if parsed["engines_preselected"]:
@@ -1382,6 +1422,21 @@ def build_plan(parsed: dict) -> dict:
         project_values=project_values,
         per_mode_files=per_mode_files,
     )
+    import setup_apply
+
+    compose_plan = setup_apply.plan_compose_actions(
+        parsed["engines_preselected"],
+        engine_names,
+        recipes,
+        project,
+        data,
+    )
+    engine_plan = setup_apply.plan_engine_actions(
+        parsed["engines_preselected"],
+        engine_names,
+        recipes,
+        data,
+    )
     actions = _actions(
         install,
         {
@@ -1390,6 +1445,8 @@ def build_plan(parsed: dict) -> dict:
         },
         opencode["state"].startswith("OpenCode 1 is already selected"),
         env_plan,
+        compose_plan=compose_plan,
+        engine_plan=engine_plan,
     )
     choices_out = {
         key: value for key, value in choices.items()

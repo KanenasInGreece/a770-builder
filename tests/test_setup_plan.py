@@ -755,3 +755,173 @@ def test_project_path_accepts_three_quote_forms(tmp_path):
         assert "~/proj" not in reported
         assert "'~/proj'" not in reported
         assert '"~/proj"' not in reported
+
+
+def test_unverified_card_says_setup_did_not_read_nvtop(tmp_path):
+    layout = _layout(tmp_path, tools=True)
+    cards_map = json.loads((ROOT / "config" / "cards.json").read_text(encoding="utf-8"))["cards"]
+    builder_id, builder_row = next(
+        (cid, row) for cid, row in cards_map.items() if row.get("role", "builder") == "builder"
+    )
+    vendor, device = builder_row["pci"].split(":")
+    _pci_device(layout["pci"], "0000:03:00.0", vendor, device, vram=None)
+    result = _run(layout, [])
+    assert result.returncode == 0, result.stderr
+    assert "setup did not read nvtop" in result.stdout
+    assert "nvtop supplied no rows" not in result.stdout
+    assert f"Next: set A770B_CARD={builder_id} for 0000:03:00.0." in result.stdout
+    _assert_calls(layout)
+
+
+def test_two_unverified_cards_advise_only_builder_and_skip_when_already_set(tmp_path):
+    cards_map = json.loads((ROOT / "config" / "cards.json").read_text(encoding="utf-8"))["cards"]
+    builder_id, builder_row = next(
+        (cid, row) for cid, row in cards_map.items() if row.get("role", "builder") == "builder"
+    )
+    encoder_id, encoder_row = next(
+        (cid, row) for cid, row in cards_map.items() if row.get("role", "builder") != "builder"
+    )
+
+    layout = _layout(tmp_path / "both", tools=True)
+    b_vendor, b_device = builder_row["pci"].split(":")
+    e_vendor, e_device = encoder_row["pci"].split(":")
+    builder_bdf = "0000:03:00.0"
+    encoder_bdf = "0000:05:00.0"
+    _pci_device(layout["pci"], builder_bdf, b_vendor, b_device, vram=None)
+    _pci_device(layout["pci"], encoder_bdf, e_vendor, e_device, vram=None)
+
+    res_unset = _run(layout, [])
+    assert res_unset.returncode == 0, res_unset.stderr
+    assert f"Next: set A770B_CARD={builder_id} for {builder_bdf}." in res_unset.stdout
+    assert res_unset.stdout.count("set A770B_CARD=") == 1
+    assert f"set A770B_CARD={encoder_id}" not in res_unset.stdout
+    assert "A770B_CARD_ROLE=builder" not in res_unset.stdout
+    assert f"{encoder_id} at {encoder_bdf}" in res_unset.stdout
+    assert "not a builder card" in res_unset.stdout
+
+    env_file = layout["xdg"] / "a770-builder" / "builder.env"
+    env_file.write_text(f"A770B_CARD={builder_id}\n", encoding="utf-8")
+    res_set = _run(layout, [])
+    assert res_set.returncode == 0, res_set.stderr
+    assert "set A770B_CARD=" not in res_set.stdout
+    assert f"A770B_CARD: set to {builder_id} (known row)" in res_set.stdout
+
+    env_file.write_text(f"A770B_CARD={encoder_id}\n", encoding="utf-8")
+    res_wrong = _run(layout, [])
+    assert res_wrong.returncode == 0, res_wrong.stderr
+    assert f"Next: set A770B_CARD={builder_id} for {builder_bdf}." in res_wrong.stdout
+    assert f"set A770B_CARD={encoder_id}" not in res_wrong.stdout
+    assert "A770B_CARD_ROLE=builder" not in res_wrong.stdout
+    assert f"{encoder_id} at {encoder_bdf}" in res_wrong.stdout
+    assert "not a builder card" in res_wrong.stdout
+
+    lay_enc = _layout(tmp_path / "enc-only", tools=True)
+    _pci_device(lay_enc["pci"], encoder_bdf, e_vendor, e_device, vram=None)
+    res_enc_unset = _run(lay_enc, [])
+    assert res_enc_unset.returncode == 0, res_enc_unset.stderr
+    assert (
+        f"Next: set A770B_CARD={encoder_id} for {encoder_bdf} and A770B_CARD_ROLE=builder."
+        in res_enc_unset.stdout
+    )
+    enc_env = lay_enc["xdg"] / "a770-builder" / "builder.env"
+    enc_env.write_text(f"A770B_CARD={encoder_id}\n", encoding="utf-8")
+    res_enc_set = _run(lay_enc, [])
+    assert res_enc_set.returncode == 0, res_enc_set.stderr
+    assert "set A770B_CARD=" not in res_enc_set.stdout
+    assert "Next: set A770B_CARD_ROLE=builder." in res_enc_set.stdout
+
+    enc_env.write_text(
+        f"A770B_CARD={encoder_id}\n"
+        "A770B_CARD_ROLE=builder\n",
+        encoding="utf-8",
+    )
+    res_enc_role_set = _run(lay_enc, [])
+    assert res_enc_role_set.returncode == 0, res_enc_role_set.stderr
+    assert "set A770B_CARD=" not in res_enc_role_set.stdout
+    assert "A770B_CARD_ROLE=builder" not in res_enc_role_set.stdout
+
+
+def test_upgraded_host_without_switch_explains_default_and_names_builder_env(tmp_path):
+    layout = _layout(tmp_path, tools=True)
+    env_file = layout["xdg"] / "a770-builder" / "builder.env"
+    env_file.write_text("A770B_MODELS=/tmp/setup-plan-models\n", encoding="utf-8")
+
+    res1 = _run(layout, ["--plan", "--json"])
+    assert res1.returncode == 0, res1.stderr
+    doc1 = json.loads(res1.stdout)
+    assert doc1["config"]["install"] == "UPGRADED"
+    switch_msg = doc1["config"]["switch"]
+    assert "A770B_SWITCH is not set" in switch_msg
+    assert "replaced without asking" in switch_msg
+    assert "A770B_SWITCH=ask" in switch_msg
+    assert str(env_file) in switch_msg
+
+    env_file.write_text(
+        "A770B_MODELS=/tmp/setup-plan-models\n"
+        "A770B_SWITCH=allow\n",
+        encoding="utf-8",
+    )
+    res2 = _run(layout, ["--plan", "--json"])
+    assert res2.returncode == 0, res2.stderr
+    doc2 = json.loads(res2.stdout)
+    switch_set = doc2["config"]["switch"]
+    assert "A770B_SWITCH is not set" not in switch_set
+    assert "replaced without asking" not in switch_set
+    assert "A770B_SWITCH is already set" in switch_set
+
+
+def test_plan_actions_agree_with_apply_for_compose_env_and_recorded_engines(tmp_path):
+    layout = _layout(tmp_path, tools=True)
+    before = _snapshot(_roots(layout))
+
+    r_none = _run(layout, ["--plan", "--json"])
+    assert r_none.returncode == 0, r_none.stderr
+    actions_none = json.loads(r_none.stdout)["actions"]
+    assert "create" not in actions_none[1]["text"]
+    assert "by-path" not in actions_none[1]["text"]
+    assert "build or pull" not in actions_none[2]["text"]
+
+    r_strata = _run(layout, ["--plan", "--json", "--engines", "strata"])
+    assert r_strata.returncode == 0, r_strata.stderr
+    actions_strata = json.loads(r_strata.stdout)["actions"]
+    assert "create" not in actions_strata[1]["text"]
+    assert "by-path" not in actions_strata[1]["text"]
+    assert "build or pull strata" in actions_strata[2]["text"]
+    assert _snapshot(_roots(layout)) == before
+
+    lock_doc = {
+        "schema": 1,
+        "recipes": {
+            "llama-vulkan": {
+                "active_build": "b12855",
+                "builds": {
+                    "b12855": {
+                        "channel": "latest",
+                        "built_at": "2026-12-07T00:00:00Z",
+                        "ca_refreshed": False,
+                        "image_id": "sha256:" + ("a" * 64),
+                    }
+                },
+            }
+        },
+        "accepted_engines": {},
+        "checks": {},
+    }
+    (layout["data"] / "engines.lock.json").write_text(json.dumps(lock_doc), encoding="utf-8")
+    after_lock = _snapshot(_roots(layout))
+
+    r_vk = _run(layout, ["--plan", "--json", "--engines", "llama-vulkan"])
+    assert r_vk.returncode == 0, r_vk.stderr
+    actions_vk = json.loads(r_vk.stdout)["actions"]
+    assert "keep existing llama-vulkan=b12855" in actions_vk[2]["text"]
+    assert "build or pull" not in actions_vk[2]["text"]
+
+    r_both = _run(layout, ["--plan", "--json", "--engines", "llama-vulkan,vllm"])
+    assert r_both.returncode == 0, r_both.stderr
+    actions_both = json.loads(r_both.stdout)["actions"]
+    assert "compose/vllm.env" in actions_both[1]["text"]
+    assert "by-path" in actions_both[1]["text"]
+    assert "build or pull vllm" in actions_both[2]["text"]
+    assert "keep existing llama-vulkan=b12855" in actions_both[2]["text"]
+    assert "build or pull llama-vulkan" not in actions_both[2]["text"]
+    assert _snapshot(_roots(layout)) == after_lock

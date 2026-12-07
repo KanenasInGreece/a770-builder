@@ -43,6 +43,18 @@ _BACKEND_COMPOSE_ENV: dict[str, tuple[str, str, str] | None] = {
 }
 
 _ENV_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_BY_PATH_NODE_RES = {
+    "card": re.compile(
+        r"^pci-[0-9a-fA-F]{4,}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]-card$"
+    ),
+    "render": re.compile(
+        r"^pci-[0-9a-fA-F]{4,}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]-render$"
+    ),
+}
+_DRM_NODE_RES = {
+    "card": re.compile(r"^card\d+$"),
+    "render": re.compile(r"^renderD\d+$"),
+}
 
 
 class ManifestError(Exception):
@@ -410,17 +422,157 @@ def _effective_val(
     return setup_plan._env_or_file(name, [project_values, user_values, *(per_mode_dicts or [])], "") or ""
 
 
-def _edit_target_for(
-    key: str,
-    user_path: Path,
-    mode_files: list[tuple[Path, bool, dict[str, str]]],
-) -> Path:
-    """Return the per-mode file when it sets key empty (shadowing user_path), else user_path."""
-    blocker: Path | None = None
-    for path, _ex, vals in mode_files:
-        if key in vals:
-            blocker = path if vals[key] == "" else None
-    return blocker if blocker is not None else user_path
+_edit_target_for = setup_plan._edit_target_for
+
+
+def _is_by_path_drm_node(value: str, kind: str) -> bool:
+    """True when value is an absolute .../by-path/pci-<bdf>-<kind> path."""
+    if not value or not os.path.isabs(value):
+        return False
+    p = Path(value)
+    pattern = _BY_PATH_NODE_RES.get(kind)
+    return pattern is not None and p.parent.name == "by-path" and pattern.fullmatch(p.name) is not None
+
+
+def _is_drm_device_node(value: str, kind: str) -> bool:
+    """True when value is an absolute .../card<N> or .../renderD<N> path."""
+    if not value or not os.path.isabs(value):
+        return False
+    p = Path(value)
+    pattern = _DRM_NODE_RES.get(kind)
+    return pattern is not None and p.parent != Path("/") and pattern.fullmatch(p.name) is not None
+
+
+def _resolve_drm_device_node(link: Path | None, kind: str) -> str | None:
+    """Resolve a by-path DRM symlink to an existing .../card<N> or .../renderD<N> path."""
+    if link is None:
+        return None
+    resolved = os.path.realpath(str(link))
+    if not os.path.exists(resolved) or not _is_drm_device_node(resolved, kind):
+        return None
+    return resolved
+
+
+def _compose_env_card_mismatches(
+    dest: Path,
+    backend: str,
+    eff_card: str,
+    card_link: Path | None,
+    render_link: Path | None,
+) -> list[tuple[str, str, str]]:
+    """Return (var, current, expected) for kept compose env card lines differing from eff_card."""
+    if not eff_card:
+        return []
+    checks: list[tuple[str, str | None, str, bool]] = [
+        ("A770B_DRM_CARD", str(card_link) if card_link is not None else None, "card", True),
+        ("A770B_DRM_RENDER", str(render_link) if render_link is not None else None, "render", True),
+    ]
+    if backend == "sglang":
+        checks.extend(
+            [
+                ("A770B_SGLANG_CARD_NODE", _resolve_drm_device_node(card_link, "card"), "card", False),
+                ("A770B_SGLANG_RENDER_NODE", _resolve_drm_device_node(render_link, "render"), "render", False),
+            ]
+        )
+    mismatches: list[tuple[str, str, str]] = []
+    for var, expected, kind, is_by_path in checks:
+        if expected is None:
+            continue
+        current = engine_state.read_compose_env_var(dest, var).strip()
+        matches_shape = (
+            _is_by_path_drm_node(current, kind)
+            if is_by_path
+            else _is_drm_device_node(current, kind)
+        )
+        if matches_shape and os.path.normpath(current) != os.path.normpath(expected):
+            mismatches.append((var, current, expected))
+    return mismatches
+
+
+def compose_env_targets(
+    engines: list[str],
+    recipes: dict[str, dict[str, Any]],
+) -> list[tuple[str, str, str, str]]:
+    """Return deduplicated (env_rel, ex_rel, image_var, backend) for chosen engines."""
+    targets: list[tuple[str, str, str, str]] = []
+    seen_env: set[str] = set()
+    for name in engines:
+        rec = recipes.get(name) or {}
+        backend = rec.get("backend") or ""
+        mapping = _BACKEND_COMPOSE_ENV.get(backend)
+        if mapping is None:
+            continue
+        env_rel, ex_rel, image_var = mapping
+        if env_rel not in seen_env:
+            seen_env.add(env_rel)
+            targets.append((env_rel, ex_rel, image_var, backend))
+    return targets
+
+
+def _vllm_env_needs_by_path_update(
+    project: str,
+    compose_targets: list[str],
+    managed_files: set[str],
+) -> bool:
+    """True when compose/vllm.env is chosen, setup-managed, and has an empty A770B_BY_PATH_DIR."""
+    vllm_env = Path(project) / "compose" / "vllm.env"
+    if (
+        "compose/vllm.env" not in compose_targets
+        or not os.path.lexists(vllm_env)
+        or str(vllm_env) not in managed_files
+    ):
+        return False
+    if vllm_env.is_file():
+        _vex, _vks, vvals = setup_plan._read_env_keys(vllm_env)
+        if (vvals.get("A770B_BY_PATH_DIR") or "").strip():
+            return False
+    return True
+
+
+def plan_compose_actions(
+    engines_preselected: bool,
+    engines: list[str],
+    recipes: dict[str, dict[str, Any]],
+    project: str,
+    data_dir: str | Path,
+) -> dict[str, Any]:
+    """Compute which compose env files and vLLM by-path work apply would do."""
+    if not engines_preselected:
+        return {
+            "needed": False,
+            "to_create": [],
+            "existing": [],
+            "needs_by_path": False,
+        }
+    targets = compose_env_targets(engines, recipes)
+    if not targets:
+        return {
+            "needed": False,
+            "to_create": [],
+            "existing": [],
+            "needs_by_path": False,
+        }
+    target_rels = [env_rel for env_rel, *_ in targets]
+    to_create = [rel for rel in target_rels if not os.path.lexists(Path(project) / rel)]
+    existing = [rel for rel in target_rels if os.path.lexists(Path(project) / rel)]
+    has_vllm = any(backend == "vllm" for *_, backend in targets)
+    managed_files: set[str] = set()
+    if data_dir and has_vllm and "compose/vllm.env" in existing:
+        try:
+            manifest = read_manifest(_canonical_data_dir(Path(data_dir)) / MANIFEST_NAME)
+        except (ManifestError, OSError):
+            manifest = None
+        managed_files = set((manifest or {}).get("files") or [])
+    needs_by_path = has_vllm and (
+        "compose/vllm.env" in to_create
+        or _vllm_env_needs_by_path_update(project, target_rels, managed_files)
+    )
+    return {
+        "needed": True,
+        "to_create": to_create,
+        "existing": existing,
+        "needs_by_path": needs_by_path,
+    }
 
 
 def _quote_compose_env_value(value: str) -> str | None:
@@ -653,19 +805,12 @@ def _run_preflight(
                     errors.append(f"engines.lock.json error: {exc}")
             need_docker = False
             need_git = False
-            compose_targets: list[str] = []
+            compose_targets = [
+                env_rel for env_rel, *_ in compose_env_targets(parsed["engines"], recipes)
+            ]
             for name in parsed["engines"]:
                 rec = recipes.get(name)
-                if not rec:
-                    continue
-                mapping = _BACKEND_COMPOSE_ENV.get(rec.get("backend") or "")
-                if mapping is not None and mapping[0] not in compose_targets:
-                    compose_targets.append(mapping[0])
-                if (
-                    name not in engine_build.SUPPORTED_BUILD_RECIPES
-                    or rec.get("default_channel") == "byo"
-                    or rec.get("build_mode") == "bring_your_own"
-                ):
+                if not rec or is_byo_recipe(name, rec):
                     continue
                 if rec.get("build_mode") != "host_checkout" and rec.get("image_var") is not None:
                     need_docker = True
@@ -678,15 +823,9 @@ def _run_preflight(
                     not os.path.lexists(Path(project) / rel) for rel in compose_targets
                 )
                 vllm_env = Path(project) / "compose" / "vllm.env"
-                needs_vllm_update = (
-                    "compose/vllm.env" in compose_targets
-                    and os.path.lexists(vllm_env)
-                    and str(vllm_env) in managed_files
+                needs_vllm_update = _vllm_env_needs_by_path_update(
+                    project, compose_targets, managed_files
                 )
-                if needs_vllm_update and vllm_env.is_file():
-                    _vex, _vks, vvals = setup_plan._read_env_keys(vllm_env)
-                    if (vvals.get("A770B_BY_PATH_DIR") or "").strip():
-                        needs_vllm_update = False
                 if needs_compose_write or needs_vllm_update:
                     err = _check_writable_target_dir(compose_dir, "compose directory", reject_symlink_leaf=True)
                     if err:
@@ -824,6 +963,12 @@ def _step_builder_env(
             remaining.append(plan["card"]["next"])
         else:
             remaining.append(f"set A770B_CARD in {card_target} (see config/cards.json)")
+    if not _effective_val("A770B_SWITCH", project_values, updated_user, per_mode_dicts):
+        switch_target = _edit_target_for("A770B_SWITCH", user_path, updated_mode_files)
+        remaining.append(
+            "A770B_SWITCH is not set, so a different loaded model is replaced without asking; "
+            f"a new user can add A770B_SWITCH=ask to {switch_target}"
+        )
 
     eff_data_raw = setup_plan._resolve_data_dir(project_values, updated_user, per_mode_dicts)
     eff_data = eff_data_raw if setup_plan._is_resolved_abs_path(eff_data_raw) else ""
@@ -934,18 +1079,7 @@ def _step_compose_envs(
         }, False, {}
 
     recipes, _err = setup_plan._catalog_recipes()
-    targets: list[tuple[str, str, str, str]] = []
-    seen_env: set[str] = set()
-    for name in parsed["engines"]:
-        rec = recipes.get(name) or {}
-        backend = rec.get("backend") or ""
-        mapping = _BACKEND_COMPOSE_ENV.get(backend)
-        if mapping is None:
-            continue
-        env_rel, ex_rel, image_var = mapping
-        if env_rel not in seen_env:
-            seen_env.add(env_rel)
-            targets.append((env_rel, ex_rel, image_var, backend))
+    targets = compose_env_targets(parsed["engines"], recipes)
 
     if not targets:
         return {
@@ -974,7 +1108,20 @@ def _step_compose_envs(
         dest = Path(project) / env_rel
         example = Path(project) / ex_rel
         if os.path.lexists(dest):
-            kept.append(env_rel)
+            mismatches = _compose_env_card_mismatches(
+                dest, backend, eff_card, card_link, render_link
+            )
+            if mismatches:
+                diff_text = "; ".join(
+                    f"{var} currently {current}, expected {expected}"
+                    for var, current, expected in mismatches
+                )
+                kept.append(f"{env_rel} (configured card {eff_card}: {diff_text})")
+                remaining.append(
+                    f"update {dest} for configured card {eff_card}: {diff_text}"
+                )
+            else:
+                kept.append(env_rel)
             continue
         if host_missing or not example.is_file():
             why = ", ".join(host_missing) if host_missing else f"missing {ex_rel}"
@@ -1076,8 +1223,7 @@ def _step_vllm_by_path(
     """Step 3: create filtered by-path directory for setup-managed vllm.env."""
     recipes, _err = setup_plan._catalog_recipes()
     has_vllm = parsed["engines_preselected"] and any(
-        (recipes.get(name) or {}).get("backend") == "vllm"
-        for name in parsed["engines"]
+        backend == "vllm" for *_, backend in compose_env_targets(parsed["engines"], recipes)
     )
     if not has_vllm:
         return {
@@ -1233,6 +1379,59 @@ def _engine_already_recorded(lock_doc: dict[str, Any] | None, recipe: str, rec: 
     return active
 
 
+def is_byo_recipe(name: str, rec: dict[str, Any]) -> bool:
+    return (
+        name not in engine_build.SUPPORTED_BUILD_RECIPES
+        or rec.get("default_channel") == "byo"
+        or rec.get("build_mode") == "bring_your_own"
+    )
+
+
+def classify_engine_recipe(
+    name: str,
+    rec: dict[str, Any],
+    lock_doc: dict[str, Any] | None,
+) -> tuple[str, str | None]:
+    """Return ('byo', None), ('keep', build_id), or ('build', None) for one chosen recipe."""
+    if is_byo_recipe(name, rec):
+        return "byo", None
+    existing_build = _engine_already_recorded(lock_doc, name, rec)
+    if existing_build is not None:
+        return "keep", existing_build
+    return "build", None
+
+
+def plan_engine_actions(
+    engines_preselected: bool,
+    engines: list[str],
+    recipes: dict[str, dict[str, Any]],
+    data_dir: str | Path,
+) -> dict[str, Any]:
+    """Classify chosen engines using the same rules as _step_engines."""
+    if not engines_preselected:
+        return {"to_build": [], "kept": [], "byo": [], "lock_error": None}
+    lock_doc: dict[str, Any] | None = None
+    lock_error: str | None = None
+    if data_dir:
+        try:
+            lock_doc = engine_state.read_lock(_canonical_data_dir(Path(data_dir)), recipes=recipes)
+        except (engine_state.EngineStateError, OSError) as exc:
+            lock_error = str(exc)
+    to_build: list[str] = []
+    kept: list[str] = []
+    byo: list[str] = []
+    for name in engines:
+        rec = recipes.get(name) or {}
+        action, build_id = classify_engine_recipe(name, rec, lock_doc)
+        if action == "byo":
+            byo.append(name)
+        elif action == "keep" and build_id is not None:
+            kept.append(f"{name}={build_id}")
+        else:
+            to_build.append(name)
+    return {"to_build": to_build, "kept": kept, "byo": byo, "lock_error": lock_error}
+
+
 def _local_build_script(project: str) -> str:
     return str(Path(project) / "skills" / "local-build" / "scripts" / "local-build.sh")
 
@@ -1296,11 +1495,7 @@ def _step_engines(
 
     for name in parsed["engines"]:
         rec = recipes.get(name) or {}
-        if (
-            name not in engine_build.SUPPORTED_BUILD_RECIPES
-            or rec.get("default_channel") == "byo"
-            or rec.get("build_mode") == "bring_your_own"
-        ):
+        if is_byo_recipe(name, rec):
             byo.append(name)
             var = rec.get("image_var") or "A770B_*_IMAGE"
             remaining.append(
@@ -1309,7 +1504,7 @@ def _step_engines(
             continue
 
         lock_doc = engine_state.read_lock(data_dir, recipes=recipes, recipe_hint=name)
-        existing_build = _engine_already_recorded(lock_doc, name, rec)
+        _action, existing_build = classify_engine_recipe(name, rec, lock_doc)
         if existing_build is not None:
             kept.append(f"{name}={existing_build}")
             if name == "strata":
