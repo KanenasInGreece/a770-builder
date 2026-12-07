@@ -52,6 +52,27 @@ This page covers installing, configuring and operating the `local-build` skill d
 
    Or copy `skills/local-build/` into the agent's skill directory. `scripts/local-build.sh` finds the project from `A770B_PROJECT` in the environment, then the checkout it runs from, then `A770B_PROJECT=` in `${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env`, then `$HOME/local-ai/A770_Builder`. `skills/local-build/CONSTITUTION_SNIPPET.md` is an optional standing-rule block for an orchestrating agent; `python3 harness/profiles.py render --installed --card <card> --mode <mode>` prints the installed card's one-line summary to place between its `local-build:installed` markers.
 
+## Setup plan
+
+`local-build.sh setup` is the first look at a machine that has just cloned the project. It prints what the seat needs and changes nothing: it does not install a package, download a model, build an image or write a file. `setup --plan` prints the same plan. A missing tool, or a host with no discrete card, is part of that plan, and the command exits 0. A bad flag exits 2 and names the flag.
+
+The plan names the distribution and its version, the kernel, and whether the process is root. It names the card row whose PCI id matches a discrete device, including a device whose VRAM size was not verified and a row that exists only in `cards.local.json`. That device is marked size unverified and gets the same next line as `cards.py detect`: set `A770B_CARD` for that address. A PCI address that no shipped or local row matches is named, and its one next line is the `cards.py propose` line. The plan says whether `A770B_CARD` is set to an id, or not set, and whether that id is a known row. It lists the DRM card and render nodes under `/dev/dri` and the `render` and `video` group ids. Each host tool is present, with the version a query reported, or missing. `socat -V` is read from the first line that carries a version. `uv` must be 0.13.4 or newer.
+
+It reads the per-user builder.env, the project's `config/builder.env`, `engines.lock.json` under the data directory, the seat path and the model directories. It says which of those exist and which keys are set, and it does not print a stored token or key. A builder.env that exists and does not set `A770B_SWITCH` is an upgraded host: a later apply will not write `A770B_SWITCH=ask` over it. A machine with no builder.env is a new install, and a later apply will write that key. This command only prints which of the two it would be.
+
+There is no default engine. With no `--engines` the plan lists every recipe in `config/engines.json` and selects none. `--engines` names the ones a later apply would build or pull. The engines header is printed once. Each recipe includes what `engine build --plan` and `engine list` already print, indented under that recipe. A size the catalog does not state is `size: not known`. The project publishes no images. Images are built on the host from public bases.
+
+Profiled models are suggestions. The plan prints `local-build.sh models` and `local-build.sh fetch <profile>` and does not download. OpenCode reuses the check behind `setup-opencode` without `--yes`: the pinned download, and the one install command `local-build.sh setup-opencode --yes`.
+
+Package lines are text. A Fedora-family host gets one `sudo dnf install` line for the missing tools. A Debian-family host gets one `sudo apt install` line, and one line that Docker's apt repository must be added first, the wording in `docs/src/prerequisites.md`. A RHEL-like id, including Oracle Linux, read from `ID` and `ID_LIKE`, gets the package names only and does not list `moby-engine`. Any other distribution gets the package names only. Both add one line that the package names shown are Fedora's and may differ on this distribution. `uv` is not one of those packages. When it is missing or older than the floor in `harness/env.sh`, the next line points at the uv installation page named in `docs/src/prerequisites.md`. The plan says the lines are printed and never executed. A numbered list says what `setup --apply --yes` would write and what it would download or build. `A770B_MODELS`, `A770B_MODEL_STORE`, `A770B_DOWNLOAD_DIR`, `A770B_REFUSE` and `A770B_SEAT` are in that list only when the command was given the flag that sets them. That apply command is not in this release. The last line says nothing was changed.
+
+```bash
+bash <skill-dir>/scripts/local-build.sh setup
+bash <skill-dir>/scripts/local-build.sh setup --plan --json
+```
+
+`--json` prints one object whose keys are `host`, `tools`, `card`, `config`, `engines`, `models`, `opencode`, `choices`, `actions` and `package_commands`. `--models`, `--store` and `--refuse` take colon-separated absolute paths, the same shape as the model directory lists. `--download-dir` and `--seat-repo` take one absolute path. `--engines` takes recipe names from `config/engines.json`.
+
 ## First checks
 
 ```bash
@@ -88,6 +109,7 @@ Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is
 | `fetch <profile> [--yes]` | Prints the size, licence, destination and free space. Without `--yes` that plan is all it does, and it exits `2`. It downloads only with `--yes`. |
 | `swap in <profile\|name>` · `swap out <name> --yes` | Copies storage into the working directory when there is room. Removes the working copy only with `--yes`, and only when a different storage copy matches. |
 | `reset [<seat>]` | Removes tracked, untracked and ignored changes in the seat (default `A770B_SEAT`), keeping the brief copy; the exception is on [security.html](security.html#after-the-model-has-finished). |
+| `setup [--plan] [--apply] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]` | Prints the read-only plan in [Setup plan](#setup-plan). Exits 0 when a plan was printed. `setup --apply` exits 2 and creates nothing. |
 | `version` | Prints the skill's and checkout's versions; warns when they differ. |
 | `check-update` | Asks `A770B_UPDATE_URL` once for a newer release: exit `0` current, `1` newer, `2` offline. |
 

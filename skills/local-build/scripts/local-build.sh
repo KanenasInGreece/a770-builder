@@ -17,6 +17,8 @@
 #   report [--json]   this host's card and mode, which engines are usable here, and which profiles can run now
 #                     (reads local files and runs docker image inspect only; starts, writes and downloads nothing)
 #   check-update      ask GitHub for the latest release and compare it with this copy (on demand only)
+#   setup [--plan] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]
+#   setup prints a plan and changes nothing. setup --apply is not in this release, and setup never runs sudo.
 #   setup-opencode [--yes]   install pinned OpenCode 1.19.6. Without --yes it prints the download and does nothing.
 #   A run does not download OpenCode. check-update and setup-opencode --yes are the calls that fetch.
 # The installed copy finds the project through A770B_PROJECT: the environment, then
@@ -45,13 +47,31 @@ case "${XDG_CONFIG_HOME:-}" in
     ;;
 esac
 _cfg="${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/builder.env"
+# One matching quote pair, then a leading ~. The file is not sourced, so a
+# single-quoted, double-quoted or bare value is still a path.
+_unquote_project() {
+  local raw="$1"
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  case "$raw" in
+    \"*\") raw="${raw#\"}"; raw="${raw%\"}" ;;
+    \'*\') raw="${raw#\'}"; raw="${raw%\'}" ;;
+  esac
+  case "$raw" in
+    \~) raw="$HOME" ;;
+    \~/*) raw="$HOME/${raw#\~/}" ;;
+  esac
+  printf '%s\n' "$raw"
+}
 # The project this copy belongs to, in order: the environment; THIS script's own checkout when it sits inside one
 # (so running a branch's copy tests that branch — an installed skill copy is not inside a checkout and skips this);
 # builder.env; the default. An explicit A770B_PROJECT always wins.
 if [ -z "${A770B_PROJECT:-}" ]; then
   _self="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd || true)"
   if [ -n "$_self" ] && [ -r "$_self/harness/env.sh" ]; then A770B_PROJECT="$_self"
-  elif [ -f "$_cfg" ]; then A770B_PROJECT=$(sed -nE 's/^[[:space:]]*A770B_PROJECT=([^#]*).*/\1/p' "$_cfg" | tail -1 | tr -d '"' | sed "s#^~#$HOME#")
+  elif [ -f "$_cfg" ]; then
+    _raw=$(sed -nE 's/^[[:space:]]*A770B_PROJECT=([^#]*).*/\1/p' "$_cfg" | tail -1)
+    A770B_PROJECT=$(_unquote_project "$_raw")
   fi
 fi
 A770B_PROJECT="${A770B_PROJECT:-$HOME/local-ai/A770_Builder}"; export A770B_PROJECT
@@ -98,24 +118,38 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in version|--version|-V) version; exit 0;; check-update) check_update; exit $?;; esac
 fi
 [ -r "$A770B_PROJECT/harness/env.sh" ] || die "project not found at $A770B_PROJECT (set A770B_PROJECT in $_cfg or the environment)"
-# qualify refuses a symlinked data directory; env.sh must not create through it first.
-[ "${1:-}" != qualify ] || export A770B_DEFER_DATA_DIRS=1
-# report changes nothing: no data directories, and no bytecode cache from the python the loaders run.
-[ "${1:-}" != report ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
-# models is a listing: it does not create data directories or a hash cache.
-[ "${1:-}" != models ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
-# menu lists rows and reads a server that is already up. It does not create data directories.
-[ "${1:-}" != menu ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
-# engine defers data directory creation so read-only list/--plan/refused calls create nothing.
-[ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
-. "$A770B_PROJECT/harness/env.sh" || { [ "${1:-}" = "doctor" ] || exit 2; }; . "$A770B_PROJECT/harness/guard.sh"
+# setup does not source env.sh. That file refuses a missing uv and creates data directories.
+# A missing tool stays a line in the plan. The plan writes nothing.
+if [ "${1:-}" = setup ]; then
+  export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+  # PIDF below needs a shell value. Do not export that default: builder.env
+  # still supplies A770B_DATA to the plan when the environment did not.
+  if [ -z "${A770B_DATA:-}" ]; then
+    A770B_DATA="$HOME/local-ai"
+  fi
+  : "${A770B_SERVE_SCRIPT:=$A770B_PROJECT/harness/serve_compose.sh}"
+  export A770B_SERVE_SCRIPT
+else
+  # qualify refuses a symlinked data directory; env.sh must not create through it first.
+  [ "${1:-}" != qualify ] || export A770B_DEFER_DATA_DIRS=1
+  # report changes nothing: no data directories, and no bytecode cache from the python the loaders run.
+  [ "${1:-}" != report ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+  # models is a listing: it does not create data directories or a hash cache.
+  [ "${1:-}" != models ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+  # menu lists rows and reads a server that is already up. It does not create data directories.
+  [ "${1:-}" != menu ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+  # engine defers data directory creation so read-only list/--plan/refused calls create nothing.
+  [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+  . "$A770B_PROJECT/harness/env.sh" || { [ "${1:-}" = "doctor" ] || exit 2; }
+fi
+. "$A770B_PROJECT/harness/guard.sh"
 # These are this script's own. An inherited value, including one a qualify job exported, does not open the fence.
 unset A770B_REPLACE A770B_SWITCH_ROLLBACK A770B_LIVE_PROFILE A770B_LIVE_CARD A770B_LIVE_BACKEND A770B_LIVE_MODE
 # shellcheck disable=SC1091
 . "$A770B_PROJECT/harness/serve_envelope.sh"
 # shellcheck source=profile_engine.sh
 . "$(dirname "${BASH_SOURCE[0]}")/profile_engine.sh"
-if [ "${1:-}" = "doctor" ]; then
+if [ "${1:-}" = "doctor" ] || [ "${1:-}" = "setup" ]; then
   SERVE="${SERVE:-${A770B_SERVE_SCRIPT:-$A770B_PROJECT/harness/serve_compose.sh}}"
 else
   SERVE="${SERVE:-${A770B_SERVE_SCRIPT:?the project at $A770B_PROJECT has no A770B_SERVE_SCRIPT in its env.sh — that checkout predates A770B_SERVE; run this copy from its own checkout or set A770B_PROJECT to it}}"
@@ -1457,6 +1491,42 @@ _model_transfer() {
   HOME="${HOME-}" \
   exec python3 -B "$A770B_PROJECT/harness/model_transfer.py" "$@"
 }
+# Remove path only when it is a real directory under root. A symlink is left alone.
+_setup_probe_drop_under() {
+  local path="$1" root="$2"
+  [ -n "$path" ] && [ -n "$root" ] || return 0
+  [ -d "$path" ] && [ ! -L "$path" ] || return 0
+  case "$path" in
+    *"/../"*|*/..|../*|..) return 0 ;;
+  esac
+  case "$path" in
+    "$root"/*) rm -rf -- "$path" ;;
+  esac
+}
+# OpenCode creates config, data, cache and state directories when it runs.
+# The plan's probe points those at a throwaway directory. This removes it.
+_setup_probe_scratch_root=
+_setup_probe_scratch=
+_setup_probe_scratch_clear() {
+  local base="${TMPDIR:-/tmp}"
+  base="${base%/}"
+  _setup_probe_drop_under "${_setup_probe_scratch:-}" "${_setup_probe_scratch_root:-}"
+  _setup_probe_drop_under "${_setup_probe_scratch_root:-}" "$base"
+}
+# Print the read-only setup plan. Detection lives in harness/setup_plan.py.
+# --apply is refused there. This command does not download, build, or write.
+setup_cmd() {
+  export PYTHONDONTWRITEBYTECODE=1
+  if [ ! -r "$A770B_PROJECT/harness/setup_plan.py" ]; then
+    die "project not found at $A770B_PROJECT (set A770B_PROJECT in $_cfg or the environment). Next: local-build.sh setup"
+  fi
+  command -v python3 >/dev/null 2>&1 || die "python3 is missing. Next: install python3, then local-build.sh setup"
+  _setup_probe_scratch_root=$(mktemp -d) || die "could not make a temporary directory"
+  trap _setup_probe_scratch_clear EXIT
+  _setup_probe_scratch=$(mktemp -d "$_setup_probe_scratch_root/opencode.XXXXXX") || die "could not make a temporary directory"
+  A770B_SETUP_PLAN_SCRATCH="$_setup_probe_scratch" \
+    python3 -B "$A770B_PROJECT/harness/setup_plan.py" "$@"
+}
 # Print the pinned OpenCode download, or install it with --yes. A run never calls this.
 # The pin file has no byte size, so the plan does not ask the network what the archive weighs.
 setup_opencode(){
@@ -1648,6 +1718,7 @@ case "${1:-}" in
     A770B_PROFILES_FILE="${A770B_PROFILES_FILE-}" \
     A770B_VRAM_CAP_GIB="${A770B_VRAM_CAP_GIB-}" \
       python3 -B "$A770B_PROJECT/harness/model_list.py" "${_models_args[@]}" ;;
+  setup) shift; setup_cmd "$@"; exit $? ;;
   setup-opencode) shift; setup_opencode "$@"; exit $? ;;
   menu)
     # menu reads the live server and does not start one. _engine_running_image
@@ -2419,6 +2490,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup-opencode [--yes] | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | version | check-update" >&2; exit 2 ;;
 esac
 fi
