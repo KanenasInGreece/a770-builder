@@ -2106,35 +2106,190 @@ def test_upgraded_host_without_switch_reports_remaining_and_silent_when_set(tmp_
 
 
 def test_existing_compose_env_drm_card_mismatch_reports_both_values_and_keeps_file(tmp_path: Path):
-    # 1. Mismatched by-path node keeps file unchanged and names both values in step 2 and remaining.
-    lay_mismatch = _make_layout(tmp_path / "mismatch")
-    compose_env = lay_mismatch["proj"] / "compose" / "a770-vulkan.env"
-    mismatched_node = "/dev/dri/by-path/pci-0000:0b:00.0-card"
-    orig_bytes = (
-        "# pre-existing\n"
-        f"A770B_DRM_CARD={mismatched_node}\n"
-    ).encode("utf-8")
-    compose_env.write_bytes(orig_bytes)
+    # 1. Card-only by-path mismatch keeps file unchanged and names both values in step 2 and remaining.
+    lay_card = _make_layout(tmp_path / "card-only")
+    compose_env = lay_card["proj"] / "compose" / "a770-vulkan.env"
+    mismatched_card = "/dev/dri/by-path/pci-0000:0b:00.0-card"
+    orig_card = "\n".join([
+        "# pre-existing",
+        f"A770B_DRM_CARD={mismatched_card}",
+        "",
+    ]).encode("utf-8")
+    compose_env.write_bytes(orig_card)
 
-    res = _run_setup(lay_mismatch, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
+    res = _run_setup(lay_card, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
     assert res.returncode == 0, res.stderr
-    assert compose_env.read_bytes() == orig_bytes
+    assert compose_env.read_bytes() == orig_card
     doc = json.loads(res.stdout)
-    expected_node = str(lay_mismatch["dri"] / "by-path" / f"pci-{lay_mismatch['bdf']}-card")
+    expected_card = str(lay_card["dri"] / "by-path" / f"pci-{lay_card['bdf']}-card")
     step2 = next(s for s in doc["steps"] if s["step"] == 2)
     assert step2["status"] == "kept"
-    assert mismatched_node in step2["detail"]
-    assert expected_node in step2["detail"]
-    assert any(
-        mismatched_node in item and expected_node in item and str(compose_env) in item
-        for item in doc["remaining"]
-    ), doc["remaining"]
+    assert "A770B_DRM_CARD" in step2["detail"]
+    assert "A770B_DRM_RENDER" not in step2["detail"]
+    assert mismatched_card in step2["detail"]
+    assert expected_card in step2["detail"]
+    rem_card = [item for item in doc["remaining"] if str(compose_env) in item]
+    assert len(rem_card) == 1, doc["remaining"]
+    assert "A770B_DRM_CARD" in rem_card[0]
+    assert "A770B_DRM_RENDER" not in rem_card[0]
+    assert mismatched_card in rem_card[0]
+    assert expected_card in rem_card[0]
 
-    # 2. Non-by-path value is ignored silently and file stays unchanged.
+    # 2. Render-only by-path mismatch keeps file unchanged and names both values in step 2 and one remaining item.
+    lay_render = _make_layout(tmp_path / "render-only")
+    compose_render = lay_render["proj"] / "compose" / "a770-vulkan.env"
+    match_card_r = str(lay_render["dri"] / "by-path" / f"pci-{lay_render['bdf']}-card")
+    mismatched_render = "/dev/dri/by-path/pci-0000:0b:00.0-render"
+    expected_render = str(lay_render["dri"] / "by-path" / f"pci-{lay_render['bdf']}-render")
+    orig_render = "\n".join([
+        "# pre-existing",
+        f"A770B_DRM_CARD={match_card_r}",
+        f"A770B_DRM_RENDER={mismatched_render}",
+        "",
+    ]).encode("utf-8")
+    compose_render.write_bytes(orig_render)
+
+    res_render = _run_setup(lay_render, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
+    assert res_render.returncode == 0, res_render.stderr
+    assert compose_render.read_bytes() == orig_render
+    doc_render = json.loads(res_render.stdout)
+    step2_render = next(s for s in doc_render["steps"] if s["step"] == 2)
+    assert step2_render["status"] == "kept"
+    assert "A770B_DRM_RENDER" in step2_render["detail"]
+    assert "A770B_DRM_CARD" not in step2_render["detail"]
+    assert mismatched_render in step2_render["detail"]
+    assert expected_render in step2_render["detail"]
+    rem_render = [item for item in doc_render["remaining"] if str(compose_render) in item]
+    assert len(rem_render) == 1, doc_render["remaining"]
+    assert "A770B_DRM_RENDER" in rem_render[0]
+    assert "A770B_DRM_CARD" not in rem_render[0]
+    assert mismatched_render in rem_render[0]
+    assert expected_render in rem_render[0]
+
+    # 3. Both card and render mismatch report every differing line in step 2 and one remaining item.
+    lay_both = _make_layout(tmp_path / "both")
+    compose_both = lay_both["proj"] / "compose" / "a770-vulkan.env"
+    expected_card_b = str(lay_both["dri"] / "by-path" / f"pci-{lay_both['bdf']}-card")
+    expected_render_b = str(lay_both["dri"] / "by-path" / f"pci-{lay_both['bdf']}-render")
+    orig_both = "\n".join([
+        f"A770B_DRM_CARD={mismatched_card}",
+        f"A770B_DRM_RENDER={mismatched_render}",
+        "",
+    ]).encode("utf-8")
+    compose_both.write_bytes(orig_both)
+
+    res_both = _run_setup(lay_both, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
+    assert res_both.returncode == 0, res_both.stderr
+    assert compose_both.read_bytes() == orig_both
+    doc_both = json.loads(res_both.stdout)
+    step2_both = next(s for s in doc_both["steps"] if s["step"] == 2)
+    assert step2_both["status"] == "kept"
+    for needle in (
+        "A770B_DRM_CARD",
+        mismatched_card,
+        expected_card_b,
+        "A770B_DRM_RENDER",
+        mismatched_render,
+        expected_render_b,
+    ):
+        assert needle in step2_both["detail"]
+    rem_both = [item for item in doc_both["remaining"] if str(compose_both) in item]
+    assert len(rem_both) == 1, doc_both["remaining"]
+    for needle in (
+        "A770B_DRM_CARD",
+        mismatched_card,
+        expected_card_b,
+        "A770B_DRM_RENDER",
+        mismatched_render,
+        expected_render_b,
+    ):
+        assert needle in rem_both[0]
+
+    # 4. SGLang keeps file unchanged and reports differing by-path and resolved nodes in one item;
+    #    when resolved nodes cannot be resolved, those node lines stay silent.
+    lay_sg = _make_layout(tmp_path / "sglang-both")
+    sg_env = lay_sg["proj"] / "compose" / "b70-sglang.env"
+    exp_sg_card = str(lay_sg["dri"] / "by-path" / f"pci-{lay_sg['bdf']}-card")
+    exp_sg_render = str(lay_sg["dri"] / "by-path" / f"pci-{lay_sg['bdf']}-render")
+    exp_sg_card_node = os.path.realpath(str(lay_sg["dri"] / "card2"))
+    exp_sg_render_node = os.path.realpath(str(lay_sg["dri"] / "renderD130"))
+    cur_sg_card_node = "/dev/dri/card1"
+    cur_sg_render_node = "/dev/dri/renderD129"
+    orig_sg = "\n".join([
+        f"A770B_DRM_CARD={mismatched_card}",
+        f"A770B_DRM_RENDER={mismatched_render}",
+        f"A770B_SGLANG_CARD_NODE={cur_sg_card_node}",
+        f"A770B_SGLANG_RENDER_NODE={cur_sg_render_node}",
+        "",
+    ]).encode("utf-8")
+    sg_env.write_bytes(orig_sg)
+
+    res_sg = _run_setup(lay_sg, ["--apply", "--yes", "--engines", "sglang", "--json"])
+    assert res_sg.returncode == 0, res_sg.stderr
+    assert sg_env.read_bytes() == orig_sg
+    doc_sg = json.loads(res_sg.stdout)
+    step2_sg = next(s for s in doc_sg["steps"] if s["step"] == 2)
+    assert step2_sg["status"] == "kept"
+    sg_needles = (
+        "A770B_DRM_CARD",
+        mismatched_card,
+        exp_sg_card,
+        "A770B_DRM_RENDER",
+        mismatched_render,
+        exp_sg_render,
+        "A770B_SGLANG_CARD_NODE",
+        cur_sg_card_node,
+        exp_sg_card_node,
+        "A770B_SGLANG_RENDER_NODE",
+        cur_sg_render_node,
+        exp_sg_render_node,
+    )
+    for needle in sg_needles:
+        assert needle in step2_sg["detail"]
+    rem_sg = [item for item in doc_sg["remaining"] if str(sg_env) in item]
+    assert len(rem_sg) == 1, doc_sg["remaining"]
+    for needle in sg_needles:
+        assert needle in rem_sg[0]
+
+    lay_sg_unres = _make_layout(tmp_path / "sglang-unres")
+    by_path_unres = lay_sg_unres["dri"] / "by-path"
+    card_bp = by_path_unres / f"pci-{lay_sg_unres['bdf']}-card"
+    render_bp = by_path_unres / f"pci-{lay_sg_unres['bdf']}-render"
+    card_bp.unlink()
+    render_bp.unlink()
+    card_bp.write_text("", encoding="utf-8")
+    render_bp.write_text("", encoding="utf-8")
+    sg_unres_env = lay_sg_unres["proj"] / "compose" / "b70-sglang.env"
+    orig_sg_unres = "\n".join([
+        f"A770B_DRM_CARD={card_bp}",
+        f"A770B_DRM_RENDER={render_bp}",
+        f"A770B_SGLANG_CARD_NODE={cur_sg_card_node}",
+        f"A770B_SGLANG_RENDER_NODE={cur_sg_render_node}",
+        "",
+    ]).encode("utf-8")
+    sg_unres_env.write_bytes(orig_sg_unres)
+    res_sg_unres = _run_setup(lay_sg_unres, ["--apply", "--yes", "--engines", "sglang", "--json"])
+    assert res_sg_unres.returncode == 0, res_sg_unres.stderr
+    assert sg_unres_env.read_bytes() == orig_sg_unres
+    doc_sg_unres = json.loads(res_sg_unres.stdout)
+    step2_sg_unres = next(s for s in doc_sg_unres["steps"] if s["step"] == 2)
+    for var in (
+        "A770B_DRM_CARD",
+        "A770B_DRM_RENDER",
+        "A770B_SGLANG_CARD_NODE",
+        "A770B_SGLANG_RENDER_NODE",
+    ):
+        assert var not in step2_sg_unres["detail"]
+        assert all(var not in item for item in doc_sg_unres["remaining"])
+
+    # 5. Non-by-path values are ignored silently and file stays unchanged.
     lay_non_bypath = _make_layout(tmp_path / "non-bypath")
     compose_non = lay_non_bypath["proj"] / "compose" / "a770-vulkan.env"
-    non_bypath_node = "/dev/dri/card0"
-    orig_non_bypath = f"A770B_DRM_CARD={non_bypath_node}\n".encode("utf-8")
+    orig_non_bypath = "\n".join([
+        "A770B_DRM_CARD=/dev/dri/card0",
+        "A770B_DRM_RENDER=/dev/dri/renderD128",
+        "",
+    ]).encode("utf-8")
     compose_non.write_bytes(orig_non_bypath)
     res2 = _run_setup(lay_non_bypath, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
     assert res2.returncode == 0, res2.stderr
@@ -2142,12 +2297,20 @@ def test_existing_compose_env_drm_card_mismatch_reports_both_values_and_keeps_fi
     doc2 = json.loads(res2.stdout)
     step2_non_bypath = next(s for s in doc2["steps"] if s["step"] == 2)
     assert "A770B_DRM_CARD" not in step2_non_bypath["detail"]
-    assert all("A770B_DRM_CARD" not in item for item in doc2["remaining"])
+    assert "A770B_DRM_RENDER" not in step2_non_bypath["detail"]
+    assert all(
+        "A770B_DRM_CARD" not in item and "A770B_DRM_RENDER" not in item
+        for item in doc2["remaining"]
+    )
 
-    # 3. Unresolved configured card stays silent and keeps file unchanged.
+    # 6. Unresolved configured card stays silent and keeps file unchanged.
     lay_unresolved = _make_layout(tmp_path / "unresolved", with_card=False, with_dri=False)
     compose_unres = lay_unresolved["proj"] / "compose" / "a770-vulkan.env"
-    orig_unresolved = f"A770B_DRM_CARD={mismatched_node}\n".encode("utf-8")
+    orig_unresolved = "\n".join([
+        f"A770B_DRM_CARD={mismatched_card}",
+        f"A770B_DRM_RENDER={mismatched_render}",
+        "",
+    ]).encode("utf-8")
     compose_unres.write_bytes(orig_unresolved)
     res3 = _run_setup(lay_unresolved, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
     assert res3.returncode == 0, res3.stderr
@@ -2155,18 +2318,43 @@ def test_existing_compose_env_drm_card_mismatch_reports_both_values_and_keeps_fi
     doc3 = json.loads(res3.stdout)
     step2_unresolved = next(s for s in doc3["steps"] if s["step"] == 2)
     assert "A770B_DRM_CARD" not in step2_unresolved["detail"]
-    assert all("A770B_DRM_CARD" not in item for item in doc3["remaining"])
+    assert "A770B_DRM_RENDER" not in step2_unresolved["detail"]
+    assert all(
+        "A770B_DRM_CARD" not in item and "A770B_DRM_RENDER" not in item
+        for item in doc3["remaining"]
+    )
 
-    # 4. Matching by-path node stays silent.
+    # 7. Matching by-path nodes and matching SGLang resolved nodes stay silent.
     lay_match = _make_layout(tmp_path / "match")
     compose_match = lay_match["proj"] / "compose" / "a770-vulkan.env"
-    match_node = str(lay_match["dri"] / "by-path" / f"pci-{lay_match['bdf']}-card")
-    orig_match = f"A770B_DRM_CARD={match_node}\n".encode("utf-8")
+    match_card = str(lay_match["dri"] / "by-path" / f"pci-{lay_match['bdf']}-card")
+    match_render = str(lay_match["dri"] / "by-path" / f"pci-{lay_match['bdf']}-render")
+    orig_match = "\n".join([
+        f"A770B_DRM_CARD={match_card}",
+        f"A770B_DRM_RENDER={match_render}",
+        "",
+    ]).encode("utf-8")
     compose_match.write_bytes(orig_match)
-    res4 = _run_setup(lay_match, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
+    sg_match = lay_match["proj"] / "compose" / "b70-sglang.env"
+    orig_sg_match = "\n".join([
+        f"A770B_DRM_CARD={match_card}",
+        f"A770B_DRM_RENDER={match_render}",
+        f"A770B_SGLANG_CARD_NODE={os.path.realpath(str(lay_match['dri'] / 'card2'))}",
+        f"A770B_SGLANG_RENDER_NODE={os.path.realpath(str(lay_match['dri'] / 'renderD130'))}",
+        "",
+    ]).encode("utf-8")
+    sg_match.write_bytes(orig_sg_match)
+    res4 = _run_setup(lay_match, ["--apply", "--yes", "--engines", "llama-vulkan,sglang", "--json"])
     assert res4.returncode == 0, res4.stderr
     assert compose_match.read_bytes() == orig_match
+    assert sg_match.read_bytes() == orig_sg_match
     doc4 = json.loads(res4.stdout)
     step2_match = next(s for s in doc4["steps"] if s["step"] == 2)
-    assert "A770B_DRM_CARD" not in step2_match["detail"]
-    assert all("A770B_DRM_CARD" not in item for item in doc4["remaining"])
+    for var in (
+        "A770B_DRM_CARD",
+        "A770B_DRM_RENDER",
+        "A770B_SGLANG_CARD_NODE",
+        "A770B_SGLANG_RENDER_NODE",
+    ):
+        assert var not in step2_match["detail"]
+        assert all(var not in item for item in doc4["remaining"])

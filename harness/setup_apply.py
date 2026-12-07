@@ -43,9 +43,18 @@ _BACKEND_COMPOSE_ENV: dict[str, tuple[str, str, str] | None] = {
 }
 
 _ENV_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
-_BY_PATH_CARD_RE = re.compile(
-    r"^pci-[0-9a-fA-F]{4,}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]-card$"
-)
+_BY_PATH_NODE_RES = {
+    "card": re.compile(
+        r"^pci-[0-9a-fA-F]{4,}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]-card$"
+    ),
+    "render": re.compile(
+        r"^pci-[0-9a-fA-F]{4,}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]-render$"
+    ),
+}
+_DRM_NODE_RES = {
+    "card": re.compile(r"^card\d+$"),
+    "render": re.compile(r"^renderD\d+$"),
+}
 
 
 class ManifestError(Exception):
@@ -416,12 +425,68 @@ def _effective_val(
 _edit_target_for = setup_plan._edit_target_for
 
 
-def _is_by_path_card_node(value: str) -> bool:
-    """True when value is an absolute .../by-path/pci-<bdf>-card path."""
+def _is_by_path_drm_node(value: str, kind: str) -> bool:
+    """True when value is an absolute .../by-path/pci-<bdf>-<kind> path."""
     if not value or not os.path.isabs(value):
         return False
     p = Path(value)
-    return p.parent.name == "by-path" and _BY_PATH_CARD_RE.fullmatch(p.name) is not None
+    pattern = _BY_PATH_NODE_RES.get(kind)
+    return pattern is not None and p.parent.name == "by-path" and pattern.fullmatch(p.name) is not None
+
+
+def _is_drm_device_node(value: str, kind: str) -> bool:
+    """True when value is an absolute .../card<N> or .../renderD<N> path."""
+    if not value or not os.path.isabs(value):
+        return False
+    p = Path(value)
+    pattern = _DRM_NODE_RES.get(kind)
+    return pattern is not None and p.parent != Path("/") and pattern.fullmatch(p.name) is not None
+
+
+def _resolve_drm_device_node(link: Path | None, kind: str) -> str | None:
+    """Resolve a by-path DRM symlink to an existing .../card<N> or .../renderD<N> path."""
+    if link is None:
+        return None
+    resolved = os.path.realpath(str(link))
+    if not os.path.exists(resolved) or not _is_drm_device_node(resolved, kind):
+        return None
+    return resolved
+
+
+def _compose_env_card_mismatches(
+    dest: Path,
+    backend: str,
+    eff_card: str,
+    card_link: Path | None,
+    render_link: Path | None,
+) -> list[tuple[str, str, str]]:
+    """Return (var, current, expected) for kept compose env card lines differing from eff_card."""
+    if not eff_card:
+        return []
+    checks: list[tuple[str, str | None, str, bool]] = [
+        ("A770B_DRM_CARD", str(card_link) if card_link is not None else None, "card", True),
+        ("A770B_DRM_RENDER", str(render_link) if render_link is not None else None, "render", True),
+    ]
+    if backend == "sglang":
+        checks.extend(
+            [
+                ("A770B_SGLANG_CARD_NODE", _resolve_drm_device_node(card_link, "card"), "card", False),
+                ("A770B_SGLANG_RENDER_NODE", _resolve_drm_device_node(render_link, "render"), "render", False),
+            ]
+        )
+    mismatches: list[tuple[str, str, str]] = []
+    for var, expected, kind, is_by_path in checks:
+        if expected is None:
+            continue
+        current = engine_state.read_compose_env_var(dest, var).strip()
+        matches_shape = (
+            _is_by_path_drm_node(current, kind)
+            if is_by_path
+            else _is_drm_device_node(current, kind)
+        )
+        if matches_shape and os.path.normpath(current) != os.path.normpath(expected):
+            mismatches.append((var, current, expected))
+    return mismatches
 
 
 def compose_env_targets(
@@ -1043,20 +1108,17 @@ def _step_compose_envs(
         dest = Path(project) / env_rel
         example = Path(project) / ex_rel
         if os.path.lexists(dest):
-            existing_drm_card = engine_state.read_compose_env_var(dest, "A770B_DRM_CARD").strip()
-            if (
-                eff_card
-                and card_link is not None
-                and _is_by_path_card_node(existing_drm_card)
-                and os.path.normpath(existing_drm_card) != os.path.normpath(str(card_link))
-            ):
-                kept.append(
-                    f"{env_rel} (A770B_DRM_CARD is {existing_drm_card}, "
-                    f"configured card {eff_card} is {card_link})"
+            mismatches = _compose_env_card_mismatches(
+                dest, backend, eff_card, card_link, render_link
+            )
+            if mismatches:
+                diff_text = "; ".join(
+                    f"{var} currently {current}, expected {expected}"
+                    for var, current, expected in mismatches
                 )
+                kept.append(f"{env_rel} (configured card {eff_card}: {diff_text})")
                 remaining.append(
-                    f"update A770B_DRM_CARD in {dest}: currently {existing_drm_card}, "
-                    f"configured card {eff_card} is {card_link}"
+                    f"update {dest} for configured card {eff_card}: {diff_text}"
                 )
             else:
                 kept.append(env_rel)
