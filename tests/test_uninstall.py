@@ -355,6 +355,52 @@ def test_record_statement_matches_disk_and_nothing_created_is_left_unrecorded(
         assert not uv.exists()
 
 
+def test_user_change_reason_stays_true_on_later_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dropped hash is a user change. The next uninstall, and one after a later setup, say so."""
+    env = _env(tmp_path)
+    data = _data(env)
+    changed = data / "changed.txt"
+    other = data / "other.txt"
+    changed.write_text("setup\n", encoding="utf-8")
+    other.write_text("other\n", encoding="utf-8")
+    store = setup_apply.ManifestStore(data / "setup-manifest.json", None)
+    store.record_file(str(changed))
+    store.record_file(str(other))
+    changed.write_text("user\n", encoding="utf-8")
+    store.note_written(str(changed), setup_apply.file_sha256(str(changed)))
+    assert store.doc["file_hashes"] == {str(other): _sha(other)}
+
+    code, first, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "you changed it after setup wrote it" in first
+    assert "older record" not in first
+    assert not other.exists()
+    assert changed.read_text(encoding="utf-8") == "user\n"
+    saved = _load(env)
+    assert saved.get("file_hashes") == {}
+    assert str(changed) in saved["files"]
+
+    code, second, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "you changed it after setup wrote it" in second
+    assert "older record" not in second
+
+    fresh = data / "fresh.txt"
+    fresh.write_text("fresh\n", encoding="utf-8")
+    later = setup_apply.ManifestStore(data / "setup-manifest.json", _load(env))
+    later.record_file(str(fresh))
+    assert str(changed) not in later.doc["file_hashes"]
+    code, third, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "you changed it after setup wrote it" in third
+    assert "older record" not in third
+    assert not fresh.exists()
+    assert changed.read_text(encoding="utf-8") == "user\n"
+    assert _load(env).get("file_hashes") == {}
+
+
 def test_edited_settings_file_is_explained_without_a_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1306,6 +1352,23 @@ def test_only_the_record_and_lock_do_not_fill_the_data_directory(
     assert not (data / "setup-manifest.json").exists()
     assert not (data / "setup.flock").exists()
     assert not data.exists()
+
+
+def test_when_setup_created_files_are_gone_user_files_are_not_called_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not path.exists()
+    assert not (_data(env) / "setup-manifest.json").exists()
+    closing = "Nothing setup created is left, except what the lines above name."
+    assert "Nothing of yours is left." not in out
+    assert closing in out
+    assert out.index("engines are not removed") < out.index(closing)
+    assert out.index("container images are not removed") < out.index(closing)
 
 
 def test_rerun_with_nothing_to_remove_says_so(

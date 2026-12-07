@@ -1126,8 +1126,9 @@ def _drop_file(doc: dict[str, Any], path: str) -> None:
     hashes = doc.get("file_hashes")
     if isinstance(hashes, dict):
         hashes.pop(path, None)
-        if not hashes:
-            doc.pop("file_hashes", None)
+        # An empty map stays. Its absence means an older record that never stored
+        # hashes. Removing it would call a file the user changed an older record
+        # on the next uninstall, including one after a later setup.
     keys = doc["builder_env_keys"]
     if path in keys:
         _drop_keys(doc, path, list(keys[path]))
@@ -1237,7 +1238,7 @@ def _closing(entries: list[Entry], manifest_path: str) -> list[str]:
     if not live and not stays:
         lines.append("nothing to do")
     elif not stays:
-        lines.append("Nothing of yours is left.")
+        lines.append("Nothing setup created is left, except what the lines above name.")
     return lines
 
 
