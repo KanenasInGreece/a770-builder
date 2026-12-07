@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
+
+**A setup plan, one list of models, a way to pin the builder's model, local card definitions, and fixes from end-to-end testing.** This release adds `local-build.sh setup`, which prints what a machine needs and changes nothing; `models`, which gives each profile one state and the next command; `use` and `A770B_SWITCH`, which pin the model the builder uses; `check`, which tests an installed engine build; and a local card file with a card detector. It also carries the fixes from two rounds of end-to-end testing through the installed skill. The version moves from 0.6.12 to 0.7.0 because the patch number would pass 10.
 
 ### Setup
 
@@ -74,6 +76,12 @@
 - `report` says when a row's engine recipe was ignored. `doctor` resolves each profile of the envelope's backend the way serve does, and reports an image that differs from the one a row with no recipe would use.
 - The `strata` recipe has had one build from its public sources. The `vllm-exl3` and `sglang` recipes have not. The observation and its limits are under Engine recipes on the running page.
 - The `local-build.sh` usage lines include `--sycl-target`.
+
+### Known limitations
+
+- `setup --apply` is not built: it exits 2 and says so. `setup` only prints a plan. There is no `uninstall` command and no install from a release tag.
+- The SGLang and vLLM-EXL3 recipes have not had a full build from public sources. Strata has had one, on one host. The A770 profiles were not measured again for this release.
+- When the driver exposes no `mem_info_vram_total` and `nvtop` gives no memory size, the plan and `cards.py detect` mark the card's memory size as unverified instead of guessing it.
 
 ### Tests
 
