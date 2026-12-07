@@ -17,8 +17,8 @@
 #   report [--json]   this host's card and mode, which engines are usable here, and which profiles can run now
 #                     (reads local files and runs docker image inspect only; starts, writes and downloads nothing)
 #   check-update      ask GitHub for the latest release and compare it with this copy (on demand only)
-#   setup [--plan] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]
-#   setup prints a plan and changes nothing. setup --apply is not in this release, and setup never runs sudo.
+#   setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]
+#   setup (or setup --plan) prints a plan and changes nothing. setup --apply --yes writes builder.env and compose env files, builds chosen engines, installs OpenCode 1.19.6 when needed, and warms the uv cache; setup never runs sudo.
 #   setup-opencode [--yes]   install pinned OpenCode 1.19.6. Without --yes it prints the download and does nothing.
 #   A run does not download OpenCode. check-update and setup-opencode --yes are the calls that fetch.
 # The installed copy finds the project through A770B_PROJECT: the environment, then
@@ -47,15 +47,59 @@ case "${XDG_CONFIG_HOME:-}" in
     ;;
 esac
 _cfg="${XDG_CONFIG_HOME:-$HOME/.config}/a770-builder/builder.env"
-# One matching quote pair, then a leading ~. The file is not sourced, so a
-# single-quoted, double-quoted or bare value is still a path.
+# One matching quote pair (including shell '\'' escapes), then a leading ~.
+# The file is not sourced, so a single-quoted, double-quoted or bare value is still a path.
 _unquote_project() {
-  local raw="$1"
+  local raw="$1" sq="'" esc="'\\''" out="" quote="" escaped=0 i=0 len ch prev=" "
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  len=${#raw}
+  while [ "$i" -lt "$len" ]; do
+    ch="${raw:$i:1}"
+    if [ "$escaped" = 1 ]; then
+      out="$out$ch"
+      escaped=0
+      prev="$ch"
+      i=$((i + 1))
+      continue
+    fi
+    if [ "$quote" = "'" ]; then
+      if [ "$ch" = "'" ]; then
+        quote=""
+      fi
+      out="$out$ch"
+    elif [ "$quote" = '"' ]; then
+      if [ "$ch" = "\\" ]; then
+        escaped=1
+      elif [ "$ch" = '"' ]; then
+        quote=""
+      fi
+      out="$out$ch"
+    else
+      if [ "$ch" = "\\" ]; then
+        escaped=1
+        out="$out$ch"
+      elif [ "$ch" = "'" ] || [ "$ch" = '"' ]; then
+        quote="$ch"
+        out="$out$ch"
+      elif [ "$ch" = "#" ] && { [ -z "$out" ] || [ "$prev" = " " ] || [ "$prev" = $'\t' ]; }; then
+        break
+      else
+        out="$out$ch"
+      fi
+    fi
+    prev="$ch"
+    i=$((i + 1))
+  done
+  raw="$out"
   raw="${raw#"${raw%%[![:space:]]*}"}"
   raw="${raw%"${raw##*[![:space:]]}"}"
   case "$raw" in
     \"*\") raw="${raw#\"}"; raw="${raw%\"}" ;;
-    \'*\') raw="${raw#\'}"; raw="${raw%\'}" ;;
+    \'*\')
+      raw="${raw#\'}"
+      raw="${raw%\'}"
+      raw="${raw//"$esc"/$sq}"
+      ;;
   esac
   case "$raw" in
     \~) raw="$HOME" ;;
@@ -70,7 +114,7 @@ if [ -z "${A770B_PROJECT:-}" ]; then
   _self="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." 2>/dev/null && pwd || true)"
   if [ -n "$_self" ] && [ -r "$_self/harness/env.sh" ]; then A770B_PROJECT="$_self"
   elif [ -f "$_cfg" ]; then
-    _raw=$(sed -nE 's/^[[:space:]]*A770B_PROJECT=([^#]*).*/\1/p' "$_cfg" | tail -1)
+    _raw=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?A770B_PROJECT=(.*)/\2/p' "$_cfg" | tail -1)
     A770B_PROJECT=$(_unquote_project "$_raw")
   fi
 fi
@@ -1513,8 +1557,8 @@ _setup_probe_scratch_clear() {
   _setup_probe_drop_under "${_setup_probe_scratch:-}" "${_setup_probe_scratch_root:-}"
   _setup_probe_drop_under "${_setup_probe_scratch_root:-}" "$base"
 }
-# Print the read-only setup plan. Detection lives in harness/setup_plan.py.
-# --apply is refused there. This command does not download, build, or write.
+# Print the read-only setup plan, or apply it with --apply --yes.
+# Detection lives in harness/setup_plan.py; apply lives in harness/setup_apply.py.
 setup_cmd() {
   export PYTHONDONTWRITEBYTECODE=1
   if [ ! -r "$A770B_PROJECT/harness/setup_plan.py" ]; then
@@ -2490,6 +2534,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | version | check-update" >&2; exit 2 ;;
 esac
 fi
