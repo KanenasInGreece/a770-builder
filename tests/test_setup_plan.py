@@ -12,14 +12,13 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "local-build" / "scripts" / "local-build.sh"
 JSON_KEYS = (
     "host", "tools", "card", "config", "engines", "models",
     "opencode", "choices", "actions", "package_commands",
-)
-APPLY_LINE = (
-    "setup --apply is not built in this release; setup --plan prints what it would do"
 )
 # python3 stays on PATH: the command itself is Python, so a printed plan has it.
 FEDORA_LINE = (
@@ -57,6 +56,16 @@ VERSION_ARGV = {
 FORBIDDEN = (
     "sudo", "dnf", "apt", "apt-get", "yum", "pacman", "zypper", "apk", "rpm", "dpkg",
 )
+
+_SYSTEM_BIN: Path | None = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _bind_system_bin(setup_system_bin: Path) -> None:
+    global _SYSTEM_BIN
+    for name in (*VERSION_ARGV, *FORBIDDEN):
+        assert not os.path.lexists(setup_system_bin / name), f"{name} leaked into system mirror"
+    _SYSTEM_BIN = setup_system_bin
 
 
 def _sha(path: Path) -> str:
@@ -156,17 +165,6 @@ def _layout(tmp: Path, *, tools: bool, uv_text: str = "uv 0.13.4", opencode: boo
     (data / ".keep").write_text("keep\n", encoding="utf-8")
     log_path = tmp / "calls.log"
     log_path.write_text("", encoding="utf-8")
-    # Shell helpers stay. The probed tools and the package managers do not,
-    # so a plan cannot see or run the host's copies.
-    hidden = set(VERSION_ARGV) | set(FORBIDDEN)
-    for directory in ("/usr/bin", "/bin"):
-        for entry in Path(directory).iterdir():
-            if entry.name in hidden or (bindir / entry.name).exists():
-                continue
-            if entry.is_file() and os.access(entry, os.X_OK):
-                (bindir / entry.name).symlink_to(entry)
-    if not (bindir / "python3").exists():
-        (bindir / "python3").symlink_to("/usr/bin/python3")
     for name in FORBIDDEN:
         _forbid_stub(bindir, name, log_path)
     if tools:
@@ -187,9 +185,10 @@ def _layout(tmp: Path, *, tools: bool, uv_text: str = "uv 0.13.4", opencode: boo
         _opencode_stub(bindir, log_path, "1.19.6")
     os_release = tmp / "os-release"
     os_release.write_text('ID=fedora\nVERSION_ID=44\n', encoding="utf-8")
+    assert _SYSTEM_BIN is not None
     env = {
-        # Only this directory. A later system directory would make a missing tool look present.
-        "PATH": str(bindir),
+        # Stubs first, then the session system mirror (probed tools and package managers excluded).
+        "PATH": os.pathsep.join((str(bindir), str(_SYSTEM_BIN))),
         "HOME": str(home),
         "XDG_CONFIG_HOME": str(xdg),
         "A770B_DATA": str(data),
@@ -274,7 +273,7 @@ def test_plan_is_read_only_and_covers_each_section(tmp_path):
         assert f"{name}: present" in text
     assert "needs >=" not in text
     assert "install: NEW" in text
-    assert "a later apply will write A770B_SWITCH=ask" in text
+    assert "setup --apply --yes will write A770B_SWITCH=ask" in text
     assert "user builder.env: absent" in text
     assert "project builder.env: absent" in text
     assert "engines.lock.json: absent" in text
@@ -306,8 +305,8 @@ def test_plan_is_read_only_and_covers_each_section(tmp_path):
     for number in range(1, 7):
         assert f"{number}." in text
     assert "publishes no images" in text
-    assert text.rstrip("\n").splitlines()[-1].startswith("nothing was changed")
-    assert "not available in this release" in text
+    assert text.rstrip("\n").splitlines()[-1].startswith("nothing was changed; run: ")
+    assert "not available in this release" not in text
     assert "local-build.sh setup --apply --yes" in text.splitlines()[-1]
     assert _snapshot(_roots(layout)) == before
     _assert_calls(layout)
@@ -357,14 +356,17 @@ def test_json_uses_the_stable_keys(tmp_path):
     _assert_calls(layout)
 
 
-def test_apply_refuses_and_creates_nothing(tmp_path):
+def test_apply_without_yes_prints_plan_and_refuses(tmp_path):
     layout = _layout(tmp_path, tools=True)
     before = _snapshot(_roots(layout))
-    result = _run(layout, ["--apply", "--yes"])
+    result = _run(layout, ["--apply"])
     assert result.returncode == 2
-    assert result.stdout == ""
-    assert result.stderr.strip() == APPLY_LINE
-    assert layout["log"].read_text(encoding="utf-8") == ""
+    assert result.stderr == ""
+    lines = result.stdout.rstrip("\n").splitlines()
+    assert lines[0] == "setup plan"
+    assert lines[-1].startswith("nothing was changed; run: ")
+    assert "local-build.sh setup --apply --yes" in lines[-1]
+    _assert_calls(layout)
     assert _snapshot(_roots(layout)) == before
 
 
@@ -422,7 +424,8 @@ def test_choices_are_printed_and_none_are_preselected_without_engines(tmp_path):
     last = text.rstrip("\n").splitlines()[-1]
     assert f"--engines {chosen}" in last
     assert "--models" in last
-    assert "not available in this release" in last
+    assert last.startswith("nothing was changed; run: ")
+    assert "not available in this release" not in last
     action1 = next(line for line in text.splitlines() if line.startswith("  1."))
     assert "A770B_MODELS" in action1
     assert "A770B_MODEL_STORE" in action1

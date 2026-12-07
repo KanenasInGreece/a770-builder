@@ -93,10 +93,7 @@ _VALUE_FLAGS = {
 }
 _PATH_LIST_FLAGS = {"--models", "--store", "--refuse"}
 _PATH_ONE_FLAGS = {"--download-dir", "--seat-repo"}
-APPLY_LINE = (
-    "setup --apply is not built in this release; setup --plan prints what it would do"
-)
-_KEY_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+_ASSIGN_LINE_RE = re.compile(r"^(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 _UV_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _OS_RELEASE = "SETUP_PLAN_OS_RELEASE"
 _PCI_ROOT = "SETUP_PLAN_PCI_ROOT"
@@ -130,10 +127,13 @@ def _data_home() -> str:
 
 
 def _unquote(raw: str) -> str:
-    """One matching quote pair, then a leading ~. The env file is not sourced."""
+    """One matching quote pair (including shell '\\'' escapes), then a leading ~. The env file is not sourced."""
     text = raw.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
-        text = text[1:-1]
+        if text[0] == "'":
+            text = text[1:-1].replace("'\\''", "'")
+        else:
+            text = text[1:-1]
     if text == "~":
         return os.environ["HOME"]
     if text.startswith("~/"):
@@ -144,10 +144,26 @@ def _unquote(raw: str) -> str:
 def _strip_comment(line: str) -> str:
     out = []
     quote = ""
+    escaped = False
     for ch in line:
-        if quote:
-            if ch == quote:
+        if escaped:
+            out.append(ch)
+            escaped = False
+            continue
+        if quote == "'":
+            if ch == "'":
                 quote = ""
+            out.append(ch)
+            continue
+        if quote == '"':
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = ""
+            out.append(ch)
+            continue
+        if ch == "\\":
+            escaped = True
             out.append(ch)
             continue
         if ch in "\"'":
@@ -160,40 +176,281 @@ def _strip_comment(line: str) -> str:
     return "".join(out).strip()
 
 
-def _read_env_keys(path: Path) -> tuple[bool, list[str], dict[str, str]]:
-    """Return exists, key names, and values used only to resolve paths."""
+def _expand_tilde_str(text: str, home: str) -> str:
+    if not home:
+        return text
+    if text == "~":
+        return home
+    if text.startswith("~/"):
+        return os.path.join(home, text[2:])
+    return text
+
+
+def _expand_var_token(
+    text: str,
+    i: int,
+    vars_map: dict[str, str],
+    depth: int = 0,
+    *,
+    expand_tilde: bool = True,
+) -> tuple[str, int]:
+    """Expand one $VAR or ${VAR...} token starting at index i; return (value, next_index)."""
+    n = len(text)
+    if i + 1 < n and text[i + 1] == "{":
+        j = i + 2
+        brace_depth = 1
+        while j < n and brace_depth > 0:
+            if text[j] == "$" and j + 1 < n and text[j + 1] == "{":
+                brace_depth += 1
+                j += 2
+                continue
+            if text[j] == "}":
+                brace_depth -= 1
+                if brace_depth == 0:
+                    break
+            j += 1
+        if brace_depth != 0:
+            return text[i:], n
+        inner = text[i + 2 : j]
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([\s\S]*))?$", inner)
+        if not m:
+            return text[i : j + 1], j + 1
+        var_name, op, default_expr = m.group(1), m.group(2), m.group(3)
+        if op is None:
+            val = vars_map.get(var_name, "")
+            return (val if val else text[i : j + 1]), j + 1
+        if op == ":-":
+            val = vars_map.get(var_name, "")
+            if val:
+                return val, j + 1
+        else:
+            if var_name in vars_map:
+                return vars_map[var_name], j + 1
+        expanded_def = _expand_plain_str(
+            default_expr or "", vars_map, depth + 1, expand_tilde=expand_tilde,
+        )
+        if expand_tilde:
+            expanded_def = _expand_tilde_str(expanded_def, vars_map.get("HOME", ""))
+        return expanded_def, j + 1
+    m_bare = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)", text[i + 1 :])
+    if m_bare:
+        var_name = m_bare.group(1)
+        val = vars_map.get(var_name, "")
+        return (val if val else ("$" + var_name)), i + 1 + len(var_name)
+    return "$", i + 1
+
+
+def _expand_plain_str(
+    text: str,
+    vars_map: dict[str, str],
+    depth: int = 0,
+    *,
+    expand_tilde: bool = True,
+) -> str:
+    if depth > 16 or not text:
+        return text
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] != "$":
+            out.append(text[i])
+            i += 1
+            continue
+        piece, i = _expand_var_token(
+            text, i, vars_map, depth, expand_tilde=expand_tilde,
+        )
+        out.append(piece)
+    return "".join(out)
+
+
+def _eval_shell_rhs(rhs_clean: str, scope: dict[str, str]) -> str:
+    """Evaluate a validated assignment RHS with bash-like quoting, var, and tilde rules."""
+    out: list[str] = []
+    quote = ""
+    at_tilde_pos = True
+    i = 0
+    n = len(rhs_clean)
+    home = scope.get("HOME") or os.environ.get("HOME", "")
+    while i < n:
+        ch = rhs_clean[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            else:
+                out.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\":
+                if i + 1 < n and rhs_clean[i + 1] in ('"', "\\", "$", "`"):
+                    out.append(rhs_clean[i + 1])
+                    i += 2
+                else:
+                    out.append("\\")
+                    i += 1
+                continue
+            if ch == '"':
+                quote = ""
+                i += 1
+                continue
+            if ch == "$":
+                piece, i = _expand_var_token(rhs_clean, i, scope, expand_tilde=False)
+                out.append(piece)
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n:
+                out.append(rhs_clean[i + 1])
+                i += 2
+            else:
+                i += 1
+            at_tilde_pos = False
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            at_tilde_pos = False
+            i += 1
+            continue
+        if ch == "~" and at_tilde_pos and (i + 1 == n or rhs_clean[i + 1] in ("/", ":")):
+            if home:
+                if i + 1 < n and rhs_clean[i + 1] == "/":
+                    out.append("" if home == "/" else home.rstrip("/"))
+                else:
+                    out.append(home)
+            else:
+                out.append("~")
+            at_tilde_pos = False
+            i += 1
+            continue
+        if ch == "$":
+            piece, i = _expand_var_token(rhs_clean, i, scope, expand_tilde=True)
+            out.append(piece)
+            at_tilde_pos = False
+            continue
+        if ch == ":":
+            out.append(":")
+            at_tilde_pos = True
+            i += 1
+            continue
+        out.append(ch)
+        at_tilde_pos = False
+        i += 1
+    return "".join(out)
+
+
+def _parse_env_line(line: str, scope: dict[str, str]) -> tuple[str | None, str | None, str | None]:
+    """Parse one builder.env line as (name, value, error) without executing shell code."""
+    stripped = line.lstrip(" \t")
+    if not stripped or stripped.startswith("#"):
+        return None, None, None
+    match = _ASSIGN_LINE_RE.match(stripped)
+    if not match:
+        return None, None, "not a plain or export assignment"
+    name, rhs = match.group(1), match.group(2)
+    quote = ""
+    escaped = False
+    space_start: int | None = None
+    end_idx = len(rhs)
+    i = 0
+    n = len(rhs)
+    while i < n:
+        ch = rhs[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = ""
+            elif ch == "$" and i + 1 < n and rhs[i + 1] == "(":
+                return None, None, "command substitution '$(' is not supported"
+            i += 1
+            continue
+        if ch in (" ", "\t"):
+            if space_start is None:
+                space_start = i
+            i += 1
+            continue
+        if space_start is not None:
+            if ch == "#":
+                end_idx = space_start
+                break
+            return None, None, "unquoted whitespace in assignment"
+        if ch == "\\":
+            escaped = True
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch in (";", "&", "|"):
+            return None, None, f"unquoted {ch!r} in assignment"
+        elif ch == "$" and i + 1 < n and rhs[i + 1] == "(":
+            return None, None, "unquoted '$(' in assignment"
+        i += 1
+    else:
+        if space_start is not None:
+            end_idx = space_start
+    if quote:
+        return None, None, "unterminated quote in assignment"
+    if escaped:
+        return None, None, "trailing backslash in assignment"
+    return name, _eval_shell_rhs(rhs[:end_idx], scope), None
+
+
+def _read_env_file(
+    path: Path,
+    scope: dict[str, str] | None = None,
+) -> tuple[bool, list[str], dict[str, str], list[str]]:
+    """Read one env file, expanding earlier assignments in scope and collecting syntax errors."""
     if not path.is_file():
-        return False, [], {}
+        return False, [], {}, []
+    active_scope = scope if scope is not None else dict(os.environ)
     names: list[str] = []
     values: dict[str, str] = {}
+    errors: list[str] = []
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return True, [], {}
-    for line in text.splitlines():
-        body = _strip_comment(line)
-        if not body:
+        return True, [], {}, []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        name, value, err = _parse_env_line(line, active_scope)
+        if err is not None:
+            errors.append(
+                f"{path}:{lineno}: unsupported builder.env line ({err}); rewrite as a plain or export assignment"
+            )
             continue
-        match = _KEY_RE.match(body)
-        if not match:
-            continue
-        name, raw = match.group(1), match.group(2)
-        if name not in names:
-            names.append(name)
-        values[name] = _unquote(raw)
-    return True, names, values
+        if name is not None and value is not None:
+            if name not in names:
+                names.append(name)
+            values[name] = value
+            active_scope[name] = value
+    return True, names, values, errors
+
+
+def _read_env_keys(path: Path) -> tuple[bool, list[str], dict[str, str]]:
+    """Return exists, key names, and parsed values used only to resolve paths."""
+    ex, names, values, _errors = _read_env_file(path)
+    return ex, names, values
 
 
 def _env_or_file(name: str, files: list[dict[str, str]], default: str | None) -> str | None:
-    """Environment wins, then the later builder.env file, then the default."""
+    """Environment wins, then the later builder.env file; empty uses default like bash :=."""
     if name in os.environ:
-        return os.environ.get(name) or ""
+        return os.environ[name] or default
     found = None
     for values in files:
         if name in values:
             found = values[name]
     if found is not None:
-        return found
+        return found or default
     return default
 
 
@@ -407,21 +664,133 @@ def _card_role(rows: dict, card_id: str) -> str:
     return "builder"
 
 
-def _named_card(rows: dict, user_values: dict[str, str]) -> str:
-    """Environment, then the user builder.env. Only this key's value is named."""
-    if "A770B_CARD" in os.environ:
-        value = os.environ.get("A770B_CARD") or ""
-    elif "A770B_CARD" in user_values:
-        value = user_values.get("A770B_CARD") or ""
-    else:
-        value = ""
+def _expand_env_vars(
+    value: str,
+    data_dir: str = "",
+    extra: dict[str, str] | None = None,
+) -> str:
+    """Expand $VAR, ${VAR}, ${VAR:-default}, and ${VAR-default} without invoking a shell."""
+    if not value:
+        return value
+    vars_map: dict[str, str] = dict(os.environ)
+    if data_dir:
+        vars_map["A770B_DATA"] = data_dir
+    if extra:
+        for key, val in extra.items():
+            if val:
+                vars_map[key] = val
+    return _expand_plain_str(value, vars_map, expand_tilde=True)
+
+
+def _is_resolved_abs_path(value: str) -> bool:
+    """True when value is an absolute path with no unexpanded $ variables."""
+    return bool(value) and "$" not in value and os.path.isabs(value)
+
+
+def _load_per_mode_files(
+    project: str,
+    user_path: Path,
+    project_values: dict[str, str],
+    user_values: dict[str, str],
+    scope: dict[str, str] | None = None,
+    env_errors: list[str] | None = None,
+) -> list[tuple[Path, bool, dict[str, str]]]:
+    mode = _env_or_file("A770B_CARD_MODE", [project_values, user_values], "display") or "display"
+    if mode not in ("display", "inference"):
+        return []
+    out: list[tuple[Path, bool, dict[str, str]]] = []
+    for path in (
+        Path(project) / "config" / f"builder.{mode}.env",
+        user_path.parent / f"builder.{mode}.env",
+    ):
+        ex, _ks, vals, errs = _read_env_file(path, scope=scope)
+        if env_errors is not None and errs:
+            env_errors.extend(errs)
+        out.append((path, ex or os.path.lexists(path), vals))
+    return out
+
+
+def _load_builder_env_chain(
+    project: str,
+    user_path: Path,
+    project_path: Path,
+) -> dict:
+    """Load builder.env and active builder.<mode>.env in env.sh order with shared variable scope."""
+    scope: dict[str, str] = dict(os.environ)
+    scope.setdefault("A770B_PROJECT", project)
+    caller_snapshot = {
+        k: v
+        for k, v in os.environ.items()
+        if k.startswith("A770B_") or k == "GGML_VK_DISABLE_COOPMAT"
+    }
+    env_errors: list[str] = []
+    project_exists, project_keys, project_values, p_errs = _read_env_file(project_path, scope=scope)
+    env_errors.extend(p_errs)
+    user_exists, user_keys, user_values, u_errs = _read_env_file(user_path, scope=scope)
+    env_errors.extend(u_errs)
+    scope.update(caller_snapshot)
+    per_mode_files = _load_per_mode_files(
+        project,
+        user_path,
+        project_values,
+        user_values,
+        scope=scope,
+        env_errors=env_errors,
+    )
+    return {
+        "project_exists": project_exists,
+        "project_keys": project_keys,
+        "project_values": project_values,
+        "user_exists": user_exists,
+        "user_keys": user_keys,
+        "user_values": user_values,
+        "per_mode_files": per_mode_files,
+        "env_errors": env_errors,
+    }
+
+
+def _resolve_data_dir(
+    project_values: dict[str, str],
+    user_values: dict[str, str],
+    per_mode_dicts: list[dict[str, str]] | None = None,
+) -> str:
+    raw = _env_or_file(
+        "A770B_DATA",
+        [project_values, user_values, *(per_mode_dicts or [])],
+        os.path.join(os.environ["HOME"], "local-ai"),
+    )
+    if not raw:
+        return ""
+    return _expand_env_vars(raw)
+
+
+def _resolve_uv_cache_dir(
+    data_dir: str,
+    project_values: dict[str, str],
+    user_values: dict[str, str],
+    per_mode_dicts: list[dict[str, str]] | None = None,
+) -> str:
+    default = os.path.join(data_dir, "seat-cache", "uv") if data_dir else ""
+    raw = _env_or_file(
+        "A770B_UV_CACHE",
+        [project_values, user_values, *(per_mode_dicts or [])],
+        default,
+    )
+    if not raw:
+        return ""
+    return _expand_env_vars(raw, data_dir)
+
+
+def _named_card(rows: dict, files: list[dict[str, str]]) -> str:
+    """Environment, then the builder.env files. Only this key's value is named."""
+    value = _env_or_file("A770B_CARD", files, "") or ""
     if not value:
         return "not set"
     known = "known row" if value in rows else "not a known row"
     return f"set to {value} ({known})"
 
 
-def _card(project: str, user_values: dict[str, str]) -> dict:
+def _card(project: str, files: list[dict[str, str]]) -> dict:
     pci_root = os.environ.get(_PCI_ROOT) or "/sys/bus/pci/devices"
     try:
         found = cards.detect_discrete_arc(pci_root, None)
@@ -504,7 +873,7 @@ def _card(project: str, user_values: dict[str, str]) -> dict:
         "overlay_error": overlay_error,
         "gap": gap,
         "next": next_line,
-        "named_card": _named_card(rows, user_values),
+        "named_card": _named_card(rows, files),
         "dri": dri,
         "groups": {"render": _group_id("render"), "video": _group_id("video")},
     }
@@ -642,9 +1011,15 @@ def _opencode_release(url: str) -> str:
     return ""
 
 
-def _opencode() -> dict:
+def _opencode(files: list[dict[str, str]] | None = None, data_dir: str = "") -> dict:
     row = opencode_pin.asset(os.uname().sysname.lower(), os.uname().machine)
-    explicit = os.environ.get("A770B_OPENCODE_BIN", "")
+    env_files = files or []
+    explicit = _env_or_file("A770B_OPENCODE_BIN", env_files, "") or ""
+    if explicit:
+        explicit = _expand_env_vars(explicit, data_dir)
+    opencode_home = _env_or_file("A770B_OPENCODE_HOME", env_files, "") or ""
+    if opencode_home:
+        opencode_home = _expand_env_vars(opencode_home, data_dir)
     binary = None
     if explicit:
         candidate = os.path.join(explicit, "opencode")
@@ -663,7 +1038,7 @@ def _opencode() -> dict:
     if row is not None:
         name, sha, url = row
         release = _opencode_release(url)
-        dest = os.environ.get("A770B_OPENCODE_HOME")
+        dest = opencode_home
         if not dest:
             dest = os.path.join(_data_home(), "a770-builder", "opencode", release or "pinned")
         pin = {
@@ -673,6 +1048,22 @@ def _opencode() -> dict:
             "size": "size: not known",
             "destination": dest,
         }
+    if not explicit and not selected:
+        dest = (
+            pin["destination"]
+            if pin is not None
+            else (
+                opencode_home
+                or os.path.join(_data_home(), "a770-builder", "opencode", "1.19.6")
+            )
+        )
+        fallback = os.path.join(dest, "opencode")
+        if os.path.isfile(fallback) and os.access(fallback, os.X_OK):
+            _ok, fb_version = _opencode_version(fallback)
+            match = _UV_RE.search(fb_version or "")
+            if match and match.group(1) == "1":
+                selected = True
+                version = fb_version
     if selected:
         state = "OpenCode 1 is already selected; nothing would be downloaded"
     elif row is None:
@@ -695,47 +1086,184 @@ def _path_rows(value: str | None) -> list[dict]:
     return rows
 
 
-def _install(user_exists: bool, user_keys: list[str], project_exists: bool, project_keys: list[str]):
-    files = []
-    if user_exists:
-        files.append(user_keys)
+def _install(
+    user_exists: bool,
+    user_values: dict[str, str],
+    project_exists: bool,
+    project_values: dict[str, str],
+    per_mode_files: list[tuple[Path, bool, dict[str, str]]] | None = None,
+) -> tuple[str, str]:
+    existing_dicts: list[dict[str, str]] = []
     if project_exists:
-        files.append(project_keys)
-    if not files:
-        return "NEW", "a later apply will write A770B_SWITCH=ask on a new install"
-    if any("A770B_SWITCH" not in keys for keys in files):
+        existing_dicts.append(project_values)
+    if user_exists:
+        existing_dicts.append(user_values)
+    for _p, ex, vals in per_mode_files or []:
+        if ex:
+            existing_dicts.append(vals)
+    if not existing_dicts:
+        return "NEW", "setup --apply --yes will write A770B_SWITCH=ask on a new install"
+    eff_switch = ""
+    for vals in existing_dicts:
+        if "A770B_SWITCH" in vals:
+            eff_switch = vals["A770B_SWITCH"]
+    if not eff_switch:
         return (
             "UPGRADED",
-            "a later apply will not write A770B_SWITCH=ask over an upgraded host",
+            "setup --apply --yes will not write A770B_SWITCH=ask over an upgraded host",
         )
     return (
         "UPGRADED",
-        "A770B_SWITCH is already set; a later apply will not write A770B_SWITCH=ask",
+        "A770B_SWITCH is already set; setup --apply --yes will not write A770B_SWITCH=ask",
     )
 
 
-def _actions(install: str, choices: dict, opencode_selected: bool) -> list[dict]:
+def _single_builder_card(project: str, card_info: dict, effective_role: str) -> tuple[str | None, str | None]:
+    """Return (auto_card_id, remaining_note) for the detected discrete Arc card."""
+    matches = card_info.get("matches") or []
+    if len(matches) != 1 or card_info.get("gap"):
+        return None, None
+    card_id = matches[0]["id"]
+    try:
+        loaded = cards.load_card_set(
+            cards.shipped_cards_path(project),
+            config_home=_config_home(),
+        )
+        row = loaded.cards.get(card_id) or {}
+        role = effective_role or str(row.get("role") or "builder")
+    except cards.CardsError:
+        role = effective_role or "builder"
+    if role != "builder":
+        return None, f"set A770B_CARD={card_id} and A770B_CARD_ROLE=builder in builder.env (detected card has role '{role}')"
+    return card_id, None
+
+
+def plan_builder_env_changes(
+    parsed: dict,
+    card_info: dict,
+    *,
+    project: str,
+    user_path: Path,
+    project_path: Path,
+    user_exists: bool,
+    project_exists: bool,
+    user_values: dict[str, str],
+    project_values: dict[str, str],
+    per_mode_files: list[tuple[Path, bool, dict[str, str]]],
+) -> dict:
+    """Compute the exact builder.env key additions and kept/blocked notes for plan and apply."""
+    any_mode_exists = any(ex for _p, ex, _v in per_mode_files)
+    new_install = not (user_exists or project_exists or any_mode_exists)
+    all_files_order: list[tuple[Path, dict[str, str]]] = [
+        (project_path, project_values),
+        (user_path, user_values),
+    ] + [(p, v) for p, _ex, v in per_mode_files]
+    after_user: list[tuple[Path, dict[str, str]]] = [(p, v) for p, _ex, v in per_mode_files]
+
+    def _file_key_state(key: str) -> tuple[str, Path | None, str]:
+        last_hit: tuple[Path, str] | None = None
+        for src_path, vals in all_files_order:
+            if key in vals:
+                last_hit = (src_path, vals[key])
+        after_hit: tuple[Path, str] | None = None
+        for src_path, vals in after_user:
+            if key in vals:
+                after_hit = (src_path, vals[key])
+        if last_hit is not None and last_hit[1] != "":
+            return "set", last_hit[0], last_hit[1]
+        if after_hit is not None:
+            return "blocked_empty", after_hit[0], ""
+        return "unset", None, ""
+
+    eff_role = _env_or_file("A770B_CARD_ROLE", [v for _, v in all_files_order], "") or ""
+    auto_card, card_role_note = _single_builder_card(project, card_info, eff_role)
+
+    candidates: list[tuple[str, str, bool]] = [("A770B_PROJECT", project, False)]
+    if new_install:
+        candidates.append(("A770B_SWITCH", "ask", False))
+    if auto_card:
+        candidates.append(("A770B_CARD", auto_card, False))
+    if parsed["models_flag"]:
+        candidates.append(("A770B_MODELS", ":".join(parsed["models"]), True))
+    if parsed["store_flag"]:
+        candidates.append(("A770B_MODEL_STORE", ":".join(parsed["store"]), True))
+
+    skipped_default_download_env = False
+    if parsed["download_flag"]:
+        candidates.append(("A770B_DOWNLOAD_DIR", parsed["download_dir"] or "", True))
+    elif parsed["models_flag"]:
+        models_state = _file_key_state("A770B_MODELS")[0]
+        env_models = os.environ.get("A770B_MODELS", "")
+        env_models_excludes = bool(env_models) and (
+            parsed["models"][0] not in model_resolve.split_dirs(env_models)
+        )
+        if models_state == "unset":
+            if env_models_excludes:
+                skipped_default_download_env = _file_key_state("A770B_DOWNLOAD_DIR")[0] == "unset"
+            else:
+                candidates.append(("A770B_DOWNLOAD_DIR", parsed["models"][0], False))
+
+    if parsed["refuse_flag"]:
+        candidates.append(("A770B_REFUSE", ":".join(parsed["refuse"]), True))
+    if parsed["seat_flag"]:
+        candidates.append(("A770B_SEAT", parsed["seat_repo"] or "", True))
+
+    added_pairs: list[tuple[str, str]] = []
+    kept_flags: list[tuple[str, Path]] = []
+    blocked_empty: list[tuple[str, Path]] = []
+    for key, val, from_flag in candidates:
+        state, src_path, existing_val = _file_key_state(key)
+        if state == "set":
+            if from_flag and existing_val != val and src_path is not None:
+                kept_flags.append((key, src_path))
+        elif state == "blocked_empty":
+            if src_path is not None:
+                blocked_empty.append((key, src_path))
+        else:
+            added_pairs.append((key, val))
+
+    return {
+        "added_pairs": added_pairs,
+        "kept_flags": kept_flags,
+        "blocked_empty": blocked_empty,
+        "skipped_default_download_env": skipped_default_download_env,
+        "new_install": new_install,
+        "auto_card": auto_card,
+        "card_role_note": card_role_note,
+    }
+
+
+def _actions(install: str, choices: dict, opencode_selected: bool, env_plan: dict) -> list[dict]:
     if choices["engines_preselected"]:
         chosen = ", ".join(choices["engines"]) or "none"
     else:
         chosen = "none chosen; no engine is preselected"
-    written = ["A770B_SWITCH=ask" if install == "NEW" else "A770B_SWITCH left as it is"]
-    # A value already in the environment is not a request to write the key.
-    if choices["models_flag"]:
-        written.append("A770B_MODELS")
-    if choices["store_flag"]:
-        written.append("A770B_MODEL_STORE")
-    if choices["download_flag"]:
-        written.append("A770B_DOWNLOAD_DIR")
-    if choices["refuse_flag"]:
-        written.append("A770B_REFUSE")
-    if choices["seat_flag"]:
-        written.append("A770B_SEAT")
+    write_items = [
+        "A770B_SWITCH=ask" if key == "A770B_SWITCH" else key
+        for key, _val in env_plan["added_pairs"]
+    ]
+    notes: list[str] = []
+    if install != "NEW":
+        notes.append("A770B_SWITCH left as it is")
+    for key, src_path in env_plan["kept_flags"]:
+        notes.append(f"keep existing {key} in {src_path}")
+    for key, blocker in env_plan["blocked_empty"]:
+        notes.append(f"edit {blocker} for {key}")
+    if env_plan["skipped_default_download_env"]:
+        notes.append("skip default A770B_DOWNLOAD_DIR (A770B_MODELS set in environment)")
+    if write_items and notes:
+        step1_text = f"write builder.env keys ({', '.join(write_items)}); {'; '.join(notes)}"
+    elif write_items:
+        step1_text = f"write builder.env keys ({', '.join(write_items)})"
+    elif notes:
+        step1_text = f"keep builder.env unchanged ({'; '.join(notes)})"
+    else:
+        step1_text = "keep builder.env unchanged"
     opencode = "install OpenCode with local-build.sh setup-opencode --yes"
     if opencode_selected:
         opencode += " (already selected; that command would download nothing)"
     steps = [
-        ("writing", "write builder.env keys (" + ", ".join(written) + ")"),
+        ("writing", step1_text),
         ("writing", "create the compose env files and the by-path directory"),
         (
             "downloading/building",
@@ -773,10 +1301,18 @@ def build_plan(parsed: dict) -> dict:
     info = _os_release()
     user_path = Path(_config_home()) / "a770-builder" / "builder.env"
     project_path = Path(project) / "config" / "builder.env"
-    user_exists, user_keys, user_values = _read_env_keys(user_path)
-    project_exists, project_keys, project_values = _read_env_keys(project_path)
-    files = [project_values, user_values]
-    data = _env_or_file("A770B_DATA", files, os.path.join(os.environ["HOME"], "local-ai")) or ""
+    chain = _load_builder_env_chain(project, user_path, project_path)
+    user_exists = chain["user_exists"]
+    user_keys = chain["user_keys"]
+    user_values = chain["user_values"]
+    project_exists = chain["project_exists"]
+    project_keys = chain["project_keys"]
+    project_values = chain["project_values"]
+    per_mode_files = chain["per_mode_files"]
+    mode_values = [vals for _p, _ex, vals in per_mode_files if vals]
+    files = [project_values, user_values, *mode_values]
+    data_raw = _resolve_data_dir(project_values, user_values, mode_values)
+    data = data_raw if _is_resolved_abs_path(data_raw) else ""
     if parsed["models_flag"]:
         models_value = ":".join(parsed["models"])
     else:
@@ -794,12 +1330,16 @@ def build_plan(parsed: dict) -> dict:
     if parsed["refuse_flag"]:
         refuse_value = ":".join(parsed["refuse"])
     else:
-        refuse_value = _env_or_file("A770B_REFUSE", files, "")
+        refuse_raw = _env_or_file("A770B_REFUSE", files, "")
+        refuse_value = _expand_env_vars(refuse_raw, data) if refuse_raw else ""
     if parsed["seat_flag"]:
         seat = parsed["seat_repo"]
     else:
-        seat = _env_or_file("A770B_SEAT", files, os.path.join(data, "seat") if data else None)
-    install, switch = _install(user_exists, user_keys, project_exists, project_keys)
+        seat_raw = _env_or_file("A770B_SEAT", files, os.path.join(data, "seat") if data else None)
+        seat = _expand_env_vars(seat_raw, data) if seat_raw else None
+    install, switch = _install(
+        user_exists, user_values, project_exists, project_values, per_mode_files
+    )
     recipes, catalog_error = _catalog_recipes()
     if parsed["engines_preselected"]:
         engine_names = list(parsed["engines"])
@@ -807,8 +1347,9 @@ def build_plan(parsed: dict) -> dict:
         engine_names = list(recipes)
     lock_path = os.path.join(data, "engines.lock.json") if data else ""
     engines = _engine_reports(engine_names, recipes, data, project) if not catalog_error else []
-    opencode = _opencode()
+    opencode = _opencode(files, data)
     tools = _probe_tools()
+    card = _card(project, files)
     choices = {
         "engines": engine_names,
         "engines_preselected": parsed["engines_preselected"],
@@ -827,12 +1368,29 @@ def build_plan(parsed: dict) -> dict:
     command_input = dict(parsed)
     command_input["engines"] = engine_names
     unchanged = (
-        "nothing was changed; not available in this release: " + _apply_command(command_input)
+        "nothing was changed; run: " + _apply_command(command_input)
     )
-    actions = _actions(install, {
-        **choices,
-        "engines_preselected": parsed["engines_preselected"],
-    }, opencode["state"].startswith("OpenCode 1 is already selected"))
+    env_plan = plan_builder_env_changes(
+        parsed,
+        card,
+        project=project,
+        user_path=user_path,
+        project_path=project_path,
+        user_exists=user_exists or os.path.lexists(user_path),
+        project_exists=project_exists or os.path.lexists(project_path),
+        user_values=user_values,
+        project_values=project_values,
+        per_mode_files=per_mode_files,
+    )
+    actions = _actions(
+        install,
+        {
+            **choices,
+            "engines_preselected": parsed["engines_preselected"],
+        },
+        opencode["state"].startswith("OpenCode 1 is already selected"),
+        env_plan,
+    )
     choices_out = {
         key: value for key, value in choices.items()
         if key not in (
@@ -848,7 +1406,7 @@ def build_plan(parsed: dict) -> dict:
             "root": os.geteuid() == 0,
         },
         "tools": tools,
-        "card": _card(project, user_values),
+        "card": card,
         "config": {
             "user_builder_env": {"path": str(user_path), "exists": user_exists, "keys": user_keys},
             "project_builder_env": {
@@ -865,6 +1423,7 @@ def build_plan(parsed: dict) -> dict:
             "install": install,
             "switch": switch,
             "catalog_error": catalog_error,
+            "env_errors": chain["env_errors"],
         },
         "engines": engines,
         "models": {
@@ -885,7 +1444,7 @@ def build_plan(parsed: dict) -> dict:
     }
 
 
-def _render(plan: dict) -> str:
+def _render(plan: dict, *, include_unchanged: bool = True) -> str:
     host = plan["host"]
     lines = [
         "setup plan",
@@ -966,6 +1525,8 @@ def _render(plan: dict) -> str:
         lines.append("    store: none")
     lines.append(f"  install: {config['install']}")
     lines.append(f"  {config['switch']}")
+    for env_err in config.get("env_errors") or []:
+        lines.append(f"  gap: {env_err}")
     opencode = plan["opencode"]
     lines.append("opencode:")
     lines.append(f"  state: {opencode['state']}")
@@ -1024,7 +1585,8 @@ def _render(plan: dict) -> str:
     lines.append("actions:")
     for action in plan["actions"]:
         lines.append(f"  {action['n']}. {action['kind']}: {action['text']}")
-    lines.append(plan["choices"]["unchanged"])
+    if include_unchanged:
+        lines.append(plan["choices"]["unchanged"])
     return "\n".join(lines) + "\n"
 
 
@@ -1034,10 +1596,10 @@ def _known_engines() -> tuple[set[str], str | None]:
 
 
 def _parse(argv: list[str]) -> dict:
-    if any(arg == "--apply" or arg.startswith("--apply=") for arg in argv):
-        print(APPLY_LINE, file=sys.stderr)
-        raise SystemExit(2)
     parsed = {
+        "plan": False,
+        "apply": False,
+        "yes": False,
         "json": False,
         "engines": [],
         "engines_preselected": False,
@@ -1055,8 +1617,14 @@ def _parse(argv: list[str]) -> dict:
     index = 0
     while index < len(argv):
         arg = argv[index]
-        if arg in ("--plan", "--json"):
-            if arg == "--json":
+        if arg in ("--plan", "--apply", "--yes", "--json"):
+            if arg == "--plan":
+                parsed["plan"] = True
+            elif arg == "--apply":
+                parsed["apply"] = True
+            elif arg == "--yes":
+                parsed["yes"] = True
+            else:
                 parsed["json"] = True
             index += 1
             continue
@@ -1120,6 +1688,10 @@ def _parse(argv: list[str]) -> dict:
         else:
             parsed["seat_repo"] = value
             parsed["seat_flag"] = True
+    if parsed["plan"] and parsed["apply"]:
+        raise PlanError("--plan", "cannot be combined with --apply")
+    if parsed["yes"] and not parsed["apply"]:
+        raise PlanError("--yes", "requires --apply")
     return parsed
 
 
@@ -1131,6 +1703,10 @@ def main(argv: list[str] | None = None) -> int:
     except PlanError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    if parsed["apply"]:
+        import setup_apply
+
+        return setup_apply.run(parsed)
     plan = build_plan(parsed)
     if parsed["json"]:
         print(json.dumps(plan, indent=2))

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `local-build.sh setup --apply --yes` applies the setup plan. It writes missing keys to per-user `builder.env` and missing `compose/*.env` files for chosen engines. It also builds those engines, installs OpenCode `1.19.6` if needed, and warms the `uv` cache.
+- Setup never runs `sudo`, installs OS packages, starts a server, or downloads model weights. It never overwrites existing settings, never writes `A770B_VRAM_CAP_GIB`, and adds `A770B_SWITCH=ask` only on a new install.
+- Read-only preflight checks exit `2` before any write on host, path, `builder.env` syntax, or permission errors, or when `--yes` is omitted.
+- Each created resource is recorded in `$A770B_DATA/setup-manifest.json`. Existing files are backed up before editing, and remaining manual steps are printed at the end.
+- `local-build.sh` now strips `#` comments only outside quotes when reading `A770B_PROJECT` from `builder.env`, so project paths containing `#` work in installed copies.
+
 ## 0.7.0
 
 **A setup plan, one list of models, a way to pin the builder's model, local card definitions, and fixes from end-to-end testing.** This release adds `local-build.sh setup`, which prints what a machine needs and changes nothing; `models`, which gives each profile one state and the next command; `use` and `A770B_SWITCH`, which pin the model the builder uses; `check`, which tests an installed engine build; and a local card file with a card detector. It also carries the fixes from two rounds of end-to-end testing through the installed skill. The version moves from 0.6.12 to 0.7.0 because the patch number would pass 10.

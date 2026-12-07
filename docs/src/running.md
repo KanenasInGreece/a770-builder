@@ -54,24 +54,59 @@ This page covers installing, configuring and operating the `local-build` skill d
 
 ## Setup plan
 
-`local-build.sh setup` is the first look at a machine that has just cloned the project. It prints what the seat needs and changes nothing: it does not install a package, download a model, build an image or write a file. `setup --plan` prints the same plan. A missing tool, or a host with no discrete card, is part of that plan, and the command exits 0. A bad flag exits 2 and names the flag.
-
-The plan names the distribution and its version, the kernel, and whether the process is root. It names the card row whose PCI id matches a discrete device, including a device whose VRAM size was not verified and a row that exists only in `cards.local.json`. That device is marked size unverified and gets the same next line as `cards.py detect`: set `A770B_CARD` for that address. A PCI address that no shipped or local row matches is named, and its one next line is the `cards.py propose` line. The plan says whether `A770B_CARD` is set to an id, or not set, and whether that id is a known row. It lists the DRM card and render nodes under `/dev/dri` and the `render` and `video` group ids. Each host tool is present, with the version a query reported, or missing. `socat -V` is read from the first line that carries a version. `uv` must be 0.13.4 or newer.
-
-It reads the per-user builder.env, the project's `config/builder.env`, `engines.lock.json` under the data directory, the seat path and the model directories. It says which of those exist and which keys are set, and it does not print a stored token or key. A builder.env that exists and does not set `A770B_SWITCH` is an upgraded host: a later apply will not write `A770B_SWITCH=ask` over it. A machine with no builder.env is a new install, and a later apply will write that key. This command only prints which of the two it would be.
-
-There is no default engine. With no `--engines` the plan lists every recipe in `config/engines.json` and selects none. `--engines` names the ones a later apply would build or pull. The engines header is printed once. Each recipe includes what `engine build --plan` and `engine list` already print, indented under that recipe. A size the catalog does not state is `size: not known`. The project publishes no images. Images are built on the host from public bases.
-
-Profiled models are suggestions. The plan prints `local-build.sh models` and `local-build.sh fetch <profile>` and does not download. OpenCode reuses the check behind `setup-opencode` without `--yes`: the pinned download, and the one install command `local-build.sh setup-opencode --yes`.
-
-Package lines are text. A Fedora-family host gets one `sudo dnf install` line for the missing tools. A Debian-family host gets one `sudo apt install` line, and one line that Docker's apt repository must be added first, the wording in `docs/src/prerequisites.md`. A RHEL-like id, including Oracle Linux, read from `ID` and `ID_LIKE`, gets the package names only and does not list `moby-engine`. Any other distribution gets the package names only. Both add one line that the package names shown are Fedora's and may differ on this distribution. `uv` is not one of those packages. When it is missing or older than the floor in `harness/env.sh`, the next line points at the uv installation page named in `docs/src/prerequisites.md`. The plan says the lines are printed and never executed. A numbered list says what `setup --apply --yes` would write and what it would download or build. `A770B_MODELS`, `A770B_MODEL_STORE`, `A770B_DOWNLOAD_DIR`, `A770B_REFUSE` and `A770B_SEAT` are in that list only when the command was given the flag that sets them. That apply command is not in this release. The last line says nothing was changed.
+Run `local-build.sh setup` right after cloning the project to see what this machine needs. It is read-only: it installs no OS packages, downloads no models, builds no images, and writes no files.
 
 ```bash
 bash <skill-dir>/scripts/local-build.sh setup
 bash <skill-dir>/scripts/local-build.sh setup --plan --json
+bash <skill-dir>/scripts/local-build.sh setup --apply --yes --engines llama-vulkan
 ```
 
-`--json` prints one object whose keys are `host`, `tools`, `card`, `config`, `engines`, `models`, `opencode`, `choices`, `actions` and `package_commands`. `--models`, `--store` and `--refuse` take colon-separated absolute paths, the same shape as the model directory lists. `--download-dir` and `--seat-repo` take one absolute path. `--engines` takes recipe names from `config/engines.json`.
+`setup --plan` prints the same plan as `setup`. Missing tools or a missing discrete Arc card appear as gaps and the command still exits `0`. An unknown, repeated, or invalid flag exits `2` and names that flag. The final line confirms nothing was changed and prints the matching `setup --apply --yes` command.
+
+**What the plan checks and prints:**
+
+- **Host and GPU:** distribution, version, kernel, root status, discrete Arc cards matching `config/cards.json` or `cards.local.json`, whether `A770B_CARD` is set to a known row, `/dev/dri` nodes, and `render`/`video` group ids. A matched card whose VRAM size cannot be verified prints the `cards.py detect` next step (`A770B_CARD` for that address). An unknown PCI id prints the `cards.py propose` command.
+- **Host tools and OS packages:** present/missing status and version for each required tool (`uv` must be `0.13.4` or newer). Missing OS tools are printed as text only and **never executed**: a `sudo dnf install` line on Fedora-family hosts, a `sudo apt install` line on Debian-family hosts (noting to add Docker's apt repository first when Docker is missing, per `docs/src/prerequisites.md`), and Fedora package names only on RHEL-like (including Oracle Linux, omitting `moby-engine`) and other distributions with a note that names may differ. `uv` is never in those package lines; when missing or below the `harness/env.sh` floor, the plan points to the `uv` install page in `docs/src/prerequisites.md`.
+- **Existing configuration:** checks per-user `builder.env`, project `config/builder.env`, active `builder.<mode>.env` files, `engines.lock.json`, the seat repo, and model directories. Prints which exist and which key names are set in `builder.env` (**never** stored tokens or secret values), whether this host is a new install or an upgraded host, and any unsupported lines as gaps.
+- **Engines, OpenCode, and models:** there is no default engine. Without `--engines`, the plan lists every recipe in `config/engines.json` and selects none; any catalog entry without an estimate shows `size: not known`. This project publishes no images: container images are pulled or built on the host from public bases. For OpenCode, it shows whether OpenCode 1 is already selected or what `local-build.sh setup-opencode --yes` would download. Profiled models are suggestions only: the plan prints `local-build.sh models` and `local-build.sh fetch <profile>` and downloads nothing.
+- **Planned actions:** a numbered list of what `setup --apply --yes` would write, keep, build, or warm, using the same rules as apply.
+
+**Flags:**
+
+- `--engines <a,b>`: recipe names from `config/engines.json` to select for `setup --apply --yes`.
+- `--models`, `--store`, `--refuse`: colon-separated absolute paths.
+- `--download-dir`, `--seat-repo`: one absolute path each.
+- `--json`: prints one JSON object with keys `host`, `tools`, `card`, `config`, `engines`, `models`, `opencode`, `choices`, `actions`, and `package_commands`.
+
+### Applying setup (`setup --apply --yes`)
+
+`local-build.sh setup --apply --yes` applies the plan non-interactively. It **never** runs `sudo`, installs OS packages, starts a server, downloads model weights, overwrites existing settings, or writes `A770B_VRAM_CAP_GIB`.
+
+- `--apply` without `--yes` prints the plan and the exact `--apply --yes` command, changes nothing, and exits `2`.
+- `--yes` without `--apply`, or `--plan` with `--apply`, exits `2` and names the flags.
+- `--json` writes one JSON object (`plan`, `preflight`, `steps`, `remaining`) to stdout and sends child command output to stderr.
+
+**What apply refuses:** preflight checks run read-only and exit `2` before any write if any of these hold:
+
+- The process is running as `root`.
+- A tool needed by your chosen steps is missing or too old: `python3`, `uv` (or `uvx` if installed) below `0.13.4`, `curl` when OpenCode needs to be installed, `docker` with `compose` and `buildx` for container engines, or `git` for recipes that clone source.
+- `A770B_SEAT` overlaps `A770B_REFUSE` by real path (values are expanded with `A770B_DATA`; relative or unexpanded paths are skipped).
+- `A770B_DATA` does not expand to an absolute path, points to a non-directory, or is a dangling symlink (a symlink to an existing directory is accepted).
+- Per-user `builder.env`, project `config/builder.env`, or an active `builder.<mode>.env` is not a regular file (or symlink to one), is unreadable, or contains an unsupported line (the error names the file and line number).
+- A target file or directory is not writable, or a target that must not be a symlink (`compose/`, the OpenCode directory, a new `builder.env` parent directory, `setup.flock`, or a managed `compose/vllm.env`) is a symlink.
+- `A770B_DATA` cannot be quoted in Docker Compose `.env` syntax when writing `compose/vllm.env` (for example, paths with `:`, newlines, or mixed quotes with `$`).
+- An existing `$A770B_DATA/setup-manifest.json` is a symlink, not a regular file, or cannot be parsed, or `config/engines.json` / `engines.lock.json` is invalid when `--engines` is given.
+
+**`builder.env` syntax understood by `setup`:** `setup` reads `builder.env` and active `builder.<mode>.env` **without sourcing them**, so no shell code is executed. It accepts blank lines, `#` comments, and plain (`KEY=value`) or `export KEY=value` assignments. Inside values it understands single quotes, double quotes, backslash escapes, earlier assignments in the loaded files, `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR-default}`, unquoted `~` at the start or after `:`, and empty-value fallbacks (such as an empty `A770B_DATA`). Any other line — or a value with unquoted whitespace, unquoted `;`, `&`, `|`, `$(`, or unescaped `$(` in double quotes — is a gap in the plan and refuses apply with file and line number.
+
+**What apply does:**
+
+1. **Per-user `builder.env`.** Appends shell-quoted keys only when unset or empty across per-user `builder.env`, project `config/builder.env`, and active `builder.<mode>.env`. If an active `builder.<mode>.env` sets a key empty, it shadows per-user `builder.env`, so setup leaves it alone and tells you to edit that per-mode file. It writes `A770B_PROJECT`, `A770B_SWITCH=ask` (on a new install only, never on an upgraded host), `A770B_CARD` (when one discrete Arc card matches a builder row), and only the path keys whose flags you passed (`A770B_MODELS`, `A770B_MODEL_STORE`, `A770B_DOWNLOAD_DIR`, `A770B_REFUSE`, `A770B_SEAT`). Passing `--models` without `--download-dir` also sets `A770B_DOWNLOAD_DIR` to the first `--models` directory, unless `A770B_MODELS` is already kept or `A770B_MODELS` in the environment excludes it. New files are mode `0600`; existing files are backed up beside the target before appending, keeping original bytes, permissions, and symlinks. `A770B_VRAM_CAP_GIB` is never written (measure it with `nvtop -s`).
+2. **Compose `.env` files and vLLM by-path directory.** Written only for container recipes named in `--engines` (Strata needs none). New files fill in this host's DRM by-path nodes and `render`/`video` group ids (plus resolved card and render nodes for SGLang) and comment out `A770B_*_IMAGE` so `engines.lock.json` supplies the built image. Existing compose `.env` files are untouched, except a setup-managed `compose/vllm.env` whose `A770B_BY_PATH_DIR` is empty: setup creates `$A770B_DATA/dri-by-path` with only the builder card's two links (`../card0` and `../renderD128`), backs up `compose/vllm.env` if rewriting it, preserves its mode, and quotes `A770B_BY_PATH_DIR` in Compose `.env` syntax. Any non-empty `A770B_BY_PATH_DIR` or a pre-existing directory with other entries is left alone.
+3. **Engines, OpenCode, and `uv` cache.** Runs `engine build <recipe> --yes` for each chosen supported engine not already recorded as `tested` or `latest` in `engines.lock.json` (bring-your-own recipes remain manual). Installs OpenCode `1.19.6` via `setup-opencode --yes` only when no OpenCode 1 binary is selected. Warms `A770B_UV_CACHE` with `harness/warm_cache.sh` (a relative or unexpanded `A770B_UV_CACHE` is warmed without being recorded in the manifest). Prints remaining manual items at the end (such as `A770B_VRAM_CAP_GIB`, `A770B_REFUSE`, seat clone, missing host/compose steps, Strata/SGLang follow-ups, `local-build.sh models`, `local-build.sh fetch <profile>`, and `local-build.sh check <profile>`).
+
+**Manifest, locking, and interruptions:** concurrent runs wait on `$A770B_DATA/setup.flock` with a notice and re-read config under the lock. Each created file, directory, symlink, backup, added `builder.env` key, built engine, OpenCode directory, and tracked `uv` cache directory is recorded atomically in `$A770B_DATA/setup-manifest.json` and merged across runs; pre-existing resources (including a symlinked `A770B_DATA` or its target) are never listed as created. A later `uninstall` removes recorded directories only when empty. A step failure exits `1`, and `Ctrl-C` exits non-zero without a traceback, after naming what stopped, what already changed, and the command to re-run.
 
 ## First checks
 
@@ -109,7 +144,7 @@ Invoke commands as `bash <skill-dir>/scripts/local-build.sh <command>`. There is
 | `fetch <profile> [--yes]` | Prints the size, licence, destination and free space. Without `--yes` that plan is all it does, and it exits `2`. It downloads only with `--yes`. |
 | `swap in <profile\|name>` · `swap out <name> --yes` | Copies storage into the working directory when there is room. Removes the working copy only with `--yes`, and only when a different storage copy matches. |
 | `reset [<seat>]` | Removes tracked, untracked and ignored changes in the seat (default `A770B_SEAT`), keeping the brief copy; the exception is on [security.html](security.html#after-the-model-has-finished). |
-| `setup [--plan] [--apply] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]` | Prints the read-only plan in [Setup plan](#setup-plan). Exits 0 when a plan was printed. `setup --apply` exits 2 and creates nothing. |
+| `setup [--plan \| --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]` | Prints the read-only plan in [Setup plan](#setup-plan), or applies it with `--apply --yes` (never runs `sudo`, never invents `A770B_VRAM_CAP_GIB`, and writes `$A770B_DATA/setup-manifest.json`). `--apply` without `--yes` prints the plan and exits `2`. |
 | `version` | Prints the skill's and checkout's versions; warns when they differ. |
 | `check-update` | Asks `A770B_UPDATE_URL` once for a newer release: exit `0` current, `1` newer, `2` offline. |
 
