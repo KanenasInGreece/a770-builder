@@ -25,7 +25,7 @@
 # ${XDG_CONFIG_HOME:-~/.config}/a770-builder/builder.env, then the default ~/local-ai/A770_Builder. Every other path
 # and knob comes from the project's harness/env.sh (see config/builder.env.example).
 set -uo pipefail
-SKILL_VERSION=0.6.12            # the version of THIS installed copy; the project's VERSION file must match (see `version`)
+SKILL_VERSION=0.7.0            # the version of THIS installed copy; the project's VERSION file must match (see `version`)
 die(){ echo "⛔ $*" >&2; exit 2; }
 # An unset HOME is the account's home from the passwd database (field 6, not the
 # shell). An empty result is a refusal: the rest of this script reads HOME under set -u.
