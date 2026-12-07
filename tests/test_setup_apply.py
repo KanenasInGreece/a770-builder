@@ -2069,3 +2069,104 @@ def test_tilde_after_colon_in_list_values(tmp_path: Path):
     quoted_plan = _run_setup(lay, ["--plan", "--json"])
     assert quoted_plan.returncode == 0, quoted_plan.stderr
     assert json.loads(quoted_plan.stdout)["choices"]["models"] == ["/opt/m", "~/literal"]
+
+
+def test_upgraded_host_without_switch_reports_remaining_and_silent_when_set(tmp_path: Path):
+    lay_upg = _make_layout(tmp_path / "upgraded", with_card=False)
+    cfg_dir = lay_upg["xdg"] / "a770-builder"
+    cfg_dir.mkdir(parents=True)
+    user_env = cfg_dir / "builder.env"
+    user_env.write_text("A770B_MODELS=/keep/models\n", encoding="utf-8")
+
+    res1 = _run_setup(lay_upg, ["--apply", "--yes", "--json"])
+    assert res1.returncode == 0, res1.stderr
+    doc1 = json.loads(res1.stdout)
+    assert "A770B_SWITCH" not in user_env.read_text(encoding="utf-8")
+    assert any(
+        "A770B_SWITCH is not set" in item
+        and "replaced without asking" in item
+        and "A770B_SWITCH=ask" in item
+        and str(user_env) in item
+        for item in doc1["remaining"]
+    ), doc1["remaining"]
+
+    user_env.write_text(user_env.read_text(encoding="utf-8") + "A770B_SWITCH=never\n", encoding="utf-8")
+    res2 = _run_setup(lay_upg, ["--apply", "--yes", "--json"])
+    assert res2.returncode == 0, res2.stderr
+    doc2 = json.loads(res2.stdout)
+    assert all("A770B_SWITCH" not in item for item in doc2["remaining"]), doc2["remaining"]
+
+    lay_new = _make_layout(tmp_path / "fresh", with_card=False)
+    res_new = _run_setup(lay_new, ["--apply", "--yes", "--json"])
+    assert res_new.returncode == 0, res_new.stderr
+    doc_new = json.loads(res_new.stdout)
+    new_env = lay_new["xdg"] / "a770-builder" / "builder.env"
+    assert "A770B_SWITCH='ask'" in new_env.read_text(encoding="utf-8")
+    assert all("A770B_SWITCH" not in item for item in doc_new["remaining"]), doc_new["remaining"]
+
+
+def test_existing_compose_env_drm_card_mismatch_reports_both_values_and_keeps_file(tmp_path: Path):
+    # 1. Mismatched by-path node keeps file unchanged and names both values in step 2 and remaining.
+    lay_mismatch = _make_layout(tmp_path / "mismatch")
+    compose_env = lay_mismatch["proj"] / "compose" / "a770-vulkan.env"
+    mismatched_node = "/dev/dri/by-path/pci-0000:0b:00.0-card"
+    orig_bytes = (
+        "# pre-existing\n"
+        f"A770B_DRM_CARD={mismatched_node}\n"
+    ).encode("utf-8")
+    compose_env.write_bytes(orig_bytes)
+
+    res = _run_setup(lay_mismatch, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
+    assert res.returncode == 0, res.stderr
+    assert compose_env.read_bytes() == orig_bytes
+    doc = json.loads(res.stdout)
+    expected_node = str(lay_mismatch["dri"] / "by-path" / f"pci-{lay_mismatch['bdf']}-card")
+    step2 = next(s for s in doc["steps"] if s["step"] == 2)
+    assert step2["status"] == "kept"
+    assert mismatched_node in step2["detail"]
+    assert expected_node in step2["detail"]
+    assert any(
+        mismatched_node in item and expected_node in item and str(compose_env) in item
+        for item in doc["remaining"]
+    ), doc["remaining"]
+
+    # 2. Non-by-path value is ignored silently and file stays unchanged.
+    lay_non_bypath = _make_layout(tmp_path / "non-bypath")
+    compose_non = lay_non_bypath["proj"] / "compose" / "a770-vulkan.env"
+    non_bypath_node = "/dev/dri/card0"
+    orig_non_bypath = f"A770B_DRM_CARD={non_bypath_node}\n".encode("utf-8")
+    compose_non.write_bytes(orig_non_bypath)
+    res2 = _run_setup(lay_non_bypath, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
+    assert res2.returncode == 0, res2.stderr
+    assert compose_non.read_bytes() == orig_non_bypath
+    doc2 = json.loads(res2.stdout)
+    step2_non_bypath = next(s for s in doc2["steps"] if s["step"] == 2)
+    assert "A770B_DRM_CARD" not in step2_non_bypath["detail"]
+    assert all("A770B_DRM_CARD" not in item for item in doc2["remaining"])
+
+    # 3. Unresolved configured card stays silent and keeps file unchanged.
+    lay_unresolved = _make_layout(tmp_path / "unresolved", with_card=False, with_dri=False)
+    compose_unres = lay_unresolved["proj"] / "compose" / "a770-vulkan.env"
+    orig_unresolved = f"A770B_DRM_CARD={mismatched_node}\n".encode("utf-8")
+    compose_unres.write_bytes(orig_unresolved)
+    res3 = _run_setup(lay_unresolved, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
+    assert res3.returncode == 0, res3.stderr
+    assert compose_unres.read_bytes() == orig_unresolved
+    doc3 = json.loads(res3.stdout)
+    step2_unresolved = next(s for s in doc3["steps"] if s["step"] == 2)
+    assert "A770B_DRM_CARD" not in step2_unresolved["detail"]
+    assert all("A770B_DRM_CARD" not in item for item in doc3["remaining"])
+
+    # 4. Matching by-path node stays silent.
+    lay_match = _make_layout(tmp_path / "match")
+    compose_match = lay_match["proj"] / "compose" / "a770-vulkan.env"
+    match_node = str(lay_match["dri"] / "by-path" / f"pci-{lay_match['bdf']}-card")
+    orig_match = f"A770B_DRM_CARD={match_node}\n".encode("utf-8")
+    compose_match.write_bytes(orig_match)
+    res4 = _run_setup(lay_match, ["--apply", "--yes", "--engines", "llama-vulkan", "--json"])
+    assert res4.returncode == 0, res4.stderr
+    assert compose_match.read_bytes() == orig_match
+    doc4 = json.loads(res4.stdout)
+    step2_match = next(s for s in doc4["steps"] if s["step"] == 2)
+    assert "A770B_DRM_CARD" not in step2_match["detail"]
+    assert all("A770B_DRM_CARD" not in item for item in doc4["remaining"])

@@ -779,16 +779,75 @@ def test_detect_names_the_missing_size_and_the_next_command(tmp_path, capsys):
 
 
 def test_detect_names_each_shipped_card_with_its_bus(tmp_path, capsys):
-    """Two unverified shipped cards each get a bus address, and a non-builder role is named."""
+    """When a builder card and an encoder card are unverified, only the builder gets A770B_CARD."""
     root = tmp_path / "pci"
     _device(root, "0000:03:00.0", "0x8086", "0x56a0", "0x030000")
     _device(root, "0000:05:00.0", "0x8086", "0xe20b", "0x030000")
     assert cards.main(["detect", "--pci-root", str(root), "--no-nvtop"]) == 2
     err = capsys.readouterr().err
     assert "A770B_CARD=a770 for 0000:03:00.0" in err
-    assert "A770B_CARD=b580 for 0000:05:00.0" in err
-    assert "A770B_CARD_ROLE=builder" in err
+    assert "A770B_CARD=b580" not in err
+    assert "A770B_CARD_ROLE=builder" not in err
+    assert "b580 at 0000:05:00.0" in err
+    assert "not a builder card" in err
     assert "propose" not in err
+
+
+def test_detect_keeps_nvtop_gap_and_encoder_only_role_advice(tmp_path, capsys):
+    """detect still says nvtop supplied no rows and keeps A770B_CARD_ROLE=builder when only an encoder is found."""
+    root = tmp_path / "pci"
+    _device(root, "0000:05:00.0", "0x8086", "0xe20b", "0x030000")
+    assert cards.main(["detect", "--pci-root", str(root), "--no-nvtop"]) == 2
+    err = capsys.readouterr().err
+    assert "nvtop supplied no rows" in err
+    assert "setup did not read nvtop" not in err
+    assert "A770B_CARD=b580 for 0000:05:00.0 and A770B_CARD_ROLE=builder." in err
+
+
+def test_unverified_message_checks_builder_selection_and_role_override(tmp_path):
+    """selected_card omits the set line only for a present builder or encoder + role=builder."""
+    root = tmp_path / "pci"
+    builder_bdf = "0000:03:00.0"
+    encoder_bdf = "0000:05:00.0"
+    other_builder_bdf = "0000:06:00.0"
+    _device(root, builder_bdf, "0x8086", "0x56a0", "0x030000")
+    _device(root, encoder_bdf, "0x8086", "0xe20b", "0x030000")
+    _device(root, other_builder_bdf, "0x8086", "0xe223", "0x030000")
+
+    enc_only = {"devices": [], "unverified": [encoder_bdf]}
+    msg = cards._unverified_message(enc_only, None, root, selected_card="b580", selected_role="")
+    assert "Next: set A770B_CARD_ROLE=builder." in msg
+    assert "set A770B_CARD=" not in msg
+
+    msg = cards._unverified_message(enc_only, None, root, selected_card="b580", selected_role="builder")
+    assert "set A770B_CARD=" not in msg
+    assert "A770B_CARD_ROLE=builder" not in msg
+
+    both = {"devices": [], "unverified": [builder_bdf, encoder_bdf]}
+    msg = cards._unverified_message(both, None, root, selected_card="b580")
+    assert f"Next: set A770B_CARD=a770 for {builder_bdf}." in msg
+    assert f"b580 at {encoder_bdf} has role encoder and is not a builder card." in msg
+    assert "set A770B_CARD=b580" not in msg
+    assert "A770B_CARD_ROLE=builder" not in msg
+
+    verified_plus_unverified_builder = {
+        "devices": [{"bdf": builder_bdf, "pci": "8086:56a0"}],
+        "unverified": [other_builder_bdf],
+    }
+    msg = cards._unverified_message(verified_plus_unverified_builder, None, root, selected_card="a770")
+    assert "set A770B_CARD=" not in msg
+
+    verified_builder_unverified_enc = {
+        "devices": [{"bdf": builder_bdf, "pci": "8086:56a0"}],
+        "unverified": [encoder_bdf],
+    }
+    msg = cards._unverified_message(verified_builder_unverified_enc, None, root, selected_card="b580")
+    assert f"Next: set A770B_CARD=a770 for {builder_bdf}." in msg
+    assert "not a builder card" in msg
+
+    msg = cards._unverified_message(verified_builder_unverified_enc, None, root, selected_card="a770")
+    assert "set A770B_CARD=" not in msg
+    assert "not a builder card" in msg
 
 
 def test_detect_an_unknown_pci_id_still_names_propose(tmp_path, capsys):

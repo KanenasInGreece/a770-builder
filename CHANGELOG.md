@@ -7,6 +7,10 @@
 - Read-only preflight checks exit `2` before any write on host, path, `builder.env` syntax, or permission errors, or when `--yes` is omitted.
 - Each created resource is recorded in `$A770B_DATA/setup-manifest.json`. Existing files are backed up before editing, and remaining manual steps are printed at the end.
 - `local-build.sh` now strips `#` comments only outside quotes when reading `A770B_PROJECT` from `builder.env`, so project paths containing `#` work in installed copies.
+- Setup says it did not read `nvtop` instead of reporting empty `nvtop` rows. `cards.py detect` keeps its `nvtop` messages.
+- When unverified devices include a builder card, `setup` and `cards.py detect` advise `A770B_CARD` only for builder cards and note other devices. When the chosen card is wrong or lacks the builder role, `setup` says to set `A770B_CARD` or add `A770B_CARD_ROLE=builder`.
+- On an upgraded host without `A770B_SWITCH`, `setup` still leaves `builder.env` untouched. The plan and remaining list now note that a different model is replaced without asking and where to add `A770B_SWITCH=ask`.
+- Plan action lines now skip compose env steps when no chosen engine needs one and skip building engines already in `engines.lock.json`. Kept compose env files with a differing `A770B_DRM_CARD` by-path node stay unchanged and name both values.
 
 ## 0.7.0
 

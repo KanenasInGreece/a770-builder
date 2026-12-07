@@ -783,23 +783,47 @@ def _shipped_pci_to_card() -> dict[str, str]:
     return found
 
 
-def _unverified_message(found, nvtop_devices, pci_root=None) -> str:
+def _unverified_message(
+    found,
+    nvtop_devices,
+    pci_root=None,
+    *,
+    nvtop_note: str | None = None,
+    cards_map: dict | None = None,
+    selected_card: str = "",
+    selected_role: str = "",
+) -> str:
     """Say which size input is missing and the next command.
 
-    A device whose PCI id is a shipped card already has a measured cap, so the
-    next command is to set A770B_CARD. propose refuses those ids. An unknown PCI
-    id still names propose. Sysfs shows the vendor, the class and the address
-    without raised privileges. It does not show the dedicated size once
+    A device whose PCI id is a known card already has a measured cap, so the
+    next command is to set A770B_CARD. When a builder-role card is present
+    (listed unverified or verified), only builder-role cards are advised for
+    A770B_CARD and non-builder unverified devices are noted as non-builder
+    cards; the set instruction is omitted only when selected_card already names
+    a present builder-role card. When no builder-role card is present,
+    A770B_CARD=<id> for <bdf> and A770B_CARD_ROLE=builder is advised unless both
+    are already in effect (selected_card names a present non-builder card and
+    selected_role == "builder"); when only the card is set, adding
+    A770B_CARD_ROLE=builder is advised. propose refuses known ids. An unknown
+    PCI id still names propose. Sysfs shows the vendor, the class and the
+    address without raised privileges. It does not show the dedicated size once
     mem_info_vram_total is absent, and a nvtop row with no bus id cannot be tied
-    to one device while the integrated display device is present. The PCI BAR
-    is not a size.
+    to one device while the integrated display device is present. The PCI BAR is
+    not a size. Optional nvtop_note, cards_map, selected_card, and selected_role
+    allow callers that do not run nvtop or that merge local cards to supply
+    their own context.
     """
     listed = ", ".join(found["unverified"])
     parts = [
         f"dedicated VRAM size was not verified for {listed}.",
         "mem_info_vram_total is missing.",
     ]
-    gap = _nvtop_gap(nvtop_devices)
+    if nvtop_note is not None:
+        gap = nvtop_note
+    elif nvtop_devices is None:
+        gap = "nvtop was not read."
+    else:
+        gap = _nvtop_gap(nvtop_devices)
     if gap:
         parts.append(gap)
     if found.get("integrated_display"):
@@ -810,9 +834,31 @@ def _unverified_message(found, nvtop_devices, pci_root=None) -> str:
             "so a lone nvtop row is not used."
         )
     parts.append("The PCI BAR is not read and is not a size.")
-    shipped = _shipped_pci_to_card()
-    roles = _shipped_roles()
-    named = False
+    if cards_map is not None:
+        pci_to_card = {
+            str(row["pci"]).lower(): str(cid)
+            for cid, row in cards_map.items()
+            if isinstance(row, dict) and isinstance(row.get("pci"), str) and row["pci"]
+        }
+        roles = {
+            str(cid): str(row.get("role") or "builder")
+            for cid, row in cards_map.items()
+            if isinstance(row, dict)
+        }
+    else:
+        pci_to_card = _shipped_pci_to_card()
+        roles = _shipped_roles()
+    verified_builders: list[tuple[str, str]] = []
+    verified_non_builder_ids: set[str] = set()
+    for dev in found.get("devices") or []:
+        dev_pci = str(dev.get("pci") or "").lower()
+        dev_card = pci_to_card.get(dev_pci)
+        if dev_card:
+            if roles.get(dev_card, "builder") == "builder":
+                verified_builders.append((dev_card, str(dev.get("bdf") or "")))
+            else:
+                verified_non_builder_ids.add(dev_card)
+    known_unverified: list[tuple[str, str, str]] = []
     unknown = False
     root = Path(pci_root) if pci_root else None
     for bdf in found.get("unverified") or []:
@@ -824,19 +870,43 @@ def _unverified_message(found, nvtop_devices, pci_root=None) -> str:
         if vendor is None or device_id is None:
             unknown = True
             continue
-        card_id = shipped.get(f"{vendor:04x}:{device_id:04x}")
+        card_id = pci_to_card.get(f"{vendor:04x}:{device_id:04x}")
         if not card_id:
             unknown = True
             continue
-        named = True
-        role = roles.get(card_id, "builder")
-        if role != "builder":
-            parts.append(
-                f"Next: set A770B_CARD={card_id} for {bdf} and A770B_CARD_ROLE=builder."
-            )
+        known_unverified.append((card_id, bdf, roles.get(card_id, "builder")))
+    builders = [item for item in known_unverified if item[2] == "builder"]
+    non_builders = [item for item in known_unverified if item[2] != "builder"]
+    builder_card_ids = {card_id for card_id, _bdf, _role in builders} | {
+        card_id for card_id, _bdf in verified_builders
+    }
+    non_builder_card_ids = {
+        card_id for card_id, _bdf, _role in non_builders
+    } | verified_non_builder_ids
+    if known_unverified:
+        if builder_card_ids:
+            for card_id, bdf, role in non_builders:
+                parts.append(f"{card_id} at {bdf} has role {role} and is not a builder card.")
+            if not (bool(selected_card) and selected_card in builder_card_ids):
+                targets = (
+                    [(card_id, bdf) for card_id, bdf, _role in builders]
+                    or verified_builders
+                )
+                for card_id, bdf in targets:
+                    if bdf:
+                        parts.append(f"Next: set A770B_CARD={card_id} for {bdf}.")
+                    else:
+                        parts.append(f"Next: set A770B_CARD={card_id}.")
         else:
-            parts.append(f"Next: set A770B_CARD={card_id} for {bdf}.")
-    if unknown or not named:
+            if bool(selected_card) and selected_card in non_builder_card_ids:
+                if selected_role != "builder":
+                    parts.append("Next: set A770B_CARD_ROLE=builder.")
+            else:
+                for card_id, bdf, _role in non_builders:
+                    parts.append(
+                        f"Next: set A770B_CARD={card_id} for {bdf} and A770B_CARD_ROLE=builder."
+                    )
+    if unknown or not known_unverified:
         parts.append(
             "Next: python3 harness/cards.py propose --card <id> --mode inference "
             "--total-gib <GiB> --idle-gib <GiB>."
