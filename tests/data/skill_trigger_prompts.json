@@ -1,0 +1,30 @@
+{
+  "should": [
+    "Set up the local builder on this machine.",
+    "This host isn't configured yet—check what's missing and walk me through setting up local-build.",
+    "Uninstall the local builder configuration that setup created earlier.",
+    "Run it locally: write unit tests for src/parser.py from this spec.",
+    "Online APIs are rate-limited, so delegate this small edit to my local Intel Arc model.",
+    "This 45k-token log file is too big for my window—have a local model read and summarize it.",
+    "Verify the patch the local builder just produced and show me the test results.",
+    "What models can my Intel Arc card run right now, and which ones are missing weights?",
+    "Check whether I have any downloaded weights in my models folder that don't have a profile yet.",
+    "Will this new quantized GGUF work on my Arc? Qualify it overnight on llama.cpp.",
+    "Start serving a local coding model and benchmark its speed at 8k and 32k.",
+    "Stop the local model server and check if my updated vLLM build passes on this profile."
+  ],
+  "should_not": [
+    "Send these release notes to our hosted REST LLM API and summarize them.",
+    "Write a Python script to benchmark response latency against a cloud inference API.",
+    "Run llama.cpp locally on my NVIDIA RTX 4090 GPU.",
+    "Set up vLLM on my AMD Radeon card for local coding tasks.",
+    "SSH into my remote build server and start a local model over there.",
+    "Help me set up a local coding model on my laptop running macOS.",
+    "Fix the off-by-one bug in src/parser.py right here in my current checkout.",
+    "Refactor the billing module in this repo and run pytest on the changed files.",
+    "Uninstall Docker and ripgrep from this Ubuntu machine.",
+    "Remove my old Python virtualenvs and clean up the system apt cache.",
+    "Help me decide whether to use Postgres or SQLite for our new service architecture.",
+    "Install the local model runner for a second service user account on this host."
+  ]
+}
