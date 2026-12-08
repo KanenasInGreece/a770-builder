@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `local-build.sh doctor` now finishes its checks and summary on a host without `uv`, instead of stopping on an unbound variable.
 - Added `skills/local-build/SETUP.md` with the first-time setup and uninstall path for agents on an unconfigured host.
 - Tightened `skills/local-build/SKILL.md` with `setup` and `uninstall`, updated its trigger description, and added skill file and trigger-prompt tests.
 - `local-build.sh uninstall` removes only what setup recorded. Without `--yes` it prints the plan and exits 2. With `--yes` the heading is `uninstalled`.

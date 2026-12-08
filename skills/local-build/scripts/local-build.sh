@@ -202,7 +202,30 @@ else
   [ "${1:-}" != menu ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   # engine defers data directory creation so read-only list/--plan/refused calls create nothing.
   [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
-  . "$A770B_PROJECT/harness/env.sh" || { [ "${1:-}" = "doctor" ] || exit 2; }
+  if ! . "$A770B_PROJECT/harness/env.sh"; then
+    [ "${1:-}" = "doctor" ] || exit 2
+    : "${A770B_DATA:=$HOME/local-ai}"
+    : "${A770B_SEAT:=$A770B_DATA/seat}"
+    : "${A770B_UV_CACHE:=$A770B_DATA/seat-cache/uv}"
+    : "${A770B_SERVE:=compose}"
+    : "${A770B_DOCKER:=docker}"
+    : "${A770B_COMPOSE_FILE:=$A770B_PROJECT/compose/a770-vulkan.yaml}"
+    : "${A770B_COMPOSE_ENV_FILE:=${A770B_COMPOSE_FILE%.yaml}.env}"
+    : "${A770B_COMPOSE_PROJECT:=a770-builder}"
+    : "${A770B_CARD:=}"
+    : "${A770B_CARD_MODE:=display}"
+    : "${A770B_PROFILES:=}"
+    : "${A770B_PROFILES_FILE:=}"
+    : "${A770B_GPU_MATCH:=}"
+    : "${A770B_ALLOW_NO_NVTOP:=0}"
+    : "${A770B_REFUSE:=}"
+    : "${A770B_VRAM_CAP_GIB:=}"
+    : "${A770B_OPENCODE_BIN:=}"
+    : "${A770B_OPENCODE_HOME:=${XDG_DATA_HOME:-$HOME/.local/share}/a770-builder/opencode/1.19.6}"
+    if ! declare -F a770b_profile_var >/dev/null 2>&1; then
+      A770B_PROFILES=""
+    fi
+  fi
 fi
 . "$A770B_PROJECT/harness/guard.sh"
 # These are this script's own. An inherited value, including one a qualify job exported, does not open the fence.
@@ -1010,7 +1033,7 @@ doctor(){
     command -v "$t" >/dev/null 2>&1 && echo "ok   $t: on PATH" || { echo "MISSING $t: install $t"; missing=$((missing+1)); }
   done
   if [ -d "$A770B_UV_CACHE" ] && command -v uv >/dev/null 2>&1; then
-    if uv_run_no_project --with pytest --with pytest-asyncio python -c 'import pytest, pytest_asyncio' >/dev/null 2>&1; then
+    if declare -F uv_run_no_project >/dev/null 2>&1 && uv_run_no_project --with pytest --with pytest-asyncio python -c 'import pytest, pytest_asyncio' >/dev/null 2>&1; then
       echo "ok   offline grader: pytest + pytest-asyncio resolve from the warm cache"
     else
       echo "MISSING offline grader: pytest + pytest-asyncio are not resolvable from $A770B_UV_CACHE; run bash harness/warm_cache.sh"
@@ -1021,13 +1044,19 @@ doctor(){
     missing=$((missing+1))
   fi
   # Selection is local. A run will not install, so a gap names setup-opencode --yes.
-  if a770b_require_opencode_v1 >/dev/null 2>&1; then
+  if declare -F a770b_require_opencode_v1 >/dev/null 2>&1 && a770b_require_opencode_v1 >/dev/null 2>&1; then
     _oc_bin=$(a770b_opencode_bin 2>/dev/null || true)
     echo "ok   opencode: $_oc_bin/opencode"
   elif [ -n "${A770B_OPENCODE_BIN:-}" ] && [ -x "${A770B_OPENCODE_BIN}/opencode" ]; then
     echo "MISSING opencode: OpenCode 1 is required; 1.19.6 is the qualified release; set A770B_OPENCODE_BIN to that binary's directory"
     missing=$((missing+1))
-  elif [ -z "${A770B_OPENCODE_BIN:-}" ] && a770b_opencode_pin_supported; then
+  elif [ -z "${A770B_OPENCODE_BIN:-}" ] && {
+    if declare -F a770b_opencode_pin_supported >/dev/null 2>&1; then
+      a770b_opencode_pin_supported
+    else
+      python3 "$A770B_PROJECT/harness/opencode_pin.py" asset >/dev/null 2>&1
+    fi
+  }; then
     echo "MISSING opencode: OpenCode 1 is required; 1.19.6 is the qualified release; run: local-build.sh setup-opencode --yes"
     missing=$((missing+1))
   else
@@ -1271,11 +1300,11 @@ doctor(){
   # shipped (no card identity is the default). A770B_UBATCH stays a fixed default: 512 keeps GPU jobs under the
   # Intel Xe watchdog on any Intel card. One line per knob: the value in force, or the MISSING it needs.
   _a770b_required_input(){ local var="$1" label="$2" hint="$3" val
-    val="${!var}"
+    val="${!var:-}"
     if [ -n "$val" ]; then echo "ok   input $var=$val — $label"; else echo "MISSING input $var is unset — $label; $hint"; missing=$((missing+1)); fi
   }
   _a770b_doctor_input(){ local var="$1" default="$2" label="$3" val
-    val="${!var}"
+    val="${!var:-$default}"
     if [ "$val" = "$default" ]; then echo "ok   input $var=$val — $label (this project's default)"
     else echo "ok   input $var=$val — $label (your own override)"; fi
   }

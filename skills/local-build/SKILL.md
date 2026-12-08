@@ -17,7 +17,7 @@ Run commands as `bash <skill-dir>/scripts/local-build.sh <command>`, where `<ski
 
 On an unknown host, run `doctor` first. Run `status` before `run` or `serve` to check the live server, VRAM against `A770B_VRAM_CAP_GIB`, locks and whether the seat (`A770B_SEAT`, the standalone clone the model edits) is clean.
 
-**Unconfigured host or removal:** load [SETUP.md](SETUP.md) only when the user asks to set up or remove `local-build`, or when the host was never set up: `models` prints `card: (not set)`, `status` prints `no builder card set (A770B_CARD)`, or a command stops with `project not found`. Any other `MISSING` line from `doctor` (even when it exits `1` with `host not configured`) is a gap to fix by following the line itself, not a reason to run setup.
+**Unconfigured host or removal:** load [SETUP.md](SETUP.md) only when the user asks to set up or remove `local-build`, or when the host was never set up: `models` prints `card: (not set)`, `status` prints `no builder card set (A770B_CARD)`, or a command stops with `project not found` or `uv is not on PATH`. Any other `MISSING` line from `doctor` (even when it exits `1` with `host not configured`) is a gap to fix by following the line itself, not a reason to run setup.
 
 ## Act without asking
 
@@ -34,6 +34,7 @@ Ask the user first:
 - Removing setup files (`uninstall --yes`) or working weights (`swap out <name> --yes`).
 - Replacing a loaded model (`--replace`, or any switch that stops a different model).
 - `qualify` (takes the card for hours).
+- Raising the VRAM cap or ubatch, or setting `A770B_VRAM_CAP_GIB`.
 - Setting variables in a compose env file, `use`, changing `A770B_SWITCH`, or passing `--override-lock`.
 
 A calling agent must not set or override `A770B_SWITCH` or `A770B_SEAT_PROFILE` in the environment. The environment outranks `builder.env`.
@@ -99,23 +100,13 @@ There is no default profile: `serve` and `bench` require `<profile>`, and `run` 
 ## Delegate a task
 
 1. Write the brief: name exact files (never directories), the exact test command and a stop condition (`<project>/briefs/TEMPLATE.md`).
-2. Run `local-build.sh models`, then `local-build.sh menu`. Pick a `ready` row matching `use_for` (`profiles --name` shows the full text), useful window and speed.
-3. Dispatch (omitting `<seat>` uses the default seat):
-
-   ```bash
-   bash <skill-dir>/scripts/local-build.sh run <brief.md> --profile <profile>
-   ```
-
-   Capture lands at `$A770B_DATA/results/<label>.task.md` and `<label>.patch`.
-4. Confirm, then read the capture, patch and test output:
-
-   ```bash
-   bash <skill-dir>/scripts/local-build.sh verify <label>
-   ```
+2. Run `local-build.sh models`, then `local-build.sh menu`, and read `<project>/docs/src/catalogue.md` before choosing a model or setting. Pick a `ready` row matching `use_for` (`profiles --name` shows the full text), useful window and speed.
+3. Dispatch (omitting `<seat>` uses the default seat): `bash <skill-dir>/scripts/local-build.sh run <brief.md> --profile <profile>`. Capture lands at `$A770B_DATA/results/<label>.task.md` and `<label>.patch`.
+4. Confirm with `bash <skill-dir>/scripts/local-build.sh verify <label>`, then read the capture, patch and test output.
 
 Judge results by the capture and `verify`, never by an exit code or the model's own test line.
 
-**Time and spec.** `run`, `verify` and `qualify` set no clock of their own (a `qualify` watchdog stops stalled kit stages); omit `--timeout` and spec `"timeout"` unless the user asks for one, and end hangs with `stop-run`, `stop` or `qualify stop <job>`. In `--spec`, CLI flags win over spec keys and a spec cannot lower the sandbox floor.
+**Time and spec.** A run is never failed for taking long: `run`, `verify` and `qualify` set no clock of their own (a `qualify` watchdog stops stalled kit stages); omit `--timeout` and spec `"timeout"` unless the user asks for one, and end hangs with `stop-run`, `stop` or `qualify stop <job>`. Read `<project>/docs/src/running.md` ("Run specification") before passing `--spec`; CLI flags win over spec keys and a spec cannot lower the sandbox floor.
 
 ## Qualify a model
 
@@ -150,9 +141,9 @@ The seat lock (`use <profile>`) binds `run`, `serve` and `bench`, not `fetch`, `
 
 - [SETUP.md](SETUP.md): first-time setup on an unconfigured host or removing setup.
 - [references/engine-labels.md](references/engine-labels.md): when `menu` or `models` shows `engine_label`.
-- `<project>/docs/src/running.md`: before `fetch --yes`, `swap`, `engine build --yes`, Strata, a seat lock or a refused spec.
+- `<project>/docs/src/running.md`: before `--spec` ("Run specification"), `fetch --yes`, `swap`, `engine build --yes`, Strata, a seat lock or a refused spec.
 - `<project>/docs/src/profiling.md`: before `qualify start`, adding an exported row or interpreting `useful_ctx`.
 - `<project>/docs/src/prerequisites.md`: when `doctor` reports missing host packages or tools.
 - `<project>/AGENTS.md`: when running the measuring ladder by hand.
 - `<project>/kit/PROFILE.md`: when filling or interpreting registry fields.
-- `<project>/docs/src/catalogue.md` and `<project>/docs/src/measurements.md`: rejected models, settings and history.
+- `<project>/docs/src/catalogue.md` and `<project>/docs/src/measurements.md`: read the catalogue before choosing a model or setting; rejected models, settings and history.
