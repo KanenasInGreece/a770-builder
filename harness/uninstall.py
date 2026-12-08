@@ -556,6 +556,7 @@ def _classify(
     entries.append(Entry("image", "container images", "keep", "images are not removed"))
     _forget_shared_parents(entries, write_roots)
     _hold_data_inside_model(entries, data_dir, model_roots)
+    _spare_model_directories(entries, model_roots, write_roots)
     _keep_symlinked_config(entries, write_roots)
     return entries
 
@@ -907,6 +908,77 @@ def _hold_data_inside_model(entries: list[Entry], data_dir: str, model_roots: li
         if any(_path_inside(entry.path, root) for root in model_roots):
             entry.action = "keep"
             entry.reason = "uninstall will not remove files there. This path stays."
+
+
+def _model_directory_relation(path: str, model_roots: list[str]) -> str | None:
+    """``exact``, ``inside``, or ``ancestor`` when ``path`` meets a model directory."""
+    real = _realpath(path)
+    if real is None:
+        return None
+    found: str | None = None
+    for root in model_roots:
+        base = _realpath(root)
+        if base is None:
+            continue
+        if real == base:
+            return "exact"
+        if _strictly_contains(real, base):
+            found = "inside"
+        elif found != "inside" and _strictly_contains(base, real):
+            found = "ancestor"
+    return found
+
+
+def _strictly_contains(path: str, root: str) -> bool:
+    """True when real path ``path`` is strictly inside real path ``root``."""
+    if path == root or path == "/":
+        return False
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+def _model_directory_reason(relation: str) -> str:
+    if relation == "exact":
+        return "it is a model directory"
+    if relation == "ancestor":
+        return "a model directory is inside"
+    return "uninstall will not remove files there. This path stays."
+
+
+def _spare_model_directories(
+    entries: list[Entry],
+    model_roots: list[str],
+    write_roots: list[str],
+) -> None:
+    """A model directory, a directory inside one, or an ancestor of one is not removed.
+
+    That does not refuse the run, and it does not tell anyone to move the path.
+    An ancestor that is only a shared parent is forgotten. Any other such
+    directory is kept and named.
+    """
+    if not model_roots:
+        return
+    for entry in entries:
+        if entry.kind not in ("dir", "uv", "opencode") or entry.action == "drop":
+            continue
+        if entry.action not in ("remove", "keep"):
+            continue
+        relation = _model_directory_relation(entry.path, model_roots)
+        if relation is None:
+            continue
+        if entry.reason == "already absent":
+            entry.action = "drop"
+            continue
+        if relation == "ancestor" and _shared_parent(entry.path, write_roots):
+            entry.action = "drop"
+            entry.reason = ""
+            continue
+        if entry.action == "keep" and entry.reason:
+            continue
+        entry.action = "keep"
+        entry.reason = _model_directory_reason(relation)
 
 
 def _keep_symlinked_config(entries: list[Entry], write_roots: list[str]) -> None:

@@ -1419,6 +1419,61 @@ def test_empty_models_leaves_a_data_directory_inside_the_default(
     assert path.read_text(encoding="utf-8") == "made\n"
 
 
+def test_setup_data_under_default_models_leaves_the_model_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _bind_apply_bin: None,
+) -> None:
+    """HOME is new and the data directory is $HOME/LLM/tested/data.
+
+    Setup records $HOME/LLM, $HOME/LLM/tested, and the data directory.
+    Uninstall removes the config it wrote outside that tree and leaves every
+    other path under $HOME/LLM in place. The setup manifest stays, rewritten
+    so it no longer lists that config.
+    """
+    layout = apply_tests._make_layout(tmp_path, create_data_dir=False)
+    home = layout["home"]
+    models = home / "LLM" / "tested"
+    data = models / "data"
+    assert not (home / "LLM").exists()
+    result = apply_tests._run_setup(
+        layout, ["--apply", "--yes"], extra_env={"A770B_DATA": str(data)},
+    )
+    assert result.returncode == 0, result.stderr
+    manifest_path = data / "setup-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert str(home / "LLM") in manifest["directories"]
+    assert str(models) in manifest["directories"]
+    assert str(data) in manifest["directories"]
+    config = layout["xdg"] / "a770-builder" / "builder.env"
+    assert config.is_file()
+    manifest_rel = str(manifest_path.relative_to(home / "LLM"))
+    before = _tree_snapshot(home / "LLM")
+    del before[manifest_rel]
+
+    env = dict(layout["env"])
+    env["A770B_DATA"] = str(data)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "overlaps a model directory" not in err
+    assert "Move the recorded path" not in err
+    after = _tree_snapshot(home / "LLM")
+    del after[manifest_rel]
+    assert after == before
+    assert manifest_path.is_file()
+    assert str(config) not in manifest_path.read_text(encoding="utf-8")
+    assert not config.exists()
+
+
+def _tree_snapshot(root: Path) -> dict[str, bytes | None]:
+    found: dict[str, bytes | None] = {"": None}
+    for path in root.rglob("*"):
+        rel = str(path.relative_to(root))
+        if path.is_symlink() or not path.is_file():
+            found[rel] = None
+        else:
+            found[rel] = path.read_bytes()
+    return found
+
+
 def test_configured_models_still_leaves_the_default_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
