@@ -542,9 +542,14 @@ def _classify(
     _confine(entries, write_roots)
 
     for item in doc["backups"]:
+        path = item["path"]
+        # Gone already, same as a recorded file that is gone: drop it, do not list it.
+        if not os.path.lexists(path):
+            entries.append(Entry("backup", path, "drop", ""))
+            continue
         entries.append(Entry(
             "backup",
-            item["path"],
+            path,
             "keep",
             "a backup is a copy from before setup changed that file",
         ))
@@ -558,6 +563,7 @@ def _classify(
     _hold_data_inside_model(entries, data_dir, model_roots)
     _spare_model_directories(entries, model_roots, write_roots)
     _keep_symlinked_config(entries, write_roots)
+    _note_dirs_the_record_fills(entries, manifest_path, flock_path, write_roots)
     return entries
 
 
@@ -734,8 +740,10 @@ def _dir_keep_reason(
 ) -> str:
     """Why a directory stays, ignoring children this same run removes."""
     children = _list_children(path, write_roots) or []
-    left = [child for child in children if child not in removable and child not in ignore]
-    if children and all(child in own for child in left):
+    gone = _hold_keys(removable) | _hold_keys(ignore)
+    own_keys = _hold_keys(own)
+    left = [child for child in children if not _held_in(child, gone)]
+    if children and all(_held_in(child, own_keys) for child in left):
         return "the record stays while something is kept"
     return "directory is not empty"
 
@@ -807,7 +815,8 @@ def _holds_kept(path: str, earlier: list[Entry]) -> bool:
 
 def _manifest_would_go(earlier: list[Entry], doc: dict[str, Any], data_dir: str) -> bool:
     """True when every non-directory record is something this run would drop."""
-    if doc["backups"] or doc["engines"]:
+    # A backup that is already gone is dropped. It does not keep the record.
+    if _backup_present(doc) or doc["engines"]:
         return False
     for entry in earlier:
         if entry.action == "keep" and entry.kind in ("file", "link", "lines"):
@@ -826,18 +835,28 @@ def _dir_can_go(
     recorded: set[str],
     removable: set[str],
     write_roots: list[str],
+    staying: set[str] | None = None,
 ) -> bool:
     """True when every child is slated for removal or is a recorded dir that can go."""
     children = _list_children(path, write_roots)
     if children is None:
         return False
-    pending = [child for child in children if child not in ignore and child not in removable]
+    ignore_keys = _hold_keys(ignore)
+    recorded_keys = _hold_keys(recorded)
+    staying_keys = _hold_keys(staying or set())
+    pending: list[str] = []
+    for child in children:
+        if _held_in(child, ignore_keys) or _held_in(child, _hold_keys(removable)):
+            continue
+        if _held_in(child, staying_keys):
+            return False
+        pending.append(child)
     for child in pending:
-        if child not in recorded:
+        if not _held_in(child, recorded_keys):
             return False
         if Path(child).is_symlink() or not Path(child).is_dir():
             return False
-        if not _dir_can_go(child, ignore, recorded, removable, write_roots):
+        if not _dir_can_go(child, ignore, recorded, removable, write_roots, staying):
             return False
         removable.add(child)
     return True
@@ -981,6 +1000,85 @@ def _spare_model_directories(
         entry.reason = _model_directory_reason(relation)
 
 
+def _kept_entry_holds_the_record(entries: list[Entry]) -> bool:
+    """True when some recorded directory or entry stays, so the record stays too.
+
+    A recorded path that is no longer on disk does not stay. It must not keep
+    the record or make a parent look full.
+    """
+    for entry in entries:
+        if entry.action != "keep":
+            continue
+        if entry.kind == "image":
+            continue
+        if entry.kind == "engine" and entry.path == "engines":
+            continue
+        if entry.reason == "the record stays while something is kept":
+            continue
+        if entry.kind in ("dir", "uv", "opencode", "file", "link", "lines", "backup") and not os.path.lexists(entry.path):
+            continue
+        return True
+    return False
+
+
+def _note_dirs_the_record_fills(
+    entries: list[Entry],
+    manifest_path: str,
+    flock_path: str,
+    write_roots: list[str],
+) -> None:
+    """A directory the record still fills is kept, including the data directory.
+
+    The plan and ``--yes`` both use this classification. Ignoring the manifest
+    is only valid when this run drops the record. A recorded directory or entry
+    that stays keeps the record, so a directory that still holds it must not be
+    described as going.
+    """
+    if not _kept_entry_holds_the_record(entries):
+        return
+    ignore = {
+        _norm(entry.path)
+        for entry in entries
+        if entry.action == "remove" and entry.kind in ("file", "link")
+    }
+    recorded = {
+        _norm(entry.path)
+        for entry in entries
+        if entry.kind in ("dir", "uv", "opencode")
+    }
+    own = {_norm(manifest_path), _norm(flock_path)}
+    removable = {
+        _norm(entry.path)
+        for entry in entries
+        if entry.action == "remove"
+        and entry.kind in ("dir", "uv", "opencode")
+        and entry.reason != "already absent"
+    }
+    staying = {
+        _norm(entry.path)
+        for entry in entries
+        if entry.action == "keep"
+        and entry.kind in ("dir", "uv", "opencode")
+        and os.path.lexists(entry.path)
+    }
+    ordered = [
+        entry for entry in entries
+        if entry.kind == "dir" and entry.action == "remove" and entry.reason != "already absent"
+    ]
+    ordered.sort(key=lambda entry: len(Path(entry.path).parts), reverse=True)
+    for entry in ordered:
+        if entry.action != "remove":
+            continue
+        others = set(removable)
+        others.discard(_norm(entry.path))
+        if _dir_can_go(entry.path, ignore, recorded, set(others), write_roots, staying):
+            continue
+        entry.action = "keep"
+        entry.reason = _dir_keep_reason(entry.path, ignore, others, own, write_roots)
+        removable.discard(_norm(entry.path))
+        staying.add(_norm(entry.path))
+
+
 def _keep_symlinked_config(entries: list[Entry], write_roots: list[str]) -> None:
     """A config directory that is now a symlink is kept and named. The run continues."""
     config = os.path.normpath(str(Path(setup_plan._config_home()) / "a770-builder"))
@@ -1054,6 +1152,10 @@ def _apply(
 def _forget_recorded(store: setup_apply.ManifestStore, entries: list[Entry]) -> bool:
     dropped = False
     for entry in entries:
+        if entry.kind == "backup" and entry.action in ("remove", "drop"):
+            _drop_backup(store.doc, entry.path)
+            dropped = True
+            continue
         if entry.action != "drop":
             continue
         _drop_dir(store.doc, entry.path)
@@ -1370,20 +1472,57 @@ def _only_manifest_or_recorded(
         return True
     if Path(path).is_symlink() or not Path(path).is_dir():
         return False
-    recorded_norms = {_norm(item) for item in recorded}
-    own = {_norm(manifest_path), _norm(flock_path)}
+    recorded_keys = _hold_keys({_norm(item) for item in recorded})
+    own_keys = _hold_keys({_norm(manifest_path), _norm(flock_path)})
     children = _list_children(path, write_roots)
     if children is None:
         return False
     for child in children:
-        if child in own:
+        if _held_in(child, own_keys):
             continue
-        if child in recorded_norms and _only_manifest_or_recorded(
+        if _held_in(child, recorded_keys) and _only_manifest_or_recorded(
             child, recorded, manifest_path, flock_path, write_roots,
         ):
             continue
         return False
     return True
+
+
+def _backup_present(doc: dict[str, Any]) -> bool:
+    return any(os.path.lexists(item["path"]) for item in doc["backups"])
+
+
+def _drop_backup(doc: dict[str, Any], path: str) -> None:
+    doc["backups"] = [item for item in doc["backups"] if item.get("path") != path]
+
+
+def _held_key(path: str) -> str:
+    """Real path of the parent, plus the final name.
+
+    A directory recorded through a symlinked parent uses the link path. A file is
+    recorded by its real path. Emptiness compares those as one place. The final
+    component is not followed, so a symlink child stays that symlink.
+    """
+    name = os.path.basename(path)
+    parent = os.path.dirname(path)
+    if not name or not parent:
+        return _norm(path)
+    try:
+        return os.path.normpath(os.path.join(os.path.realpath(parent), name))
+    except OSError:
+        return _norm(path)
+
+
+def _hold_keys(paths: set[str]) -> set[str]:
+    keys: set[str] = set()
+    for path in paths:
+        keys.add(_norm(path))
+        keys.add(_held_key(path))
+    return keys
+
+
+def _held_in(path: str, keys: set[str]) -> bool:
+    return _norm(path) in keys or _held_key(path) in keys
 
 
 def _drop_file(doc: dict[str, Any], path: str) -> None:
@@ -1457,8 +1596,8 @@ def _reason_directory_remains(
 ) -> str:
     """Why a directory is still on disk after this run."""
     children = _list_children(path, write_roots) or []
-    own = {_norm(manifest_path), _norm(flock_path)}
-    left = [child for child in children if child not in own]
+    own_keys = _hold_keys({_norm(manifest_path), _norm(flock_path)})
+    left = [child for child in children if not _held_in(child, own_keys)]
     if children and not left:
         return "the record stays while something is kept"
     return "directory is not empty"

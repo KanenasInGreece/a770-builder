@@ -1935,3 +1935,104 @@ def test_absent_default_model_directory_lets_uninstall_finish(
     assert "overlaps a model directory" not in err
     assert "will not remove files there" not in out
     assert not path.exists()
+
+
+def test_absent_backup_is_dropped_and_the_second_run_removes_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A backup the user already deleted is not listed and does not keep the record."""
+    env = _env(tmp_path)
+    data = _data(env)
+    env_file = _user_builder_env(env)
+    env_file.write_text("KEEP=1\n" + "PROJECT_ROOT='x'\n", encoding="utf-8")
+    backup = data / "builder.env.bak"
+    backup.write_text("KEEP=1\n", encoding="utf-8")
+    doc = _empty()
+    doc["directories"] = [str(data)]
+    doc["builder_env_keys"] = {str(env_file): ["PROJECT_ROOT"]}
+    doc["builder_env_lines"] = {str(env_file): ["PROJECT_ROOT='x'"]}
+    doc["backups"] = [{"path": str(backup), "of": str(env_file)}]
+    _save(env, doc)
+
+    code, first, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert env_file.read_text(encoding="utf-8") == "KEEP=1\n"
+    assert backup.read_text(encoding="utf-8") == "KEEP=1\n"
+    assert f"  {backup} (a backup is a copy from before setup changed that file)" in first
+    assert (data / "setup-manifest.json").is_file()
+    assert _load(env)["backups"][0]["path"] == str(backup)
+
+    backup.unlink()
+    code, plan, err = _call(env, [], monkeypatch)
+    assert code == 2, err
+    assert str(backup) not in plan
+    assert "a backup is a copy from before setup changed that file" not in plan
+    code, second, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert str(backup) not in second
+    assert "a backup is a copy from before setup changed that file" not in second
+    assert env_file.read_text(encoding="utf-8") == "KEEP=1\n"
+    assert not backup.exists()
+    assert not (data / "setup-manifest.json").exists()
+
+
+def test_linked_parent_does_not_call_an_empty_folder_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file recorded by its real path still counts as inside the link-path directory."""
+    env = _env(tmp_path)
+    config_home = Path(env["XDG_CONFIG_HOME"])
+    config_home.rmdir()
+    real = tmp_path / "dotfiles"
+    real.mkdir()
+    config_home.symlink_to(real, target_is_directory=True)
+    env_file = _user_builder_env(env)
+    env_file.write_text("A=1\n", encoding="utf-8")
+    folder = env_file.parent
+    recorded = os.path.realpath(env_file)
+    assert recorded != str(env_file)
+    doc = _empty()
+    doc["files"] = [recorded]
+    doc["file_hashes"] = {recorded: _sha(env_file)}
+    doc["directories"] = [str(folder)]
+    _save(env, doc)
+
+    code, plan, err = _call(env, [], monkeypatch)
+    assert code == 2, err
+    assert "directory is not empty" not in plan
+    assert str(folder) in _block(plan, "would remove:")
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "directory is not empty" not in out
+    assert not Path(recorded).exists()
+    assert not folder.exists()
+    assert str(folder) in _block(out, "removed:")
+
+
+def test_plan_does_not_remove_a_directory_a_kept_entry_fills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan must not name a directory ``--yes`` keeps because a recorded directory stays."""
+    env = _env(tmp_path)
+    data = _data(env)
+    env_file = _user_builder_env(env)
+    env_file.write_text("KEEP=1\n" + "PROJECT_ROOT='x'\n", encoding="utf-8")
+    doc = _empty()
+    doc["directories"] = [str(data), str(env_file.parent)]
+    doc["builder_env_keys"] = {str(env_file): ["PROJECT_ROOT"]}
+    doc["builder_env_lines"] = {str(env_file): ["PROJECT_ROOT='x'"]}
+    _save(env, doc)
+
+    code, plan, err = _call(env, [], monkeypatch)
+    assert code == 2, err
+    assert str(data) not in _block(plan, "would remove:")
+    assert str(env_file.parent) not in _block(plan, "would remove:")
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert data.is_dir()
+    assert (data / "setup-manifest.json").is_file()
+    assert str(data) not in _block(out, "removed:")
+    assert str(env_file.parent) not in _block(out, "removed:")
+    assert env_file.read_text(encoding="utf-8") == "KEEP=1\n"
+    assert str(data) in _load(env)["directories"]
+    assert str(env_file.parent) in _load(env)["directories"]
