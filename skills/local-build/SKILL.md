@@ -30,7 +30,7 @@ Do these without asking:
 
 Ask the user first:
 
-- Any download, pull, build or install: `fetch --yes`, `engine build` or `engine update` with `--yes`, `setup-opencode --yes`, `setup --apply --yes`.
+- Any download, clone, pull, build or install: `fetch --yes`, `engine build` or `engine update` with `--yes`, `setup-opencode --yes`, `setup --apply --yes`, cloning the project or seat repo.
 - Removing setup files (`uninstall --yes`) or working weights (`swap out <name> --yes`).
 - Replacing a loaded model (`--replace`, or any switch that stops a different model).
 - `qualify` (takes the card for hours).
@@ -75,8 +75,8 @@ Any other state (`not eligible`, `qualify only`) is explained in `reasons`. Use 
 | `menu` | Eligible profiles as JSON with `needs` and `state`. Creates nothing. |
 | `models [--json]` | Each profile's `state` and `reasons`. Run this before `profiles`; why a row is `ready` is in `<project>/docs/src/running.md`. |
 | `profiles [--name <profile>]` | One registry row with `use_for` and warnings. Without `--name` it prints thousands of lines. |
-| `setup [--plan \| --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]` | Read-only plan (`setup` or `--plan`, exits `0`); `--apply` without `--yes` prints the plan and exits `2`. Apply writes config, builds chosen engines, installs OpenCode 1.19.6 if needed and warms the `uv` cache; never runs `sudo`. |
-| `uninstall [--yes]` | Without `--yes`, prints what setup recorded to remove or keep and exits `2`. With `--yes`, removes only matching setup-owned items. |
+| `setup [--plan \| --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]` | Read-only plan (`setup` or `--plan`, exits `0`); `--apply` without `--yes` prints the plan and exits `2`. Apply writes config, writes `compose/*.env` only for container engines named with `--engines` (`llama-vulkan`, `llama-sycl`, `vllm`, `vllm-exl3`, `sglang`), builds chosen engines, installs OpenCode 1.19.6 if needed and warms the `uv` cache; never runs `sudo`. |
+| `uninstall [--yes]` | Without `--yes`, prints what setup recorded to remove or keep and exits `2`, or `0` with `nothing setup recorded`. With `--yes`, removes only matching setup-owned items. |
 | `run [<seat>] <brief.md> --profile <profile> [--spec <spec.json>] [--timeout <s>] [--accept-build] [--override-check] [--override-lock] [--replace] [--measure]` | Start or switch, run in sandbox, capture and reset seat. Checks seat lock once profile is known; never downloads OpenCode. |
 | `run ... --base-url http://127.0.0.1:<port>/v1 --served-model-name <id> [--engine strata]` | Same against a server you manage; starts and stops nothing. Pass `--profile`. |
 | `verify <label_or_patch> [<seat>] [--test "<cmd>"] [--timeout <s>]` | Apply the patch to a clean seat and run tests in the sandbox with no model. |
@@ -86,7 +86,7 @@ Any other state (`not eligible`, `qualify only`) is explained in `reasons`. Use 
 | `stop-run` | End the run in progress safely by its own pid. |
 | `reset [<seat>]` | Discard every uncommitted and ignored file in the seat. |
 | `qualify start\|status\|wait\|result\|export\|stop\|list` | Profile a model in a detached job. |
-| `engine list [--json]` · `engine build <recipe> [--build tested\|latest\|<id>] [--yes] [--plan] [--sycl-target <t>]` · `engine update <recipe> [--yes] [--plan] [--sycl-target <t>]` | List, pull or build one recipe. `--plan` exits `0`; without `--yes` prints plan and exits `2`. |
+| `engine list [--json]` · `engine build <recipe> [--build tested\|latest\|<id>] [--yes] [--plan] [--sycl-target <t>]` · `engine update <recipe> [--yes] [--plan] [--sycl-target <t>]` | List, pull or build one recipe. `--plan` exits `0`; without `--yes` prints plan and exits `2`. After a later container build (`llama-vulkan`, `llama-sycl`, `vllm`, `vllm-exl3`, `sglang`), run `setup --apply --yes --engines <recipe>` (after a yes) to write its `compose/*.env`. |
 | `check <profile> [--accept-build]` | Load, tool call, one sandboxed file, depth, then 8k speed (speed never fails the check; `--override-check` is refused). |
 | `fetch <profile> [--yes]` | Plan download (exits `2`); downloads only with `--yes`. |
 | `setup-opencode [--yes]` | Without `--yes`, prints archive, URL, unknown size and destination (exits `2`). Installs OpenCode 1.19.6 only with `--yes`. |

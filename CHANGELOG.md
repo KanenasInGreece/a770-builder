@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `local-build.sh doctor` now finishes its checks and summary on a host without `uv`, instead of stopping on an unbound variable.
+- When `harness/env.sh` refuses (for example when `uv` is absent), `local-build.sh doctor` now prints its tool checks. It notes that card, settings, seat, cache and engine checks were not run because `builder.env` was not read. It then prints its `host not configured` summary instead of judging defaults or stopping on an unbound variable. Other commands still exit 2.
 - Added `skills/local-build/SETUP.md` with the first-time setup and uninstall path for agents on an unconfigured host.
 - Tightened `skills/local-build/SKILL.md` with `setup` and `uninstall`, updated its trigger description, and added skill file and trigger-prompt tests.
 - `local-build.sh uninstall` removes only what setup recorded. Without `--yes` it prints the plan and exits 2. With `--yes` the heading is `uninstalled`.
