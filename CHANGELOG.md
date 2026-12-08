@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When `harness/env.sh` refuses (for example when `uv` is absent), `local-build.sh doctor` now prints its tool checks. It notes that card, settings, seat, cache and engine checks were not run because `builder.env` was not read. It then prints its `host not configured` summary instead of judging defaults or stopping on an unbound variable. Other commands still exit 2.
+- Added `skills/local-build/SETUP.md` with the first-time setup and uninstall path for agents on an unconfigured host.
+- Tightened `skills/local-build/SKILL.md` with `setup` and `uninstall`, updated its trigger description, and added skill file and trigger-prompt tests.
 - `local-build.sh uninstall` removes only what setup recorded. Without `--yes` it prints the plan and exits 2. With `--yes` the heading is `uninstalled`.
 - With `--yes` it deletes a file only when its recorded hash still matches. It deletes a directory when that directory is empty after deeper paths in the same run are gone. The plan names those same paths.
 - A setup-created uv cache or OpenCode directory goes with its contents only when it is strictly inside the data directory. A symlink is not followed. Otherwise it is kept and named. An OpenCode install outside the data directory is kept. The record stays only while those folders exist.

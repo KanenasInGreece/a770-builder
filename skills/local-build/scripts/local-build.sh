@@ -182,6 +182,7 @@ fi
 [ -r "$A770B_PROJECT/harness/env.sh" ] || die "project not found at $A770B_PROJECT (set A770B_PROJECT in $_cfg or the environment)"
 # setup and uninstall do not source env.sh. That file refuses a missing uv and creates data directories.
 # A missing tool stays a line in the plan. The plan writes nothing.
+_env_refused=0
 if [ "${1:-}" = setup ] || [ "${1:-}" = uninstall ]; then
   export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   # PIDF below needs a shell value. Do not export that default: builder.env
@@ -202,7 +203,10 @@ else
   [ "${1:-}" != menu ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   # engine defers data directory creation so read-only list/--plan/refused calls create nothing.
   [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
-  . "$A770B_PROJECT/harness/env.sh" || { [ "${1:-}" = "doctor" ] || exit 2; }
+  if ! . "$A770B_PROJECT/harness/env.sh"; then
+    [ "${1:-}" = "doctor" ] || exit 2
+    _env_refused=1
+  fi
 fi
 . "$A770B_PROJECT/harness/guard.sh"
 # These are this script's own. An inherited value, including one a qualify job exported, does not open the fence.
@@ -217,7 +221,7 @@ else
   SERVE="${SERVE:-${A770B_SERVE_SCRIPT:?the project at $A770B_PROJECT has no A770B_SERVE_SCRIPT in its env.sh — that checkout predates A770B_SERVE; run this copy from its own checkout or set A770B_PROJECT to it}}"
 fi
 BUILD="$A770B_PROJECT/harness/build_local.sh"; CAPTURE="$A770B_PROJECT/harness/capture_task.sh"
-PIDF="$A770B_DATA/logs/llamacpp-a770.pid"; MARK="$A770B_DATA/logs/llamacpp-a770.model"
+PIDF="${A770B_DATA:-}/logs/llamacpp-a770.pid"; MARK="${A770B_DATA:-}/logs/llamacpp-a770.model"
 # _recorded_serve_pid <pidfile> — print the pid when it is alive and it is llama-server
 # or this project's container host pid. A foreign process does not count. Pid 0 is not
 # a process: kill -0 0 signals the caller. Do not search for a language runtime.
@@ -1009,6 +1013,12 @@ doctor(){
   for t in bwrap socat uv curl git flock timeout; do
     command -v "$t" >/dev/null 2>&1 && echo "ok   $t: on PATH" || { echo "MISSING $t: install $t"; missing=$((missing+1)); }
   done
+  if [ "${_env_refused:-0}" = 1 ]; then
+    echo "note   card, settings, seat, cache and engine checks were not run because env.sh refused and builder.env was not read"
+    [ "$missing" -gt 0 ] || missing=1
+    echo "MISSING doctor: $missing missing — host not configured"
+    return 1
+  fi
   if [ -d "$A770B_UV_CACHE" ] && command -v uv >/dev/null 2>&1; then
     if uv_run_no_project --with pytest --with pytest-asyncio python -c 'import pytest, pytest_asyncio' >/dev/null 2>&1; then
       echo "ok   offline grader: pytest + pytest-asyncio resolve from the warm cache"
