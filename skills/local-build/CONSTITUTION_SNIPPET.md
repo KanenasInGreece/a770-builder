@@ -15,7 +15,7 @@ Judge a delegated result by the capture (`$A770B_DATA/results/<label>.task.md`, 
 `verify <label>`, never by an exit code. A run is never failed for taking long; a time limit exists only if the caller sets one.
 Hard rules: a STANDALONE CLONE only, never a live checkout or a linked worktree · the VRAM cap and ubatch are the card
 mode's (`A770B_CARD_MODE`), never raised by hand · speculative decoding only as qualified per model artifact, engine
-build, backend and card · every `opencode run` from a non-TTY shell takes `< /dev/null` and uses OpenCode 1.19.6,
-installed for the run when `PATH` is not OpenCode 1 and no directory was selected · end a run with `local-build.sh stop-run`,
-never by process name.
+build, backend and card · every `opencode run` from a non-TTY shell takes `< /dev/null` and uses OpenCode 1.19.6 (a run
+never downloads it; a missing OpenCode 1 fails offline and names `local-build.sh setup-opencode --yes`) · end a run with
+`local-build.sh stop-run`, never by process name.
 <!-- local-build:end -->

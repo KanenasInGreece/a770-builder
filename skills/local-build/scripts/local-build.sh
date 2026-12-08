@@ -1014,7 +1014,7 @@ doctor(){
     command -v "$t" >/dev/null 2>&1 && echo "ok   $t: on PATH" || { echo "MISSING $t: install $t"; missing=$((missing+1)); }
   done
   if [ "${_env_refused:-0}" = 1 ]; then
-    echo "note   card, settings, seat, cache and engine checks were not run because env.sh refused and builder.env was not read"
+    echo "note   card, settings, seat, cache and engine checks were not run because env.sh refused (see the ⛔ line above for the cause) and builder.env was not read"
     [ "$missing" -gt 0 ] || missing=1
     echo "MISSING doctor: $missing missing — host not configured"
     return 1

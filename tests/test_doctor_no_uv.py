@@ -81,6 +81,7 @@ def _assert_tool_checks_only(proc: subprocess.CompletedProcess[str]) -> None:
     assert "ok   python3: on PATH" in proc.stdout
     assert "MISSING uv:" in proc.stdout
     assert "env.sh refused" in proc.stdout
+    assert "see the ⛔ line above for the cause" in proc.stdout
     assert "builder.env was not read" in proc.stdout
     assert "MISSING doctor:" in proc.stdout
     assert "host not configured" in proc.stdout

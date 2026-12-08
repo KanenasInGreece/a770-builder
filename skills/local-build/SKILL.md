@@ -17,13 +17,13 @@ Run commands as `bash <skill-dir>/scripts/local-build.sh <command>`, where `<ski
 
 On an unknown host, run `doctor` first. Run `status` before `run` or `serve` to check the live server, VRAM against `A770B_VRAM_CAP_GIB`, locks and whether the seat (`A770B_SEAT`, the standalone clone the model edits) is clean.
 
-**Unconfigured host or removal:** load [SETUP.md](SETUP.md) only when the user asks to set up or remove `local-build`, or when the host was never set up: `models` prints `card: (not set)`, `status` prints `no builder card set (A770B_CARD)`, or a command stops with `project not found` or `uv is not on PATH`. Any other `MISSING` line from `doctor` (even when it exits `1` with `host not configured`) is a gap to fix by following the line itself, not a reason to run setup.
+**Unconfigured host or removal:** load [SETUP.md](SETUP.md) only when the user asks to set up or remove `local-build`, or when the host was never set up: `models` prints `card: (not set)`, `status` prints `no builder card set (A770B_CARD)`, or a command stops with `project not found` or `uv is not on PATH`. Any other `MISSING` line from `doctor` (even when it exits `1` with `host not configured`) is a gap to fix by following the line itself, not a reason to run setup; still ask the user first if fixing it clones, downloads, edits `builder.env` or sets an override.
 
 ## Act without asking
 
 Do these without asking:
 
-- Read-only: `models`, `menu`, `report`, `status`, `doctor`, `profiles --name <profile>`, `fetch` without `--yes`, `engine build <recipe> --plan`, `setup` (or `setup --plan`), `uninstall` without `--yes`.
+- Read-only (changes no settings and downloads nothing, though `status`, `doctor`, `profiles` and `fetch` may create empty `$A770B_DATA/logs` and `$A770B_DATA/results` folders): `models`, `menu`, `report`, `status`, `doctor`, `profiles --name <profile>`, `fetch` without `--yes`, `engine build <recipe> --plan`, `setup` (or `setup --plan`), `uninstall` without `--yes`.
 - `run` the profile already loaded, when the seat lock allows it.
 - On an idle card (`menu` top-level `state` is `cold`), start a profile whose `state` is `ready`.
 - `swap in <profile>` (copies storage into the working directory; never downloads).
@@ -35,7 +35,8 @@ Ask the user first:
 - Replacing a loaded model (`--replace`, or any switch that stops a different model).
 - `qualify` (takes the card for hours).
 - Raising the VRAM cap or ubatch, or setting `A770B_VRAM_CAP_GIB`.
-- Setting variables in a compose env file, `use`, changing `A770B_SWITCH`, or passing `--override-lock`.
+- Editing `builder.env`, setting variables in a compose env file, `use`, changing `A770B_SWITCH`, or passing `--override-lock`, `--override-check` or `--accept-build`.
+- Applying a captured patch to the user's repository (show the patch first).
 
 A calling agent must not set or override `A770B_SWITCH` or `A770B_SEAT_PROFILE` in the environment. The environment outranks `builder.env`.
 
@@ -86,7 +87,7 @@ Any other state (`not eligible`, `qualify only`) is explained in `reasons`. Use 
 | `stop-run` | End the run in progress safely by its own pid. |
 | `reset [<seat>]` | Discard every uncommitted and ignored file in the seat. |
 | `qualify start\|status\|wait\|result\|export\|stop\|list` | Profile a model in a detached job. |
-| `engine list [--json]` · `engine build <recipe> [--build tested\|latest\|<id>] [--yes] [--plan] [--sycl-target <t>]` · `engine update <recipe> [--yes] [--plan] [--sycl-target <t>]` | List, pull or build one recipe. `--plan` exits `0`; without `--yes` prints plan and exits `2`. After a later container build (`llama-vulkan`, `llama-sycl`, `vllm`, `vllm-exl3`, `sglang`), run `setup --apply --yes --engines <recipe>` (after a yes) to write its `compose/*.env`. |
+| `engine list [--json]` · `engine build <recipe> [--build tested\|latest\|<id>] [--yes] [--plan] [--sycl-target <t>]` · `engine update <recipe> [--yes] [--plan] [--sycl-target <t>]` | List, pull or build one recipe. `--plan` exits `0`; without `--yes` prints plan and exits `2`. Without `--build`, llama.cpp recipes take `latest` (others take `tested`); to match a profile's measured build, name it with `--build`. After a later container build (`llama-vulkan`, `llama-sycl`, `vllm`, `vllm-exl3`, `sglang`), run `setup --apply --yes --engines <recipe>` (after a yes) to write its `compose/*.env`. |
 | `check <profile> [--accept-build]` | Load, tool call, one sandboxed file, depth, then 8k speed (speed never fails the check; `--override-check` is refused). |
 | `fetch <profile> [--yes]` | Plan download (exits `2`); downloads only with `--yes`. |
 | `setup-opencode [--yes]` | Without `--yes`, prints archive, URL, unknown size and destination (exits `2`). Installs OpenCode 1.19.6 only with `--yes`. |
@@ -99,10 +100,11 @@ There is no default profile: `serve` and `bench` require `<profile>`, and `run` 
 
 ## Delegate a task
 
-1. Write the brief: name exact files (never directories), the exact test command and a stop condition (`<project>/briefs/TEMPLATE.md`).
-2. Run `local-build.sh models`, then `local-build.sh menu`, and read `<project>/docs/src/catalogue.md` before choosing a model or setting. Pick a `ready` row matching `use_for` (`profiles --name` shows the full text), useful window and speed.
-3. Dispatch (omitting `<seat>` uses the default seat): `bash <skill-dir>/scripts/local-build.sh run <brief.md> --profile <profile>`. Capture lands at `$A770B_DATA/results/<label>.task.md` and `<label>.patch`.
-4. Confirm with `bash <skill-dir>/scripts/local-build.sh verify <label>`, then read the capture, patch and test output.
+1. Put the user's repository in the seat: make a standalone clone (`git clone --no-hardlinks <repo> <seat>`, default `A770B_SEAT`) only after a yes; never use a live checkout or linked worktree.
+2. Write the brief: name exact files (never directories), the exact test command and a stop condition (`<project>/briefs/TEMPLATE.md`). If the change has no test file, name a sandbox-allowed read-only check (such as `grep`, `git diff`, `python3 -m py_compile <file>` or `node --check <file>`) and never follow a failing check with `echo` or anything that exits `0`.
+3. Run `local-build.sh models`, then `local-build.sh menu`. Read measured figures from `profiles --name <profile>`, `<project>/config/registry/<card>.<mode>.json` or `<project>/docs/catalogue.html` (in `<project>/docs/src/catalogue.md`, the profile table is only a generated placeholder; use it for operating notes and rejected settings). Pick a `ready` row matching `use_for`, useful window and speed.
+4. Dispatch (omitting `<seat>` uses `A770B_SEAT`): `bash <skill-dir>/scripts/local-build.sh run <brief.md> --profile <profile>`. Capture lands at `$A770B_DATA/results/<label>.task.md` and `$A770B_DATA/results/<label>.patch` (full tracked diff plus new regular files; any model-made symlink is named in `<label>.task.md` and left out of the patch).
+5. Confirm with `bash <skill-dir>/scripts/local-build.sh verify <label>` (pass `--test "<cmd>"` when the patch touches no `test/*.py` or `tests/*.py` file and there are no hidden tests). Read the capture, test output and `$A770B_DATA/results/<label>.patch`, show the patch to the user, and apply it to their repository only after a yes.
 
 Judge results by the capture and `verify`, never by an exit code or the model's own test line.
 
@@ -146,4 +148,4 @@ The seat lock (`use <profile>`) binds `run`, `serve` and `bench`, not `fetch`, `
 - `<project>/docs/src/prerequisites.md`: when `doctor` reports missing host packages or tools.
 - `<project>/AGENTS.md`: when running the measuring ladder by hand.
 - `<project>/kit/PROFILE.md`: when filling or interpreting registry fields.
-- `<project>/docs/src/catalogue.md` and `<project>/docs/src/measurements.md`: read the catalogue before choosing a model or setting; rejected models, settings and history.
+- `<project>/docs/catalogue.html` and `<project>/config/registry/<card>.<mode>.json`: measured profile figures (`<project>/docs/src/catalogue.md` holds a generated placeholder for that table, plus operating notes and rejected models/settings; `<project>/docs/src/measurements.md` holds history).

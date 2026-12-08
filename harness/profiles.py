@@ -1445,10 +1445,9 @@ def empty_line(card: str, mode: str) -> str:
     """The one line every consumer quotes when the installed card has no registry (or no card is
     set): produced in one place so status, menu, doctor, run --profile and serve all refuse with
     the same words."""
-    tail = "climb one with ladder.sh <gguf> --ctx N"
     if card:
-        return f"no measured models for card {card} in {mode} mode — {tail}"
-    return f"no builder card set (A770B_CARD) — {tail}"
+        return f"no measured models for card {card} in {mode} mode — climb one with ladder.sh <gguf> --ctx N"
+    return "no builder card set (A770B_CARD) — run local-build.sh setup or set A770B_CARD"
 
 
 def cmd_empty_line(args) -> int:

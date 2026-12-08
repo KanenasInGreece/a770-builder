@@ -3086,7 +3086,7 @@ def test_empty_line_names_the_card_and_mode():
 def test_empty_line_names_the_missing_card():
     result = run("empty-line")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "no builder card set (A770B_CARD) — climb one with ladder.sh <gguf> --ctx N"
+    assert result.stdout.strip() == "no builder card set (A770B_CARD) — run local-build.sh setup or set A770B_CARD"
 
 
 def test_check_passes_measured_tasks(tmp_path):

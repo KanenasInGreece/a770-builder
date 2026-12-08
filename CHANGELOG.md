@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Corrected `CONSTITUTION_SNIPPET.md`: runs never download OpenCode. A missing binary fails offline and names `setup-opencode --yes`.
+- Updated `profiles.py empty-line` with no card set to point to `local-build.sh setup` or setting `A770B_CARD`.
+- Clarified `SKILL.md` on seat cloning, test commands for untested changes, showing captured patches, and asking before applying them.
+- Updated `SKILL.md` on `engine build` defaults, `doctor` follow-ups, read-only directory creation, and where measured profile figures live.
+- Updated `SETUP.md` to choose card and mode before engines, preview with `models`, and offer recorded caps for matching cards.
+- Clarified `SETUP.md` on `--seat-repo`, older release checkouts, `cards.local.json` fields, `uv` updates, engine follow-ups, and qualifying custom models.
+- Expanded `SETUP.md` removal steps with full-removal items and an explanation of `containers could not be checked`.
+- Updated `local-build.sh doctor` when `env.sh` refuses to point to the `⛔` line above for the cause.
 - When `harness/env.sh` refuses (for example when `uv` is absent), `local-build.sh doctor` now prints its tool checks. It notes that card, settings, seat, cache and engine checks were not run because `builder.env` was not read. It then prints its `host not configured` summary instead of judging defaults or stopping on an unbound variable. Other commands still exit 2.
 - Added `skills/local-build/SETUP.md` with the first-time setup and uninstall path for agents on an unconfigured host.
 - Tightened `skills/local-build/SKILL.md` with `setup` and `uninstall`, updated its trigger description, and added skill file and trigger-prompt tests.
