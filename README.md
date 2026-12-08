@@ -21,6 +21,7 @@ npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy
 Then tell your agent: "Set up the local builder." It fetches the project, checks the machine and shows you a plan.
 It asks before it downloads, builds or deletes anything, and before it changes your settings. It never runs `sudo`:
 missing system packages are printed for you to install. To undo it, ask the agent to remove the local builder.
+It removes what setup wrote and lists what stays, such as the project, engines, images and models, for you to delete.
 
 ## A delegated change, from brief to verification
 
