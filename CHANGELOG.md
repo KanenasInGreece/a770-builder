@@ -68,7 +68,7 @@
 - Building an engine through `setup`, and removing an OpenCode that setup installed, are covered by tests only.
 - An engine built with a `--build` id outside the tested builds is recorded as your own. A later `setup --engines` for that recipe can build the default over it.
 - `uninstall` does not read docker settings from `builder.env`. With a custom docker command or project name there, it may miss a running server.
-- The SGLang and vLLM-EXL3 recipes have not had a full build from public sources. The A770 profiles were not measured again for this release.
+- The SGLang and vLLM-EXL3 recipes have not had a full build from public sources. Strata has had one, on one host. The A770 profiles were not measured again for this release.
 - Measured profiles ship only for the A770 in both card modes and the B70 as an inference card. Other setups must qualify their own model.
 
 ## 0.7.0
