@@ -368,6 +368,47 @@ def _builder_names(cards: dict) -> list[str]:
     return sorted(names)
 
 
+def non_builder_role_message(card: str, role: str, known: str) -> str:
+    """The sentence env.sh prints when the named card is not a builder.
+
+    The caller adds the stop mark. The text stays here so setup and the shell
+    cannot drift apart.
+    """
+    return (
+        f"A770B_CARD '{card}' has role '{role}' "
+        f"(must be a card with role 'builder': {known})"
+    )
+
+
+def named_card_refusal(project, card, role_override, cards_file=None, config_home=None) -> str | None:
+    """Sentence when `card` is a known row whose effective role is not builder.
+
+    An empty name, an unknown id, or an unreadable cards file returns None.
+    Those cases keep today's plan and apply behaviour.
+    """
+    if not card:
+        return None
+    if cards_file:
+        try:
+            data = json.loads(Path(cards_file).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return None
+        raw = data.get("cards", {}) if isinstance(data, dict) else {}
+        cards = raw if isinstance(raw, dict) else {}
+    else:
+        try:
+            cards = load_card_set(shipped_cards_path(project), config_home=config_home).cards
+        except CardsError:
+            return None
+    row = cards.get(card)
+    if not isinstance(row, dict):
+        return None
+    role = role_override or row.get("role", "builder")
+    if role == "builder":
+        return None
+    return non_builder_role_message(card, str(role), ", ".join(_builder_names(cards)))
+
+
 def _shell_lines(path, card, command, role_override, cards: dict) -> int:
     """Print the shell assignments env.sh evals. Exit 2 leaves them unset."""
     known = ", ".join(_builder_names(cards))
@@ -379,11 +420,7 @@ def _shell_lines(path, card, command, role_override, cards: dict) -> int:
     role = role_override or row.get("role", "builder")
     if role != "builder":
         if command != "doctor":
-            print(
-                f"⛔ A770B_CARD '{card}' has role '{role}' "
-                f"(must be a card with role 'builder': {known})",
-                file=sys.stderr,
-            )
+            print(f"⛔ {non_builder_role_message(card, role, known)}", file=sys.stderr)
         return 2
     for name, key in SHELL_FIELDS:
         value = str(row.get(key) or "")

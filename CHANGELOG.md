@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- `local-build.sh uninstall` removes only what setup recorded. Without `--yes` it prints the plan and exits 2. With `--yes` the heading is `uninstalled`.
+- With `--yes` it deletes a file only when its recorded hash still matches. It deletes a directory when that directory is empty after deeper paths in the same run are gone. The plan names those same paths.
+- A setup-created uv cache or OpenCode directory goes with its contents only when it is strictly inside the data directory. A symlink is not followed. Otherwise it is kept and named. An OpenCode install outside the data directory is kept. The record stays only while those folders exist.
+- A changed file and a backup stay. A kept file whose bytes cannot be matched says its contents are not what setup alone wrote. A backup is a copy from before setup changed that file. It does not say you changed that file. Uninstall does not say sha256. Appended lines go only from `builder.env` or `builder.<mode>.env`, and only while they still match.
+- A recorded file that is already gone is dropped from the record, with or without a hash.
+- Setup stores one path for one file. A symlinked config directory does not make an unedited builder.env look edited.
+- Uninstall refuses a container only when docker answers and lists a container of this seat. A missing program, an empty docker command, or a docker that cannot be reached prints containers could not be checked and continues. The docker command defaults to docker. The project name defaults to a770-builder.
+- A permission error while clearing the uv cache reports that error. The next step is to fix the permissions.
+- A directory setup created under its own a770-builder folder is not a shared parent. OpenCode folders under the data home stay in the record while they exist.
+- A shared parent setup created that is not empty is dropped from the record. It is not listed. It does not keep the record. An empty one is removed after the other paths.
+- A path outside the data directory, the per-user config directory, `compose/`, and the recorded cache directories is kept and named. A non-empty shared parent is the exception and is dropped.
+- Uninstall refuses while a server is running or a run holds the lock. Each refusal names the next step.
+- Unset, empty, or configured `A770B_MODELS` still treats `$HOME/LLM/tested` as a model directory when that directory exists. A model directory is refused or kept only when it exists. Uninstall proceeds when the home models folder has no tested directory. When the data directory is inside a model directory, uninstall does not remove files there and the listed paths stay. A recorded file that overlaps a model directory is refused when the data directory is not inside that model directory. A directory that is a model directory, lies inside one, or is an ancestor of one is not removed, and that does not refuse the run. One that is only a shared parent is left out of the list. Any other such directory is kept and named. An unset download directory protects the first models directory when that directory exists.
+- A symlink above the directories setup writes does not block uninstall. A symlink below them still refuses the run. A config directory that is now a symlink is kept and named.
+- The record stays while anything setup created is kept. A dropped shared parent does not keep it. What uninstall says matches what is left. With `--yes`, removed names a path only when this run deleted it and it is gone. A directory that stayed is kept with the true reason, or left out. The record sentence matches whether the record file exists.
+- Uninstall says nothing to do only when that run does not change or remove the record. When the record is removed, uninstall says nothing setup created is left, except what the lines above name.
+- A data directory that holds only the manifest and the lock is not described as full.
+- Engines and container images stay, each as one line. While an engine is recorded, uninstall keeps engines.lock.json, its backup, its lock, and any other engine sidecar setup recorded. engine list still shows that engine. Setup records a sha256 for each file it writes. A rewrite refreshes that hash only when the previous bytes still match. Otherwise the hash is dropped and the map stays. A file with no hash never gains one.
+- An older manifest without hashes still loads, and those files are kept.
+- Setup apply refuses before any write when the named card is not a builder and no role override is set. The plan shows that gap.
+- A release-tag install is clone, checkout `vX.Y.Z`, then copy the contents of `skills/local-build`. An existing destination does not nest another `local-build` directory.
+- On a detached checkout, `check-update` names `git fetch --tags` and `git checkout`. On a branch it names `git pull`. It does not name git when there is no project checkout. It does not name a missing skill source folder.
+- The update line names the skill source, when that folder exists, and the destination. Copying the skill by hand is named before `npx` when the source folder exists.
 - `local-build.sh setup --apply --yes` applies the setup plan. It writes missing keys to per-user `builder.env` and missing `compose/*.env` files for chosen engines. It also builds those engines, installs OpenCode `1.19.6` if needed, and warms the `uv` cache.
 - Setup never runs `sudo`, installs OS packages, starts a server, or downloads model weights. It never overwrites existing settings, never writes `A770B_VRAM_CAP_GIB`, and adds `A770B_SWITCH=ask` only on a new install.
 - Read-only preflight checks exit `2` before any write on host, path, `builder.env` syntax, or permission errors, or when `--yes` is omitted.

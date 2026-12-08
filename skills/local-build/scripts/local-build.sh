@@ -19,6 +19,7 @@
 #   check-update      ask GitHub for the latest release and compare it with this copy (on demand only)
 #   setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]
 #   setup (or setup --plan) prints a plan and changes nothing. setup --apply --yes writes builder.env and compose env files, builds chosen engines, installs OpenCode 1.19.6 when needed, and warms the uv cache; setup never runs sudo.
+#   uninstall [--yes]   remove only what setup recorded. Without --yes it prints the plan and changes nothing.
 #   setup-opencode [--yes]   install pinned OpenCode 1.19.6. Without --yes it prints the download and does nothing.
 #   A run does not download OpenCode. check-update and setup-opencode --yes are the calls that fetch.
 # The installed copy finds the project through A770B_PROJECT: the environment, then
@@ -146,25 +147,42 @@ if isinstance(s,str) and s.strip() and isinstance(v,str) and v.strip():
 # repository's main branch, which release.sh moves only at a release, so it reads as the latest release. Works without the
 # project checkout: an installed copy on a machine that has only the skill can still ask. Exit 0 up to date, 1 newer
 # release available, 2 could not ask.
-check_update(){ local url latest pv
+check_update(){ local url latest pv update hand skill_src
   url="${A770B_UPDATE_URL:-https://raw.githubusercontent.com/KanenasInGreece/a770-builder/main/VERSION}"
   latest=$(curl -fsS --max-time 5 "$url" 2>/dev/null | head -1 | tr -d '[:space:]') || true
   case "$latest" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "⚠ could not read the latest release from $url (offline, or the URL moved)" >&2; return 2;; esac
   [ -r "$A770B_PROJECT/VERSION" ] && pv=$(head -1 "$A770B_PROJECT/VERSION") || pv=""
+  # A tag checkout is detached: fetch --tags, then checkout that release.
+  # A branch uses git pull. No project checkout does not name git.
+  # Without a checkout, a skill source folder that is not there is not named.
+  skill_src="${A770B_PROJECT}/skills/local-build"
+  hand=""
+  update=""
+  if [ -e "$A770B_PROJECT/.git" ] \
+     && git -c core.hooksPath=/dev/null -C "$A770B_PROJECT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if ! git -c core.hooksPath=/dev/null -C "$A770B_PROJECT" symbolic-ref -q HEAD >/dev/null 2>&1; then
+      update="git -C ${A770B_PROJECT} fetch --tags && git -C ${A770B_PROJECT} checkout v${latest}  (the project), then "
+    else
+      update="git -C ${A770B_PROJECT} pull  (the project), then "
+    fi
+    hand="copy skills/local-build by hand from ${skill_src} to <agent-skill-directory>/local-build  (this copy), or  "
+  elif [ -d "$skill_src" ]; then
+    hand="copy skills/local-build by hand from ${skill_src} to <agent-skill-directory>/local-build  (this copy), or  "
+  fi
   if [ "$(printf '%s\n%s\n' "$latest" "$SKILL_VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$SKILL_VERSION" ]; then
     echo "✓ this copy is release $SKILL_VERSION, the latest on GitHub${pv:+ · project checkout $pv}"; return 0
   fi
   echo "↑ release $latest is out; this copy is $SKILL_VERSION${pv:+ · project checkout $pv}"
-  echo "  update: git -C ${A770B_PROJECT} pull  (the project), then  npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy  (this copy; or copy skills/local-build by hand)"
+  echo "  update: ${update}${hand}npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy"
   return 1
 }
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in version|--version|-V) version; exit 0;; check-update) check_update; exit $?;; esac
 fi
 [ -r "$A770B_PROJECT/harness/env.sh" ] || die "project not found at $A770B_PROJECT (set A770B_PROJECT in $_cfg or the environment)"
-# setup does not source env.sh. That file refuses a missing uv and creates data directories.
+# setup and uninstall do not source env.sh. That file refuses a missing uv and creates data directories.
 # A missing tool stays a line in the plan. The plan writes nothing.
-if [ "${1:-}" = setup ]; then
+if [ "${1:-}" = setup ] || [ "${1:-}" = uninstall ]; then
   export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   # PIDF below needs a shell value. Do not export that default: builder.env
   # still supplies A770B_DATA to the plan when the environment did not.
@@ -193,7 +211,7 @@ unset A770B_REPLACE A770B_SWITCH_ROLLBACK A770B_LIVE_PROFILE A770B_LIVE_CARD A77
 . "$A770B_PROJECT/harness/serve_envelope.sh"
 # shellcheck source=profile_engine.sh
 . "$(dirname "${BASH_SOURCE[0]}")/profile_engine.sh"
-if [ "${1:-}" = "doctor" ] || [ "${1:-}" = "setup" ]; then
+if [ "${1:-}" = "doctor" ] || [ "${1:-}" = "setup" ] || [ "${1:-}" = "uninstall" ]; then
   SERVE="${SERVE:-${A770B_SERVE_SCRIPT:-$A770B_PROJECT/harness/serve_compose.sh}}"
 else
   SERVE="${SERVE:-${A770B_SERVE_SCRIPT:?the project at $A770B_PROJECT has no A770B_SERVE_SCRIPT in its env.sh — that checkout predates A770B_SERVE; run this copy from its own checkout or set A770B_PROJECT to it}}"
@@ -1571,6 +1589,19 @@ setup_cmd() {
   A770B_SETUP_PLAN_SCRATCH="$_setup_probe_scratch" \
     python3 -B "$A770B_PROJECT/harness/setup_plan.py" "$@"
 }
+# Remove only what setup recorded. Without --yes the plan is printed and nothing changes.
+# Defaults match harness/env.sh. Do not source that file: it refuses a missing uv and creates directories.
+uninstall_cmd() {
+  export PYTHONDONTWRITEBYTECODE=1
+  if [ ! -r "$A770B_PROJECT/harness/uninstall.py" ]; then
+    die "project not found at $A770B_PROJECT (set A770B_PROJECT in $_cfg or the environment). Next: local-build.sh uninstall"
+  fi
+  command -v python3 >/dev/null 2>&1 || die "python3 is missing. Next: install python3, then local-build.sh uninstall"
+  : "${A770B_DOCKER:=docker}"
+  : "${A770B_COMPOSE_PROJECT:=a770-builder}"
+  export A770B_DOCKER A770B_COMPOSE_PROJECT
+  python3 -B "$A770B_PROJECT/harness/uninstall.py" "$@"
+}
 # Print the pinned OpenCode download, or install it with --yes. A run never calls this.
 # The pin file has no byte size, so the plan does not ask the network what the archive weighs.
 setup_opencode(){
@@ -1763,6 +1794,7 @@ case "${1:-}" in
     A770B_VRAM_CAP_GIB="${A770B_VRAM_CAP_GIB-}" \
       python3 -B "$A770B_PROJECT/harness/model_list.py" "${_models_args[@]}" ;;
   setup) shift; setup_cmd "$@"; exit $? ;;
+  uninstall) shift; uninstall_cmd "$@"; exit $? ;;
   setup-opencode) shift; setup_opencode "$@"; exit $? ;;
   menu)
     # menu reads the live server and does not start one. _engine_running_image
@@ -2534,6 +2566,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | uninstall [--yes] | version | check-update" >&2; exit 2 ;;
 esac
 fi

@@ -843,6 +843,15 @@ def _card(project: str, files: list[dict[str, str]]) -> dict:
     if verified_unknown and not unverified_unknown:
         propose = _propose_sentence()
         next_line = f"{next_line} {propose}".strip() if next_line else propose or None
+    role_sentence = cards.named_card_refusal(
+        project,
+        effective_card,
+        effective_role,
+        cards_file=os.environ.get("A770B_CARDS_FILE") or None,
+        config_home=_config_home(),
+    )
+    if role_sentence:
+        gap = f"{gap} {role_sentence}" if gap else role_sentence
     return {
         "matches": matches,
         "unverified": list(found.get("unverified") or []),
