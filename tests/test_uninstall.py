@@ -633,7 +633,9 @@ def test_engine_list_still_knows_an_engine_setup_recorded(
     assert "active=v0.2.23" in text
 
 
-def test_refuses_path_under_a_model_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_refuses_path_under_a_model_directory_that_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     env = _env(tmp_path)
     models = _data(env) / "weights"
     inside = models / "model.bin"
@@ -653,7 +655,9 @@ def test_refuses_path_under_a_model_directory(tmp_path: Path, monkeypatch: pytes
     assert outside.read_text(encoding="utf-8") == "safe\n"
 
 
-def test_refuses_path_that_contains_a_model_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_absent_model_directory_inside_a_recorded_parent_does_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     env = _env(tmp_path)
     parent = _data(env) / "parent"
     parent.mkdir()
@@ -665,11 +669,12 @@ def test_refuses_path_that_contains_a_model_directory(tmp_path: Path, monkeypatc
     doc["directories"] = [str(parent)]
     _save(env, doc)
     env["A770B_MODELS"] = str(parent / "weights")
+    assert not (parent / "weights").exists()
     code, _out, err = _call(env, ["--yes"], monkeypatch)
-    assert code == 2
-    assert "overlaps a model directory" in err
-    assert parent.is_dir()
-    assert outside.read_text(encoding="utf-8") == "safe\n"
+    assert code == 0, err
+    assert "overlaps a model directory" not in err
+    assert not parent.exists()
+    assert not outside.exists()
 
 
 def test_refuses_relative_home_root_and_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -957,7 +962,8 @@ def test_check_update_lines(tmp_path: Path) -> None:
     assert "git -C" not in plain.stdout
     assert "pull" not in plain.stdout
     assert "fetch --tags" not in plain.stdout
-    names_copy(plain, tmp_path / "plain")
+    assert f"{tmp_path / 'plain'}/skills/local-build" not in plain.stdout
+    assert "npx skills add" in plain.stdout
 
     missing = tmp_path / "missing-project"
     env = dict(base)
@@ -972,7 +978,8 @@ def test_check_update_lines(tmp_path: Path) -> None:
     )
     assert gone.returncode == 1, gone.stderr
     assert "git -C" not in gone.stdout
-    names_copy(gone, missing)
+    assert f"{missing}/skills/local-build" not in gone.stdout
+    assert "npx skills add" in gone.stdout
 
 
 def test_kept_list_names_a_changed_file_and_a_backup(
@@ -1077,8 +1084,8 @@ def test_a_missing_file_is_dropped_with_or_without_a_hash(
     assert code == 0, err
     assert "you changed it after setup wrote it" not in out
     assert "older record" not in out
-    assert str(plain) in out
-    assert str(hashed) in out
+    assert str(plain) not in _block(out, "removed:")
+    assert str(hashed) not in _block(out, "removed:")
     assert not (_data(env) / "setup-manifest.json").exists()
 
 
@@ -1729,3 +1736,147 @@ def test_removing_the_record_does_not_say_nothing_to_do(
     assert "directory is not empty" not in out
     assert not (_data(env) / "setup-manifest.json").exists()
     assert "Traceback" not in err
+
+
+def _removed_paths(text: str) -> list[str]:
+    return _block(text, "removed:")
+
+
+def test_yes_omits_a_path_this_run_did_not_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path under removed was deleted by this run and is gone."""
+    env = _env(tmp_path)
+    doc, path = _file(env, "made.txt", "made\n")
+    missing = _data(env) / "gone.txt"
+    doc["files"].append(str(missing))
+    doc["file_hashes"][str(missing)] = "ab" * 32
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    removed = _removed_paths(out)
+    assert str(path) in removed
+    assert str(missing) not in removed
+    assert all(not Path(item).exists() for item in removed)
+    manifest = _data(env) / "setup-manifest.json"
+    assert not manifest.is_file()
+    assert f"The record file stays at {manifest}" not in out
+
+
+def test_fresh_home_removes_an_empty_config_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A config home setup created, with nothing else in it, goes once it is empty."""
+    env = _env(tmp_path)
+    del env["XDG_CONFIG_HOME"]
+    home = _home(env)
+    config = home / ".config"
+    assert not config.exists()
+    own = config / "a770-builder"
+    own.mkdir(parents=True)
+    created = own / "builder.env"
+    created.write_text("A=1\n", encoding="utf-8")
+    doc = _empty()
+    doc["files"] = [str(created)]
+    doc["file_hashes"] = {str(created): _sha(created)}
+    doc["directories"] = [str(config), str(own)]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not config.exists()
+    assert str(config) in _removed_paths(out)
+    assert f"  {config} (" not in out
+    manifest = _data(env) / "setup-manifest.json"
+    assert not manifest.is_file()
+    assert f"The record file stays at {manifest}" not in out
+    assert "Nothing setup created is left, except what the lines above name." in out
+
+
+def test_recorded_home_itself_is_never_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """$HOME written into the manifest by hand is not removed."""
+    env = _env(tmp_path)
+    home = _home(env)
+    assert home.is_dir()
+    assert list(home.iterdir()) == []
+    doc = _empty()
+    doc["directories"] = [str(home)]
+    _save(env, doc)
+    code, _out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 2
+    assert "home directory" in err
+    assert home.is_dir()
+    assert list(home.iterdir()) == []
+    assert (_data(env) / "setup-manifest.json").is_file()
+
+
+def test_tool_install_outside_data_is_not_reported_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The usual install lives under the data home and keeps the record while it exists."""
+    env = _env(tmp_path)
+    share = tmp_path / "share"
+    env["XDG_DATA_HOME"] = str(share)
+    root = share / "a770-builder"
+    parent = root / "opencode"
+    dest = parent / "1.19.6"
+    dest.mkdir(parents=True)
+    (dest / "opencode").write_text("bin\n", encoding="utf-8")
+    data = _data(env)
+    store = setup_apply.ManifestStore(data / "setup-manifest.json", None)
+    store.record_dirs([str(data), str(share), str(root), str(parent)])
+    store.record_opencode_dir(str(dest))
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert dest.is_dir()
+    assert (dest / "opencode").read_text(encoding="utf-8") == "bin\n"
+    assert data.is_dir()
+    for item in _removed_paths(out):
+        assert not Path(item).exists()
+    assert str(data) not in _removed_paths(out)
+    assert str(dest) not in _removed_paths(out)
+    assert f"  {share} (" not in out
+    manifest = data / "setup-manifest.json"
+    assert manifest.is_file()
+    assert f"The record file stays at {manifest}" in out
+    saved = _load(env)
+    assert str(share) not in saved["directories"]
+    assert str(root) in saved["directories"]
+    assert str(parent) in saved["directories"]
+    assert saved.get("opencode_dir") == str(dest)
+
+    for path in (dest, parent, root):
+        if path.is_dir():
+            for child in sorted(path.rglob("*"), reverse=True):
+                if child.is_symlink() or not child.is_dir():
+                    child.unlink()
+                else:
+                    child.rmdir()
+            path.rmdir()
+    code, again, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert not manifest.is_file()
+    assert f"The record file stays at {manifest}" not in again
+    for item in _removed_paths(again):
+        assert not Path(item).exists()
+    assert str(dest) not in _removed_paths(again)
+    assert str(root) not in _removed_paths(again)
+
+
+def test_absent_default_model_directory_lets_uninstall_finish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _env(tmp_path)
+    data = _home(env) / "LLM"
+    data.mkdir()
+    assert not (data / "tested").exists()
+    env["A770B_DATA"] = str(data)
+    doc, path = _file(env, "made.txt", "made\n")
+    doc["directories"] = [str(data)]
+    _save(env, doc)
+    code, out, err = _call(env, ["--yes"], monkeypatch)
+    assert code == 0, err
+    assert "overlaps a model directory" not in err
+    assert "will not remove files there" not in out
+    assert not path.exists()

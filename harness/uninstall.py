@@ -174,6 +174,7 @@ def _execute(argv: list[str]) -> int:
             return 2
         store = setup_apply.ManifestStore(manifest_path, doc)
         _apply(store, entries, manifest_path, flock_path, created_flock, write_roots, str(data_dir))
+        _match_disk(entries, str(manifest_path), str(flock_path), write_roots)
         sys.stdout.write(_render(entries, applied=True, manifest_path=str(manifest_path), note=note))
         return 0
     finally:
@@ -241,9 +242,11 @@ def _models_default() -> str:
 def _model_roots(project: str, data_dir: str) -> tuple[list[str], str | None]:
     """Absolute model directories from the environment, then builder.env.
 
-    An unset or empty models variable still protects the env.sh default, and a
-    configured value is protected as well. An unset or empty download directory
-    protects the first models directory, which is what a later fetch uses.
+    An unset or empty models variable still protects the env.sh default when
+    that directory exists, and a configured directory is protected when it
+    exists. A directory that is not there does not refuse or keep a path.
+    An unset or empty download directory protects the first models directory
+    when that directory exists, which is what a later fetch uses.
     A builder.env syntax error hides a model directory that is not also in the
     environment. Refuse rather than guess and delete inside it.
     """
@@ -290,6 +293,10 @@ def _model_roots(project: str, data_dir: str) -> tuple[list[str], str | None]:
                     "Set it to an absolute directory, then run uninstall again."
                 )
             real = os.path.realpath(expanded)
+            # A directory that is not there cannot hold weights, so it neither
+            # refuses a removal nor keeps one.
+            if not os.path.isdir(real):
+                continue
             if real not in seen:
                 seen.add(real)
                 roots.append(real)
@@ -414,6 +421,27 @@ def _hard_recorded_paths(doc: dict[str, Any], home: str, project: str) -> str | 
     return None
 
 
+def _at_or_above_home(path: str) -> bool:
+    """True when ``path`` is ``$HOME`` or a directory that contains ``$HOME``.
+
+    Those directories are never removed, including when a hand-edited manifest
+    names them. ``os.rmdir`` of ``$HOME`` would delete an empty home.
+    """
+    home = os.environ.get("HOME", "")
+    if not home:
+        return False
+    real = _realpath(path)
+    base = _realpath(home)
+    if real is None or base is None:
+        return os.path.normpath(path) == os.path.normpath(home)
+    if real == base:
+        return True
+    try:
+        return os.path.commonpath([real, base]) == real
+    except ValueError:
+        return False
+
+
 def _identity_refusal(path: str, home: str, project: str) -> str | None:
     if not setup_plan._is_resolved_abs_path(path):
         return (
@@ -533,7 +561,11 @@ def _classify(
 
 
 def _confine(entries: list[Entry], roots: list[str]) -> None:
-    """A manifest path outside setup's directories is kept and named."""
+    """A manifest path outside setup's directories is kept and named.
+
+    A recorded shared parent is not confined here. It is removed later, and only
+    with ``os.rmdir``, once the other removals have left it empty.
+    """
     for entry in entries:
         if entry.action != "remove" or entry.kind in ("engine", "image", "backup"):
             continue
@@ -542,6 +574,8 @@ def _confine(entries: list[Entry], roots: list[str]) -> None:
             entry.reason = "not a builder env file"
             continue
         if _symlink_below(entry.path, roots):
+            continue
+        if entry.kind == "dir" and _shared_parent(entry.path, roots):
             continue
         if not _inside_any(entry.path, roots):
             entry.action = "keep"
@@ -652,7 +686,7 @@ def _classify_dirs(
     own = {_norm(manifest_path), _norm(flock_path)}
     # The record and the lock are setup's. Ignore them when the record itself
     # will go, so a directory that holds only those two can go with them.
-    if _manifest_would_go(earlier, doc):
+    if _manifest_would_go(earlier, doc, data_dir):
         ignore.update(own)
     elif _norm(flock_path) in file_remove:
         ignore.add(_norm(flock_path))
@@ -770,12 +804,17 @@ def _holds_kept(path: str, earlier: list[Entry]) -> bool:
     return False
 
 
-def _manifest_would_go(earlier: list[Entry], doc: dict[str, Any]) -> bool:
+def _manifest_would_go(earlier: list[Entry], doc: dict[str, Any], data_dir: str) -> bool:
     """True when every non-directory record is something this run would drop."""
     if doc["backups"] or doc["engines"]:
         return False
     for entry in earlier:
         if entry.action == "keep" and entry.kind in ("file", "link", "lines"):
+            return False
+    # A tool directory outside the data directory is kept, so the record stays.
+    for key in ("opencode_dir", "uv_cache_dir"):
+        path = doc.get(key)
+        if isinstance(path, str) and path and os.path.lexists(path) and not _strictly_inside(path, data_dir):
             return False
     return True
 
@@ -813,20 +852,33 @@ def _list_children(path: str, write_roots: list[str]) -> list[str] | None:
     return [_norm(os.path.join(path, name)) for name in names]
 
 
-def _forget_shared_parents(entries: list[Entry], write_roots: list[str]) -> None:
-    """A non-empty directory that is not one of setup's own folders leaves the record.
+def _tool_folder() -> str:
+    """The data-home folder setup owns, distinct from a shared parent around it."""
+    return os.path.join(setup_plan._data_home(), "a770-builder")
 
-    Setup's own folders are the write roots: the data directory, the per-user
-    config directory, ``compose/``, and a recorded cache. A shared parent such
-    as the config home is not one of those. It is not listed and does not keep
-    the record.
+
+def _shared_parent(path: str, write_roots: list[str]) -> bool:
+    """True for a directory setup created outside the folders it owns.
+
+    Owned folders are the write roots and anything under the tool folder.
+    A parent such as the config home is not owned.
     """
-    own_builder = os.path.join(setup_plan._data_home(), "a770-builder")
+    if _inside_any(path, write_roots) or _lex_inside(path, _tool_folder()):
+        return False
+    return True
+
+
+def _forget_shared_parents(entries: list[Entry], write_roots: list[str]) -> None:
+    """A shared parent that is still full leaves the record before any removal.
+
+    One that will be empty after the other removals stays marked for removal.
+    The removal pass deletes it only when it is empty, and otherwise forgets it.
+    It is not listed and does not keep the record.
+    """
     for entry in entries:
         if entry.kind != "dir" or entry.action != "keep" or entry.reason != "directory is not empty":
             continue
-        # OpenCode's folders live under this directory. They are setup's, not a shared parent.
-        if _inside_any(entry.path, write_roots) or _lex_inside(entry.path, own_builder):
+        if not _shared_parent(entry.path, write_roots):
             continue
         entry.action = "drop"
 
@@ -1026,6 +1078,32 @@ def _unlink_if_present(entry: Entry, write_roots: list[str]) -> None:
         ) from exc
 
 
+def _remove_or_forget_parent(store: setup_apply.ManifestStore, entry: Entry) -> None:
+    """Remove a shared parent when the other removals left it empty.
+
+    A parent that still holds something is forgotten. It is not listed and it
+    does not keep the record. A symlink is not followed. Removal is ``os.rmdir``
+    only. ``$HOME`` and anything above it is left in place.
+    """
+    path = entry.path
+    if _at_or_above_home(path):
+        return
+    if Path(path).is_symlink() or not Path(path).is_dir():
+        entry.action = "drop"
+    else:
+        try:
+            os.rmdir(path)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOTDIR):
+                raise UninstallError(
+                    f"could not remove {path} ({exc}). Fix that path, then run uninstall again."
+                ) from exc
+            entry.action = "drop"
+    _drop_dir(store.doc, path)
+    if store.path.is_file():
+        store.flush()
+
+
 def _rmdir_pass(
     store: setup_apply.ManifestStore,
     entries: list[Entry],
@@ -1037,10 +1115,15 @@ def _rmdir_pass(
         if entry.kind in ("dir", "uv", "opencode") and entry.action == "remove"
     ]
     pending.sort(key=lambda entry: len(Path(entry.path).parts), reverse=True)
+    # Owned directories first. A shared parent is removed only after those, so
+    # os.rmdir sees it empty. It is never removed recursively, and never when
+    # it is $HOME or a directory above $HOME.
     progress = True
     while progress:
         progress = False
         for entry in pending:
+            if _shared_parent(entry.path, write_roots):
+                continue
             if entry.path not in store.doc["directories"] and store.doc.get("uv_cache_dir") != entry.path and store.doc.get("opencode_dir") != entry.path:
                 continue
             if not os.path.lexists(entry.path):
@@ -1048,6 +1131,8 @@ def _rmdir_pass(
                 if store.path.is_file():
                     store.flush()
                 progress = True
+                continue
+            if _at_or_above_home(entry.path):
                 continue
             if entry.kind in ("uv", "opencode"):
                 if not _strictly_inside(entry.path, data_dir):
@@ -1080,6 +1165,19 @@ def _rmdir_pass(
             if store.path.is_file():
                 store.flush()
             progress = True
+    for entry in pending:
+        if not _shared_parent(entry.path, write_roots):
+            continue
+        if entry.path not in store.doc["directories"] and store.doc.get("uv_cache_dir") != entry.path and store.doc.get("opencode_dir") != entry.path:
+            continue
+        if not os.path.lexists(entry.path):
+            _drop_dir(store.doc, entry.path)
+            if store.path.is_file():
+                store.flush()
+            continue
+        if _at_or_above_home(entry.path):
+            continue
+        _remove_or_forget_parent(store, entry)
 
 
 def _clear_tree(path: str) -> None:
@@ -1151,6 +1249,8 @@ def _clear_children(path: str) -> None:
 
 def _rmdir_if_empty(path: str, write_roots: list[str]) -> None:
     if not os.path.lexists(path) or Path(path).is_symlink() or _symlink_below(path, write_roots):
+        return
+    if _at_or_above_home(path):
         return
     if not _inside_any(path, write_roots):
         return
@@ -1277,6 +1377,50 @@ def _norm(path: str) -> str:
     return os.path.normpath(path)
 
 
+def _reason_directory_remains(
+    path: str,
+    manifest_path: str,
+    flock_path: str,
+    write_roots: list[str],
+) -> str:
+    """Why a directory is still on disk after this run."""
+    children = _list_children(path, write_roots) or []
+    own = {_norm(manifest_path), _norm(flock_path)}
+    left = [child for child in children if child not in own]
+    if children and not left:
+        return "the record stays while something is kept"
+    return "directory is not empty"
+
+
+def _match_disk(
+    entries: list[Entry],
+    manifest_path: str,
+    flock_path: str,
+    write_roots: list[str],
+) -> None:
+    """Make a ``--yes`` report describe what this run left, not what it planned.
+
+    A path stays under removed only when this run removed it and it is gone.
+    A directory that is still there is kept with the reason it stayed, unless
+    it is a shared parent, which is forgotten instead of listed.
+    """
+    for entry in entries:
+        if entry.action != "remove":
+            continue
+        if entry.reason == "already absent":
+            entry.action = "drop"
+            continue
+        if entry.kind not in ("dir", "uv", "opencode"):
+            continue
+        if not os.path.lexists(entry.path):
+            continue
+        if _shared_parent(entry.path, write_roots):
+            entry.action = "drop"
+            continue
+        entry.action = "keep"
+        entry.reason = _reason_directory_remains(entry.path, manifest_path, flock_path, write_roots)
+
+
 def _render(entries: list[Entry], *, applied: bool, manifest_path: str, note: str = "") -> str:
     verb = "removed" if applied else "would remove"
     # A --yes run has already removed what it is going to remove. It is not a plan.
@@ -1320,18 +1464,26 @@ def _record_stays(entries: list[Entry]) -> bool:
 
 
 def _closing(entries: list[Entry], manifest_path: str, *, applied: bool) -> list[str]:
-    """What remains, and why the record stays. The kept list above already says why."""
+    """What remains, and why the record stays. The kept list above already says why.
+
+    After ``--yes``, the sentence follows the record file on disk.
+    """
     stays = _record_stays(entries)
     changes = any(entry.action in ("remove", "drop") for entry in entries)
-    record_removed = applied and not os.path.lexists(manifest_path)
-    lines: list[str] = []
+    exists = os.path.lexists(manifest_path)
+    if applied:
+        if exists:
+            if stays or changes:
+                return [f"The record file stays at {manifest_path} while anything is kept."]
+            return ["nothing to do"]
+        if changes:
+            return ["Nothing setup created is left, except what the lines above name."]
+        return ["nothing to do"]
     if stays:
-        lines.append(f"The record file stays at {manifest_path} while anything is kept.")
-    elif changes or record_removed:
-        lines.append("Nothing setup created is left, except what the lines above name.")
-    else:
-        lines.append("nothing to do")
-    return lines
+        return [f"The record file stays at {manifest_path} while anything is kept."]
+    if changes:
+        return ["Nothing setup created is left, except what the lines above name."]
+    return ["nothing to do"]
 
 
 def _kept_line(entry: Entry) -> str:

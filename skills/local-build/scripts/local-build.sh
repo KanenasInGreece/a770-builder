@@ -147,14 +147,16 @@ if isinstance(s,str) and s.strip() and isinstance(v,str) and v.strip():
 # repository's main branch, which release.sh moves only at a release, so it reads as the latest release. Works without the
 # project checkout: an installed copy on a machine that has only the skill can still ask. Exit 0 up to date, 1 newer
 # release available, 2 could not ask.
-check_update(){ local url latest pv update copy
+check_update(){ local url latest pv update hand skill_src
   url="${A770B_UPDATE_URL:-https://raw.githubusercontent.com/KanenasInGreece/a770-builder/main/VERSION}"
   latest=$(curl -fsS --max-time 5 "$url" 2>/dev/null | head -1 | tr -d '[:space:]') || true
   case "$latest" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "⚠ could not read the latest release from $url (offline, or the URL moved)" >&2; return 2;; esac
   [ -r "$A770B_PROJECT/VERSION" ] && pv=$(head -1 "$A770B_PROJECT/VERSION") || pv=""
   # A tag checkout is detached: fetch --tags, then checkout that release.
   # A branch uses git pull. No project checkout does not name git.
-  copy="copy skills/local-build by hand from ${A770B_PROJECT}/skills/local-build to <agent-skill-directory>/local-build"
+  # Without a checkout, a skill source folder that is not there is not named.
+  skill_src="${A770B_PROJECT}/skills/local-build"
+  hand=""
   update=""
   if [ -e "$A770B_PROJECT/.git" ] \
      && git -c core.hooksPath=/dev/null -C "$A770B_PROJECT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
@@ -163,12 +165,15 @@ check_update(){ local url latest pv update copy
     else
       update="git -C ${A770B_PROJECT} pull  (the project), then "
     fi
+    hand="copy skills/local-build by hand from ${skill_src} to <agent-skill-directory>/local-build  (this copy), or  "
+  elif [ -d "$skill_src" ]; then
+    hand="copy skills/local-build by hand from ${skill_src} to <agent-skill-directory>/local-build  (this copy), or  "
   fi
   if [ "$(printf '%s\n%s\n' "$latest" "$SKILL_VERSION" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$SKILL_VERSION" ]; then
     echo "✓ this copy is release $SKILL_VERSION, the latest on GitHub${pv:+ · project checkout $pv}"; return 0
   fi
   echo "↑ release $latest is out; this copy is $SKILL_VERSION${pv:+ · project checkout $pv}"
-  echo "  update: ${update}${copy}  (this copy), or  npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy"
+  echo "  update: ${update}${hand}npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy"
   return 1
 }
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
