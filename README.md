@@ -10,6 +10,18 @@ It is one part of an AI-assisted development toolchain and fits any agentic work
 
 The profiler measures how a model fits on the card, handles long prompts, and performs on coding tasks, and records what it could not measure. Hidden variations check whether a solution also works on unfamiliar inputs, and the operator reviews the evidence before adding a profile. Multiple inference engines are supported because each offers its own strengths and not every engine works on every Intel card: kernels for newer cards may refuse older hardware, backends differ in speed on the same checkpoint, and some models need specific quantization kernels or tiered device-and-host execution. The harness mediates between the agent, the server, and the disk; the `local-build` skill exposes it to the agent.
 
+## Getting started
+
+You need Linux, an Intel Arc GPU and a coding agent that loads skills. Install the skill:
+
+```bash
+npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy
+```
+
+Then tell your agent: "Set up the local builder." It fetches the project, checks the machine and shows you a plan.
+It asks before it downloads, builds or deletes anything, and before it changes your settings. It never runs `sudo`:
+missing system packages are printed for you to install. To undo it, ask the agent to remove the local builder.
+
 ## A delegated change, from brief to verification
 
 A coding agent needs a parser to handle blank lines instead of failing, and wants a regression test alongside the fix. It writes a brief naming the parser, the test file, and the expected result, then uses the `local-build` skill to delegate the work.
@@ -17,8 +29,6 @@ A coding agent needs a parser to handle blank lines instead of failing, and want
 Rather than naming a model, the agent chooses a profile. A model name says little about how a checkpoint behaves on a card: quantization, engine choice, and launch settings alter memory fit, speed, and quality. A context window that loads is not always useful—responses can grow too slow or lose details well before the advertised limit—and coding ability must be measured on real tasks, not assumed. A profile binds the model artifact, engine, backend, launch settings, memory use, useful prompt length, speed, and coding results into one record of what was measured.
 
 The agent checks which model is loaded via `status` or `menu`, then runs `models` before `profiles`. `menu` is the compact view grouped by the live backend. `profiles` without a name prints the whole registry. Each profile describes the work it suits. Where measured, coding results, useful prompt length, speed on long inputs, and memory use show whether switching models is worthwhile. Both the parser and its test file fit comfortably within a smaller profile's useful window, and that profile is already loaded and has passed the kit's coding tasks, so the agent chooses it.
-
-`setup-opencode`, `use`, `--override-lock` and `A770B_SWITCH` are in [docs/src/running.md](docs/src/running.md). `run` fails offline when OpenCode 1 is not already on the machine and names `local-build.sh setup-opencode --yes`. That install downloads only with `--yes`.
 
 The agent calls `run` with the brief and profile (plus an optional specification to set which paths the agent's edit tool may change, permit extra commands, prepare definition summaries, or name verification checks). Serving a model alone only answers prompts; pointing a coding client directly at a server can let it edit the current directory with full user access. Here, the operator lists the live checkouts to protect and provides a separate standalone Git clone. The harness checks that this clone is clean and outside protected paths, and starts, switches, or reuses the selected server, checking memory limits where available, confirming the live server matches the profile, and attempting rollback on a failed switch. It can also use a separately managed server.
 

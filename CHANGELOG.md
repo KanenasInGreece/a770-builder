@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.7.1
+
+**Applying the setup plan, a safe uninstall, a skill setup guide, and first-use fixes.** This release adds `setup --apply` to apply the setup plan and `uninstall` to remove only what setup recorded and left unchanged. The skill now includes `SETUP.md` for agents setting up a new host, plus fixes found during first-time skill use. The README now shows new users how to get started.
+
+### Skill and diagnostics
+
 - Corrected `CONSTITUTION_SNIPPET.md`: runs never download OpenCode. A missing binary fails offline and names `setup-opencode --yes`.
 - Updated `profiles.py empty-line` with no card set to point to `local-build.sh setup` or setting `A770B_CARD`.
 - Clarified `SKILL.md` on seat cloning, test commands for untested changes, showing captured patches, and asking before applying them.
@@ -13,6 +19,9 @@
 - When `harness/env.sh` refuses (for example when `uv` is absent), `local-build.sh doctor` now prints its tool checks. It notes that card, settings, seat, cache and engine checks were not run because `builder.env` was not read. It then prints its `host not configured` summary instead of judging defaults or stopping on an unbound variable. Other commands still exit 2.
 - Added `skills/local-build/SETUP.md` with the first-time setup and uninstall path for agents on an unconfigured host.
 - Tightened `skills/local-build/SKILL.md` with `setup` and `uninstall`, updated its trigger description, and added skill file and trigger-prompt tests.
+
+### Uninstall
+
 - `local-build.sh uninstall` removes only what setup recorded. Without `--yes` it prints the plan and exits 2. With `--yes` the heading is `uninstalled`.
 - With `--yes` it deletes a file only when its recorded hash still matches. It deletes a directory when that directory is empty after deeper paths in the same run are gone. The plan names those same paths.
 - A setup-created uv cache or OpenCode directory goes with its contents only when it is strictly inside the data directory. A symlink is not followed. Otherwise it is kept and named. An OpenCode install outside the data directory is kept. The record stays only while those folders exist.
@@ -32,6 +41,9 @@
 - A data directory that holds only the manifest and the lock is not described as full.
 - Engines and container images stay, each as one line. While an engine is recorded, uninstall keeps engines.lock.json, its backup, its lock, and any other engine sidecar setup recorded. engine list still shows that engine. Setup records a sha256 for each file it writes. A rewrite refreshes that hash only when the previous bytes still match. Otherwise the hash is dropped and the map stays. A file with no hash never gains one.
 - An older manifest without hashes still loads, and those files are kept.
+
+### Setup and updates
+
 - Setup apply refuses before any write when the named card is not a builder and no role override is set. The plan shows that gap.
 - A release-tag install is clone, checkout `vX.Y.Z`, then copy the contents of `skills/local-build`. An existing destination does not nest another `local-build` directory.
 - On a detached checkout, `check-update` names `git fetch --tags` and `git checkout`. On a branch it names `git pull`. It does not name git when there is no project checkout. It does not name a missing skill source folder.
@@ -45,6 +57,18 @@
 - When unverified devices include a builder card, `setup` and `cards.py detect` advise `A770B_CARD` only for builder cards and note other devices. When the chosen card is wrong or lacks the builder role, `setup` says to set `A770B_CARD` or add `A770B_CARD_ROLE=builder`.
 - On an upgraded host without `A770B_SWITCH`, `setup` still leaves `builder.env` untouched. The plan and remaining list now note that a different model is replaced without asking and where to add `A770B_SWITCH=ask`.
 - Plan action lines now skip compose env steps when no chosen engine needs one and skip building engines already in `engines.lock.json`. Kept compose env files stay unchanged when `A770B_DRM_CARD` or `A770B_DRM_RENDER` differs from the configured card. SGLang files also check resolved `A770B_SGLANG_CARD_NODE` and `A770B_SGLANG_RENDER_NODE` paths, reporting every mismatch in one remaining item per file.
+
+### Documentation
+
+- Added a `Getting started` section to `README.md` so new users can install the skill and start setup. Removed a paragraph of option names that `docs/src/running.md` already covers.
+
+### Known limitations
+
+- A full delegated run on a freshly set-up host has not been tried.
+- Building an engine through `setup`, and removing an OpenCode that setup installed, are covered by tests only.
+- An engine built with a `--build` id outside the tested builds is recorded as your own. A later `setup --engines` for that recipe can build the default over it.
+- `uninstall` does not read docker settings from `builder.env`.
+- The SGLang and vLLM-EXL3 recipes have not had a full build from public sources. The A770 profiles were not measured again for this release.
 
 ## 0.7.0
 
