@@ -167,13 +167,7 @@ def _weight_place(model, models: str | None, store: str | None) -> str:
     path = found.path
     if not path or not os.path.exists(path):
         return "absent"
-    real = os.path.realpath(path)
-    for _index, kind, _raw, root_real in model_resolve.iter_roots(models, store):
-        if not root_real:
-            continue
-        if real == root_real or real.startswith(root_real + os.sep):
-            return kind
-    return "outside"
+    return model_resolve.path_place(path, models, store)
 
 
 def _can_fetch(name: str, prof: dict) -> bool:
@@ -404,6 +398,96 @@ def _row(name: str, state: str, reasons: list[str], needs: list[str], label: str
     }
 
 
+def _numeric_8k(block) -> int | float | None:
+    """The 8k rate when it is a number. A bool, null, or missing key is None."""
+    if not isinstance(block, dict) or "8k" not in block:
+        return None
+    value = block.get("8k")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _measured_summary(prof: dict) -> dict:
+    """Window, 8k speed, and suite counts already recorded on the row.
+
+    Absent figures are left out, or stored as None. Nothing here is estimated.
+    """
+    extra: dict = {}
+    ctx = prof.get("ctx")
+    if isinstance(ctx, int) and not isinstance(ctx, bool):
+        extra["ctx"] = ctx
+    useful = prof.get("useful_ctx")
+    if isinstance(useful, int) and not isinstance(useful, bool):
+        extra["useful_ctx"] = useful
+    speed = prof.get("speed")
+    if isinstance(speed, dict) and (
+        isinstance(speed.get("decode_tps"), dict) or isinstance(speed.get("prefill_tps"), dict)
+    ):
+        extra["speed_8k"] = {
+            "decode_tps": _numeric_8k(speed.get("decode_tps")),
+            "prefill_tps": _numeric_8k(speed.get("prefill_tps")),
+        }
+    suite = prof.get("suite")
+    if isinstance(suite, dict):
+        passed, runs = profiles._suite_pass_counts(suite)
+        instrument = prof.get("instrument") or suite.get("instrument") or ""
+        if not isinstance(instrument, str):
+            instrument = ""
+        extra["suite"] = {"passed": passed, "runs": runs, "instrument": instrument}
+    return extra
+
+
+def _rate_text(value) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "—"
+    number = float(value)
+    if number.is_integer():
+        return f"{int(number):,}"
+    return f"{number:,.1f}"
+
+
+def _summary_suffix(row: dict) -> str:
+    """Compact measured figures for one profiled row. An empty row adds nothing."""
+    parts: list[str] = []
+    ctx = row.get("ctx")
+    useful = row.get("useful_ctx")
+    has_ctx = isinstance(ctx, int) and not isinstance(ctx, bool)
+    has_useful = isinstance(useful, int) and not isinstance(useful, bool)
+    if has_ctx and has_useful:
+        parts.append(f"ctx {ctx:,} (useful ~{useful // 1000}k)")
+    elif has_ctx:
+        parts.append(f"ctx {ctx:,}")
+    elif has_useful:
+        parts.append(f"useful ~{useful // 1000}k")
+    speed = row.get("speed_8k")
+    if isinstance(speed, dict):
+        decode = speed.get("decode_tps")
+        prefill = speed.get("prefill_tps")
+        decode_missing = isinstance(decode, bool) or not isinstance(decode, (int, float))
+        prefill_missing = isinstance(prefill, bool) or not isinstance(prefill, (int, float))
+        if decode_missing and prefill_missing:
+            parts.append("8k speed not measured")
+        elif decode_missing:
+            parts.append(f"8k — / {_rate_text(prefill)} tok/s")
+        elif prefill_missing:
+            parts.append(f"8k decode {_rate_text(decode)} / — tok/s")
+        else:
+            parts.append(f"8k decode {_rate_text(decode)} / prefill {_rate_text(prefill)} tok/s")
+    suite = row.get("suite")
+    if isinstance(suite, dict):
+        passed = suite.get("passed")
+        runs = suite.get("runs")
+        if (
+            isinstance(passed, int) and not isinstance(passed, bool)
+            and isinstance(runs, int) and not isinstance(runs, bool)
+        ):
+            parts.append(f"{passed}/{runs}")
+    if not parts:
+        return ""
+    return " · " + " · ".join(parts)
+
+
 def classify_profile(name: str, prof: dict, env: dict, judge=None) -> dict:
     """One profile row. The state is the highest matching gate. reasons keeps each one.
 
@@ -507,7 +591,9 @@ def classify_profile(name: str, prof: dict, env: dict, judge=None) -> dict:
         resolved=block.get("resolved") if isinstance(block, dict) else {},
         profiles_file=env.get("A770B_PROFILES_FILE") or "",
     ))
-    return _row(name, state, _flatten(reasons), needs, label)
+    row = _row(name, state, _flatten(reasons), needs, label)
+    row.update(_measured_summary(prof))
+    return row
 
 
 def _flatten(items: list[str]) -> list[str]:
@@ -720,6 +806,8 @@ def build_listing(env: dict | None = None) -> tuple[dict, str]:
         "card": card,
         "mode": mode,
         "registry": path,
+        "models_dir": environ.get("A770B_MODELS") or "",
+        "model_store": environ.get("A770B_MODEL_STORE") or "",
         "private_registry": private_basename(path, card, mode, project),
         "fit_rules": fit_rules(environ),
         "rows": listed,
@@ -733,6 +821,10 @@ def render_text(doc: dict) -> str:
     lines = [
         f"card: {doc.get('card') or '(not set)'} · mode {doc.get('mode') or '(not set)'}",
         f"registry: {doc.get('registry') or '(none)'}",
+        (
+            f"models: {doc.get('models_dir') or '(not set)'} · "
+            f"store: {doc.get('model_store') or '(not set)'}"
+        ),
     ]
     lock = doc.get("seat_lock")
     if isinstance(lock, dict):
@@ -760,7 +852,7 @@ def render_text(doc: dict) -> str:
         "An estimate only reports. It does not refuse this listing."
     )
     for row in doc.get("rows") or []:
-        lines.append(f"  {row['name']}: {row['state']}")
+        lines.append(f"  {row['name']}: {row['state']}{_summary_suffix(row)}")
         for reason in row.get("reasons") or []:
             for line in str(reason).splitlines():
                 text = line.strip()

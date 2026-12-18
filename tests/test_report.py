@@ -109,7 +109,8 @@ def test_groups_and_expected_paths(host):
     assert missing[GEMMA]["override"] == "A770B_GEMMA4_8B_E4B_Q4KM_VULKAN_MODEL"
     assert report["unprofiled_weights"] == sorted([str(checkpoint), str(spare), str(split)])
     assert report["model_store"] == ""
-    assert " · store:" not in host.run().stdout
+    assert " · store: (not set)" in host.run().stdout
+    assert report["profiles"]["runnable"][0]["location"] == "working"
 
 
 def test_storage_is_scanned_and_a_partial_working_list_is_absent(host, tmp_path):
@@ -128,6 +129,21 @@ def test_storage_is_scanned_and_a_partial_working_list_is_absent(host, tmp_path)
     text = host.run(A770B_MODELS=f"{host.models}:{missing}", A770B_MODEL_STORE=str(store))
     assert text.returncode == 0, text.stderr
     assert f" · store: {store}" in text.stdout
+
+
+def test_a_runnable_weight_only_in_storage_says_to_swap_in(host, tmp_path):
+    store = tmp_path / "store"
+    relative = ROWS[QWEN]["model"]
+    weight = store / relative
+    weight.parent.mkdir(parents=True, exist_ok=True)
+    weight.write_text("weights\n", encoding="utf-8")
+    report = host.report(A770B_MODEL_STORE=str(store))
+    row = next(item for item in report["profiles"]["runnable"] if item["profile"] == QWEN)
+    assert row["location"] == "store"
+    assert row["model"] == str(weight)
+    text = host.run(A770B_MODEL_STORE=str(store))
+    assert text.returncode == 0, text.stderr
+    assert f"{weight} (in storage — run swap in for local copy)" in text.stdout
 
 
 def test_a_split_model_needs_every_shard(host):

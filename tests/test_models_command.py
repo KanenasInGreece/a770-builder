@@ -137,6 +137,157 @@ def _copy_registry(tmp_path: Path, edit=None) -> Path:
     return path
 
 
+def _git_commit(path: Path, message: str) -> str:
+    path.mkdir(parents=True, exist_ok=True)
+    git_env = dict(os.environ)
+    git_env.update(
+        GIT_AUTHOR_NAME="Test",
+        GIT_AUTHOR_EMAIL="test@example.com",
+        GIT_COMMITTER_NAME="Test",
+        GIT_COMMITTER_EMAIL="test@example.com",
+    )
+    subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True)
+    (path / "README").write_text(message + "\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README"], cwd=path, check=True, capture_output=True, env=git_env)
+    subprocess.run(["git", "commit", "-m", message], cwd=path, check=True, capture_output=True, env=git_env)
+    short = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=path, check=True, capture_output=True, text=True, env=git_env,
+    )
+    return short.stdout.strip()
+
+
+def test_models_names_the_directories_and_a_compact_measured_summary(tmp_path):
+    shipped = json.loads(DISPLAY.read_text(encoding="utf-8"))["profiles"][QWEN]
+    env, models, store, _data = _layout(tmp_path)
+    done = _run(env, "models")
+    assert done.returncode == 0, done.stderr
+    assert f"models: {models} · store: {store}" in done.stdout
+    decode = shipped["speed"]["decode_tps"]["8k"]
+    prefill = shipped["speed"]["prefill_tps"]["8k"]
+    assert (
+        f"  {QWEN}: " in done.stdout
+        and f"ctx {shipped['ctx']:,} (useful ~{shipped['useful_ctx'] // 1000}k)" in done.stdout
+    )
+    assert f"8k decode {decode} / prefill {prefill:,} tok/s" in done.stdout
+    body = json.loads(_run(env, "models", "--json").stdout)
+    assert body["models_dir"] == str(models)
+    assert body["model_store"] == str(store)
+    row = next(item for item in body["rows"] if item["name"] == QWEN)
+    assert row["ctx"] == shipped["ctx"]
+    assert row["useful_ctx"] == shipped["useful_ctx"]
+    assert row["speed_8k"] == {"decode_tps": decode, "prefill_tps": prefill}
+
+    env["A770B_MODEL_STORE"] = ""
+    builder = Path(env["XDG_CONFIG_HOME"]) / "a770-builder" / "builder.env"
+    kept = [line for line in builder.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("A770B_MODEL_STORE=")]
+    builder.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    bare = _run(env, "models")
+    assert bare.returncode == 0, bare.stderr
+    assert f"models: {models} · store: (not set)" in bare.stdout
+    bare_body = json.loads(_run(env, "models", "--json").stdout)
+    assert bare_body["model_store"] == ""
+
+
+def test_models_counts_recorded_suite_stages_and_a_missing_8k_rate(tmp_path):
+    def stage(name, working, counts):
+        return {
+            "id": name, "working": working, "conformance": True, "lines": 1, "budget_lines": 1,
+            "maintainable": 5, "usable": 3, "wall_s": 1.0, "axes": ["usable"],
+            "counts_toward_pass": counts,
+        }
+
+    def edit(doc):
+        speed = doc["profiles"][QWEN]["speed"]
+        speed["decode_tps"]["8k"] = None
+        speed["prefill_tps"]["8k"] = 1893
+        # passed/runs disagree with the stages on purpose. The stages are the count.
+        doc["profiles"][QWEN]["suite"] = {
+            "briefs": 1, "runs": 9, "passed": 9, "source": "kit",
+            "stages": [
+                stage("one", True, True),
+                stage("two", True, True),
+                stage("skip", False, False),
+                stage("three", False, True),
+            ],
+        }
+        gemma = doc["profiles"][GEMMA]["speed"]
+        gemma["decode_tps"]["8k"] = None
+        gemma["prefill_tps"]["8k"] = None
+
+    path = _copy_registry(tmp_path, edit)
+    env, _models, _store, _data = _layout(tmp_path, A770B_PROFILES_FILE=str(path))
+    done = _run(env, "models")
+    assert done.returncode == 0, done.stderr
+    assert "8k — / 1,893 tok/s · 2/3" in done.stdout
+    assert "8k speed not measured" in done.stdout
+    rows, _finished = _rows(env)
+    assert rows[QWEN]["speed_8k"] == {"decode_tps": None, "prefill_tps": 1893}
+    assert rows[QWEN]["suite"]["passed"] == 2
+    assert rows[QWEN]["suite"]["runs"] == 3
+    assert rows[QWEN]["suite"]["instrument"] == json.loads(path.read_text(encoding="utf-8"))["profiles"][QWEN]["instrument"]
+    assert rows[GEMMA]["speed_8k"] == {"decode_tps": None, "prefill_tps": None}
+
+
+def test_status_names_the_seat_head_and_compares_a_repo(tmp_path):
+    seat = tmp_path / "seat"
+    repo = tmp_path / "repo"
+    short = _git_commit(seat, "seat")
+    subprocess.run(["git", "clone", "--no-hardlinks", str(seat), str(repo)], check=True, capture_output=True)
+    env, _models, _store, _data = _layout(tmp_path, A770B_SEAT=str(seat))
+    same = _run(env, "status", "--repo", str(repo))
+    assert same.returncode == 0, same.stdout + same.stderr
+    assert f"seat: {seat} clean (HEAD {short}, branch main)" in same.stdout
+    assert f"seat vs repo: matches {repo} (HEAD {short})" in same.stdout
+
+    git_env = dict(os.environ)
+    git_env.update(
+        GIT_AUTHOR_NAME="Test",
+        GIT_AUTHOR_EMAIL="test@example.com",
+        GIT_COMMITTER_NAME="Test",
+        GIT_COMMITTER_EMAIL="test@example.com",
+    )
+    (repo / "README").write_text("moved\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README"], cwd=repo, check=True, capture_output=True, env=git_env)
+    subprocess.run(["git", "commit", "-m", "move"], cwd=repo, check=True, capture_output=True, env=git_env)
+    repo_short = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    stale = _run(env, "status", "--repo", str(repo))
+    assert stale.returncode == 0, stale.stdout + stale.stderr
+    assert (
+        f"seat vs repo: STALE — seat HEAD {short} differs from {repo} HEAD {repo_short} "
+        "(ask the user before refreshing the seat)"
+    ) in stale.stdout
+
+    subprocess.run(["git", "checkout", "--detach"], cwd=seat, check=True, capture_output=True)
+    detached = _run(env, "status")
+    assert detached.returncode == 0, detached.stdout + detached.stderr
+    assert f"seat: {seat} clean (HEAD {short}, branch detached)" in detached.stdout
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    env["A770B_SEAT"] = str(plain)
+    skipped = _run(env, "status", "--repo", str(repo))
+    assert skipped.returncode == 0, skipped.stdout + skipped.stderr
+    assert f"seat: {plain} is not a git clone" in skipped.stdout
+    assert f"seat vs repo: cannot compare ({plain} is not a git clone)" in skipped.stdout
+
+    missing_repo = tmp_path / "not-a-repo"
+    missing_repo.mkdir()
+    refused = _run(env, "status", "--repo", str(missing_repo))
+    assert refused.returncode == 2
+    assert f"status --repo: {missing_repo} is not a git repository with HEAD" in refused.stderr
+    unknown = _run(env, "status", "--nope")
+    assert unknown.returncode == 2
+    assert "unknown arg --nope" in unknown.stderr
+    bare_flag = _run(env, "status", "--repo")
+    assert bare_flag.returncode == 2
+    assert "status --repo needs a directory" in bare_flag.stderr
+
+
 def test_models_states_the_fit_rule_and_does_not_write(tmp_path):
     absent = tmp_path / "no-data"
     env, _models, _store, _data = _layout(tmp_path, A770B_DATA=str(absent))
@@ -329,6 +480,8 @@ def test_unprofiled_weights_are_qualify_only(tmp_path):
     extra = rows["extra-weight.gguf"]
     assert extra["state"] == "qualify only"
     assert extra["path"] == str(weight)
+    assert "ctx" not in extra and "useful_ctx" not in extra
+    assert "speed_8k" not in extra and "suite" not in extra
     text = " ".join(extra["reasons"])
     assert "no profile names this weight" in text
     assert "qualify start" in text
@@ -539,6 +692,28 @@ def test_doctor_separates_a_missing_model_from_a_host_gap(tmp_path):
     assert "ok   doctor: all checks passed" in missing.stdout
     assert "host not configured" not in missing.stdout
     assert "MISSING model" not in missing.stdout
+    assert f"ok   input A770B_MODELS={models} — working model directories" in missing.stdout
+    assert (
+        "info   input A770B_MODEL_STORE is unset — no storage directory configured "
+        "(weights stored elsewhere look not downloaded)"
+    ) in missing.stdout
+    assert (
+        "info   host checks passed, but 1 profile(s) lack weights here "
+        "(run local-build.sh models for next steps)"
+    ) in missing.stdout
+    store = tmp_path / "store"
+    store.mkdir()
+    stored = dict(env, A770B_MODEL_STORE=str(store))
+    with_store = subprocess.run(
+        ["bash", str(LOCAL_BUILD), "doctor"],
+        env=stored, capture_output=True, text=True, check=False, timeout=90,
+    )
+    assert with_store.returncode == 0, with_store.stdout + with_store.stderr
+    assert (
+        f"ok   input A770B_MODEL_STORE={store} — storage directories "
+        "(searched after working directories)"
+    ) in with_store.stdout
+    assert "A770B_MODEL_STORE is unset" not in with_store.stdout
 
     env.pop("A770B_VRAM_CAP_GIB")
     host = subprocess.run(

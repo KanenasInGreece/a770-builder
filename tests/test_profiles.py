@@ -405,6 +405,10 @@ def test_card_without_served_leaves_defaults():
 def test_render_installed_names_only_that_cards_rows():
     result = run("render", "--installed", "--card", "a770", "--mode", "display")
     assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith(
+        "Profiled for Display-safe (`A770B_CARD_MODE=display`, the default) "
+        "(run `local-build.sh models` for what is ready or in storage here): "
+    )
     assert "qwen35-9b-q4km-vulkan" in result.stdout
     assert "gemma4-8b-e4b-q4km-vulkan" in result.stdout
     assert "qwen38-27b-iq3xxs-vulkan" in result.stdout

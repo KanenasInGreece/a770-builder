@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `models` prints the working directories and the storage directories, and adds each profiled row's recorded window, useful window, 8k speed, and suite pass count when those figures exist.
+- `report` always names the storage directories. A runnable weight that is only in storage says to run `swap in` for a local copy.
+- `doctor` names `A770B_MODELS` and `A770B_MODEL_STORE`. When the host checks pass and some profiles still have no weights here, it points at `models` for the next step.
+- `status --repo <dir>` prints the seat HEAD and branch, and whether that HEAD matches the named repository.
+- The installed-card sentence says those rows are profiled for the card. `models` is where to see what is ready or in storage on this host.
+- The skill tells a caller to gather an unset store, a stale seat, an engine build or pin, a weight fetch, and a lock or switch override, and to ask once before dispatch.
+
 ## 0.7.1
 
 **Applying the setup plan, a safe uninstall, a skill setup guide, and first-use fixes.** This release adds `setup --apply` to apply the setup plan and `uninstall` to remove only what setup recorded and left unchanged. The skill now includes `SETUP.md` for agents setting up a new host, plus fixes found during first-time skill use. The README now shows new users how to get started.

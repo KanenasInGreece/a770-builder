@@ -586,6 +586,8 @@ def build_report(host, environ=None):
     judge = ServeJudge.from_host(host, environ)
     groups = {"runnable": [], "engine_unusable": [], "weights_missing": []}
     used = set()
+    models = settings.get("A770B_MODELS", "")
+    store = settings.get("A770B_MODEL_STORE", "")
 
     for row in host["profiles"]:
         block = judge.blocks(row)
@@ -604,6 +606,7 @@ def build_report(host, environ=None):
         elif reasons:
             groups["engine_unusable"].append(dict(entry, reasons=reasons))
         else:
+            entry["location"] = model_resolve.path_place(model, models, store)
             groups["runnable"].append(entry)
 
     engines = []
@@ -626,8 +629,6 @@ def build_report(host, environ=None):
             "engine": engine, "backend": backend, "usable": not reasons, "reasons": one_lines(reasons),
         })
 
-    models = settings.get("A770B_MODELS", "")
-    store = settings.get("A770B_MODEL_STORE", "")
     present = model_resolve.working_dirs_present(models)
     return {
         "card": settings.get("A770B_CARD", ""),
@@ -673,7 +674,7 @@ def render_text(report):
         out.append(f"private registry: {report['private_registry']}")
     out += [
            f"models: {report['models_dir']}" + ("" if report["models_dir_present"] else " (not a directory)")
-           + (f" · store: {report['model_store']}" if report.get("model_store") else "")]
+           + f" · store: {report.get('model_store') or '(not set)'}"]
     if report["note"]:
         out.append(report["note"])
     out += ["", "engines"]
@@ -691,7 +692,10 @@ def render_text(report):
             yield row
 
     for row in rows("runnable now", "runnable"):
-        out.append(f"    {row['model']}")
+        if row.get("location") == "store":
+            out.append(f"    {row['model']} (in storage — run swap in for local copy)")
+        else:
+            out.append(f"    {row['model']}")
     if groups["engine_unusable"]:
         for row in rows("weights present, engine not usable here", "engine_unusable"):
             out.append(f"    {row['model']}")
