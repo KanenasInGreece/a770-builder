@@ -206,6 +206,119 @@ def test_llama_tokenize_posts_content(monkeypatch):
     assert seen["payload"] == {"content": "hello"}
 
 
+def test_prepare_tokenizer_keeps_an_older_tokenizer_and_compiles_a_newer_one():
+    """Pre-1.0 exposes no_truncation, no_padding and encode. 1.0 sets truncation and padding and compiles."""
+    m = load()
+
+    class Older:
+        def __init__(self):
+            self.called = []
+
+        def no_truncation(self):
+            self.called.append("no_truncation")
+
+        def no_padding(self):
+            self.called.append("no_padding")
+
+        def encode(self, text, add_special_tokens=True):
+            assert text == "hello" and add_special_tokens is False
+            return "older"
+
+    older = Older()
+    assert m._prepare_tokenizer(older) is older
+    assert older.called == ["no_truncation", "no_padding"]
+    assert older.encode("hello", add_special_tokens=False) == "older"
+
+    class Compiled:
+        def encode(self, text, add_special_tokens=True):
+            assert text == "hello" and add_special_tokens is False
+            return "compiled"
+
+    class Newer:
+        def __init__(self):
+            self.truncation = "saved"
+            self.padding = "saved"
+
+        def compile(self):
+            assert self.truncation is None and self.padding is None
+            return Compiled()
+
+    prepared = m._prepare_tokenizer(Newer())
+    assert prepared.encode("hello", add_special_tokens=False) == "compiled"
+
+
+def test_load_tokenizer_prepares_and_caches_both_interfaces(monkeypatch, tmp_path):
+    """from_file is prepared once. A later count uses the cached tokenizer, older or compiled."""
+    import types
+
+    m = load()
+
+    class Ids:
+        def __init__(self, ids):
+            self.ids = ids
+
+    class Older:
+        def no_truncation(self):
+            self.cleared_truncation = True
+
+        def no_padding(self):
+            self.cleared_padding = True
+
+        def encode(self, text, add_special_tokens=True):
+            assert self.cleared_truncation and self.cleared_padding
+            assert add_special_tokens is False
+            return Ids([1, 2, 3])
+
+    class Compiled:
+        def encode(self, text, add_special_tokens=True):
+            assert add_special_tokens is False
+            return Ids([9])
+
+    class Newer:
+        def __init__(self):
+            self.truncation = "saved"
+            self.padding = "saved"
+
+        def compile(self):
+            assert self.truncation is None and self.padding is None
+            return Compiled()
+
+    built = []
+
+    def install(factory, path):
+        module = types.ModuleType("tokenizers")
+
+        class Tokenizer:
+            @staticmethod
+            def from_file(asked):
+                assert asked == path
+                built.append(asked)
+                return factory()
+
+        module.Tokenizer = Tokenizer
+        monkeypatch.setitem(sys.modules, "tokenizers", module)
+
+    older_path = str(tmp_path / "older" / "tokenizer.json")
+    pathlib.Path(older_path).parent.mkdir()
+    pathlib.Path(older_path).write_text("{}", encoding="utf-8")
+    install(Older, older_path)
+    loaded = m._load_tokenizer(older_path)
+    assert loaded.encode("hello", add_special_tokens=False).ids == [1, 2, 3]
+    assert m._load_tokenizer(older_path) is loaded
+    assert built == [older_path]
+
+    m._TOKENIZER_CACHE.clear()
+    built.clear()
+    newer_path = str(tmp_path / "newer" / "tokenizer.json")
+    pathlib.Path(newer_path).parent.mkdir()
+    pathlib.Path(newer_path).write_text("{}", encoding="utf-8")
+    install(Newer, newer_path)
+    compiled = m._load_tokenizer(newer_path)
+    assert compiled.encode("hello", add_special_tokens=False).ids == [9]
+    assert m._load_tokenizer(newer_path) is compiled
+    assert built == [newer_path]
+
+
 def test_openai_count_does_not_post_tokenize(monkeypatch, tmp_path):
     """openai counts from tokenizer.json with add_special_tokens false. It does not post /tokenize."""
     m = load()

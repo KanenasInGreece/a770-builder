@@ -3,7 +3,7 @@
 #   run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]]     (no worktree = the default seat, A770B_SEAT)
 #   verify <label|patch> [<worktree>] [--test "<cmd>"] [--timeout S]   re-run a capture's tests inside a fresh sandbox
 #   reset [<worktree>]                                          discard everything in the seat that is not committed (ignored files too)
-#   serve <profile> [--accept-build] [--override-check] [--override-lock] [--replace] [--measure] | bench <profile> [--pp <sizes>] [--override-lock] [--replace] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | stop | stop-run (end the run in progress by its own pid) | version (--version)
+#   serve <profile> [--accept-build] [--override-check] [--override-lock] [--replace] [--measure] | bench <profile> [--pp <sizes>] [--override-lock] [--replace] [--dry-run] | use [<profile>|--clear] | status [--repo <dir>] | profiles [--name N] | menu | models [--json] | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
 #   engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan])
 #   check <profile> [--accept-build]   load, tool call, one sandboxed edit, depth, then 8k speed (speed never fails the check)
@@ -979,7 +979,22 @@ if isinstance(name, str):
   export A770B_ATTACHED=1
   echo "▶ attached $A770B_HOST:$A770B_PORT model $A770B_ALIAS (not starting a server)"
 }
-status(){ local c cid strata_rc=0; c=$(current); version 2>&1
+status(){
+  local c cid strata_rc=0 repo="" seat_line="" n="" seat_sha="" short_seat="" branch="" repo_sha="" short_repo=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo)
+        [ -n "${2:-}" ] || die "status --repo needs a directory"
+        repo="$2"
+        shift 2
+        ;;
+      *) die "unknown arg $1" ;;
+    esac
+  done
+  if [ -n "$repo" ] && ! git -C "$repo" rev-parse --verify HEAD >/dev/null 2>&1; then
+    die "status --repo: $repo is not a git repository with HEAD"
+  fi
+  c=$(current); version 2>&1
   bash "$A770B_PROJECT/harness/serve_strata.sh" status || strata_rc=$?
   if [ "$strata_rc" = 0 ]; then :
   elif [ "$strata_rc" != 1 ]; then echo "server: managed Strata ownership could not be read"
@@ -1002,7 +1017,40 @@ status(){ local c cid strata_rc=0; c=$(current); version 2>&1
   echo "project $A770B_PROJECT · data $A770B_DATA · seat $A770B_SEAT"
   if ! : 9>>"$A770B_DATA/logs/local-build.lock" 2>/dev/null; then echo "run lock: unknown (cannot open $A770B_DATA/logs/local-build.lock)"; elif ( flock -n 9 ) 9>>"$A770B_DATA/logs/local-build.lock"; then echo "run lock: free"; else echo "run lock: HELD — a run, verify, serve or reset is in progress; wait for it"; fi
   if pid=$(run_pid_alive "$A770B_DATA/logs/run.pid"); then echo "run: pid $pid in progress since $(date -r "$A770B_DATA/logs/run.pid" +%H:%M:%S 2>/dev/null || echo "a moment ago") — local-build.sh stop-run ends exactly it"; else echo "run: none"; fi
-  local n; if [ -d "$A770B_SEAT/.git" ]; then n=$(seat_dirty "$A770B_SEAT" | wc -l); if [ "$n" = 0 ]; then echo "seat: $A770B_SEAT clean"; else echo "seat: $A770B_SEAT has $n uncommitted or ignored entries — local-build.sh reset before a run"; fi; else echo "seat: $A770B_SEAT is not a git clone"; fi
+  if [ -d "$A770B_SEAT/.git" ]; then
+    n=$(seat_dirty "$A770B_SEAT" | wc -l)
+    if [ "$n" = 0 ]; then
+      seat_line="seat: $A770B_SEAT clean"
+    else
+      seat_line="seat: $A770B_SEAT has $n uncommitted or ignored entries — local-build.sh reset before a run"
+    fi
+    if seat_sha=$(git -C "$A770B_SEAT" rev-parse --verify HEAD 2>/dev/null); then
+      short_seat=$(git -C "$A770B_SEAT" rev-parse --short HEAD 2>/dev/null) || short_seat="$seat_sha"
+      if ! branch=$(git -C "$A770B_SEAT" symbolic-ref --short HEAD 2>/dev/null); then
+        branch="detached"
+      fi
+      seat_line="$seat_line (HEAD $short_seat, branch $branch)"
+    fi
+    echo "$seat_line"
+  else
+    echo "seat: $A770B_SEAT is not a git clone"
+  fi
+  if [ -n "$repo" ]; then
+    if [ -d "$A770B_SEAT/.git" ] && seat_sha=$(git -C "$A770B_SEAT" rev-parse --verify HEAD 2>/dev/null); then
+      repo_sha=$(git -C "$repo" rev-parse --verify HEAD)
+      short_seat=$(git -C "$A770B_SEAT" rev-parse --short HEAD 2>/dev/null) || short_seat="$seat_sha"
+      short_repo=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null) || short_repo="$repo_sha"
+      if [ "$seat_sha" = "$repo_sha" ]; then
+        echo "seat vs repo: matches $repo (HEAD $short_seat)"
+      else
+        echo "seat vs repo: STALE — seat HEAD $short_seat differs from $repo HEAD $short_repo (ask the user before refreshing the seat)"
+      fi
+    elif [ ! -d "$A770B_SEAT/.git" ]; then
+      echo "seat vs repo: cannot compare ($A770B_SEAT is not a git clone)"
+    else
+      echo "seat vs repo: cannot compare ($A770B_SEAT has no HEAD)"
+    fi
+  fi
   show_seat_lock
 }
 # doctor — what this machine lacks to run the seat, one line per check; never stops at the first MISSING.
@@ -1343,12 +1391,28 @@ doctor(){
   _a770b_required_input A770B_GPU_MATCH "nvtop device-name substring naming the builder card alone" "set it from 'nvtop -s' (e.g. 'G31' or 'Arc Pro B70')"
   _a770b_required_input A770B_VRAM_CAP_GIB "the VRAM cap for mode $A770B_CARD_MODE" "measure it on your card, then set it (raise only after measuring what else the card holds)"
   _a770b_doctor_input A770B_UBATCH "512" "ubatch, kept under the GPU reset watchdog"
+  if [ -n "${A770B_MODELS:-}" ]; then
+    echo "ok   input A770B_MODELS=$A770B_MODELS — working model directories"
+  else
+    echo "info   input A770B_MODELS is unset — working model directories"
+  fi
+  if [ -n "${A770B_MODEL_STORE:-}" ]; then
+    echo "ok   input A770B_MODEL_STORE=$A770B_MODEL_STORE — storage directories (searched after working directories)"
+  else
+    echo "info   input A770B_MODEL_STORE is unset — no storage directory configured (weights stored elsewhere look not downloaded)"
+  fi
 
   [ -d "$A770B_UV_CACHE" ] && echo "ok   uv cache at $A770B_UV_CACHE" || { echo "MISSING uv cache at $A770B_UV_CACHE: run bash harness/warm_cache.sh once (the sandbox has no network)"; missing=$((missing+1)); }
   if [ "$not_downloaded" -gt 0 ]; then
     echo "info   models not downloaded: $not_downloaded"
   fi
-  if [ "$missing" = 0 ]; then echo "ok   doctor: all checks passed"; return 0; fi
+  if [ "$missing" = 0 ]; then
+    if [ "$not_downloaded" -gt 0 ]; then
+      echo "info   host checks passed, but $not_downloaded profile(s) lack weights here (run local-build.sh models for next steps)"
+    fi
+    echo "ok   doctor: all checks passed"
+    return 0
+  fi
   echo "MISSING doctor: $missing missing — host not configured"
   return 1
 }
@@ -1765,7 +1829,7 @@ case "${1:-}" in
     seat_lock_check "$profile" "$override_lock"
     bench_profile "$profile" "${kept[@]}" ;;
   reset)  WT=$(guard_worktree "${2:-$A770B_SEAT}") || exit 2; seat_lock "$WT"; reset_worktree "$WT" ;;
-  status) status ;;
+  status) shift; status "$@" ;;
   use)
     shift
     if [ $# -eq 0 ]; then show_seat_lock show-unlocked; exit 0; fi
@@ -2576,6 +2640,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | uninstall [--yes] | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status [--repo <dir>] | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | uninstall [--yes] | version | check-update" >&2; exit 2 ;;
 esac
 fi

@@ -3,8 +3,9 @@
 A LOCAL model on this machine's Intel Arc card does bounded, well-specified work you choose to delegate (a small change to named
 files, tests from a specification, the read of a file your window cannot hold) and stands in when the online seats are
 down or rate-limited. The same skill profiles models and reports what the card can run. Load the `local-build` skill from
-YOUR OWN skill directory before using it. `local-build.sh menu` lists this machine's measured models; `local-build.sh report`
-adds which engines are usable, which profiled weights are missing and which weights have no profile.
+YOUR OWN skill directory before using it. `local-build.sh models` shows what is ready, in storage, or missing an
+engine on this host. `local-build.sh menu` gives the eligible JSON list. `local-build.sh report` groups usable
+engines and weights.
 <!-- local-build:installed:begin -->
 <!-- local-build:installed:end -->
 Delegate: `bash <your-skill-dir>/local-build/scripts/local-build.sh run [<seat>] <brief.md> [--profile <name>] [--spec <spec.json>]`

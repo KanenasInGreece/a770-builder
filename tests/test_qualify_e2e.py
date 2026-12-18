@@ -38,14 +38,16 @@ def _tokenizer(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     script = r"""
 import sys
-from tokenizers import Tokenizer
+from tokenizers import Regex, Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Split
 vocab = {"<unk>": 0}
 for i in range(32, 127):
     vocab[chr(i)] = i
 tok = Tokenizer(WordLevel(vocab=vocab, unk_token="<unk>"))
-tok.pre_tokenizer = Split(pattern="", behavior="isolated")
+# tokenizers 1.0 rejects an empty split when the tokenizer is compiled.
+# One token per character, including a newline as the unknown token, is what the sweep counts.
+tok.pre_tokenizer = Split(pattern=Regex("."), behavior="isolated")
 tok.save(sys.argv[1])
 """
     run = subprocess.run(

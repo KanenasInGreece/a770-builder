@@ -93,6 +93,21 @@ def _tokenizer_json(tokenizer):
     raise ValueError(f"{raw} is not a tokenizer directory")
 
 
+def _prepare_tokenizer(loaded):
+    """Disable saved truncation and padding, and compile on tokenizers >= 1.0."""
+    if hasattr(loaded, "no_truncation"):
+        loaded.no_truncation()
+    else:
+        loaded.truncation = None
+    if hasattr(loaded, "no_padding"):
+        loaded.no_padding()
+    else:
+        loaded.padding = None
+    if hasattr(loaded, "compile") and not hasattr(loaded, "encode"):
+        loaded = loaded.compile()
+    return loaded
+
+
 def _load_tokenizer(tokenizer_json):
     """Load tokenizer.json once per path. openai counts from that file and does not post /tokenize."""
     cached = _TOKENIZER_CACHE.get(tokenizer_json)
@@ -104,8 +119,7 @@ def _load_tokenizer(tokenizer_json):
         _reexec_with_tokenizers()
     loaded = Tokenizer.from_file(tokenizer_json)
     # A saved truncation or padding would make the count a setting, not the text.
-    loaded.no_truncation()
-    loaded.no_padding()
+    loaded = _prepare_tokenizer(loaded)
     _TOKENIZER_CACHE[tokenizer_json] = loaded
     return loaded
 

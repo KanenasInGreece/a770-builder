@@ -819,3 +819,21 @@ def test_a_name_that_leaves_the_directory_lexically_is_refused(tmp_path, monkeyp
     monkeypatch.setenv("A770B_MODELS", str(models))
     with pytest.raises(ResolveError, match="leaves"):
         resolve_name("../secret.gguf")
+
+
+def test_path_place_names_working_storage_and_outside(tmp_path):
+    models = tmp_path / "models"
+    store = tmp_path / "store"
+    outside = tmp_path / "outside"
+    for path in (models, store, outside):
+        path.mkdir()
+    working = models / "weights.gguf"
+    stored = store / "weights.gguf"
+    other = outside / "weights.gguf"
+    for path in (working, stored, other):
+        path.write_bytes(b"weights")
+    assert model_resolve.path_place(str(working), str(models), str(store)) == "working"
+    assert model_resolve.path_place(str(stored), str(models), str(store)) == "store"
+    assert model_resolve.path_place(str(other), str(models), str(store)) == "outside"
+    # A repeated real path stays the earlier kind.
+    assert model_resolve.path_place(str(working), f"{models}:{models}", str(models)) == "working"

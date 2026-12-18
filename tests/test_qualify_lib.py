@@ -2223,3 +2223,83 @@ def test_forward_env_preserves_image_option_vars_and_user_set_vars(tmp_path, mon
     )
     assert child.returncode == 0, child.stderr
     assert child.stdout.strip() == "GGML_VK_DISABLE_COOPMAT|0"
+
+
+def test_token_counts_accepts_older_and_compiled_tokenizers(monkeypatch):
+    """In-process counts clear truncation and padding, and compile when encode lives on compile()."""
+    import types
+
+    class Ids:
+        def __init__(self, n):
+            self.ids = list(range(n))
+
+    class Older:
+        def __init__(self):
+            self.cleared_truncation = False
+            self.cleared_padding = False
+
+        def no_truncation(self):
+            self.cleared_truncation = True
+
+        def no_padding(self):
+            self.cleared_padding = True
+
+        def encode(self, text, add_special_tokens=False):
+            assert self.cleared_truncation and self.cleared_padding
+            assert add_special_tokens is False
+            return Ids(len(text))
+
+    class Compiled:
+        def encode(self, text, add_special_tokens=False):
+            assert add_special_tokens is False
+            return Ids(len(text) + 1)
+
+    class Newer:
+        def __init__(self):
+            self.truncation = "saved"
+            self.padding = "saved"
+            self.compiled = Compiled()
+
+        def compile(self):
+            assert self.truncation is None and self.padding is None
+            return self.compiled
+
+    def install(factory):
+        module = types.ModuleType("tokenizers")
+
+        class Tokenizer:
+            @staticmethod
+            def from_file(path):
+                assert path == "tok.json"
+                return factory()
+
+        module.Tokenizer = Tokenizer
+        monkeypatch.setitem(sys.modules, "tokenizers", module)
+
+    install(Older)
+    assert ql._token_counts("tok.json", ["ab", "c"]) == [2, 1]
+    install(Newer)
+    assert ql._token_counts("tok.json", ["ab"]) == [3]
+
+
+def test_token_counts_child_script_prepares_tokenizers_1(monkeypatch):
+    """The uv child uses the same truncation, padding and compile checks as the in-process path."""
+    seen = {}
+
+    def run(argv, input=None, **_kw):
+        seen["argv"] = argv
+        seen["script"] = argv[-1]
+        return subprocess.CompletedProcess(argv, 0, stdout="[4]", stderr="")
+
+    monkeypatch.setitem(sys.modules, "tokenizers", None)
+    monkeypatch.setattr(ql.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(ql.subprocess, "run", run)
+    monkeypatch.delenv("A770B_QUALIFY_TOKENIZERS_CHILD", raising=False)
+    assert ql._token_counts("tok.json", ["abcd"]) == [4]
+    script = seen["script"]
+    assert "if hasattr(loaded, 'no_truncation'): loaded.no_truncation()" in script
+    assert "else: loaded.truncation = None" in script
+    assert "if hasattr(loaded, 'no_padding'): loaded.no_padding()" in script
+    assert "else: loaded.padding = None" in script
+    assert "if hasattr(loaded, 'compile') and not hasattr(loaded, 'encode'): loaded = loaded.compile()" in script
+    assert seen["argv"][:4] == ["uv", "run", "--with", "tokenizers"]

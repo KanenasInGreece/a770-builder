@@ -1616,22 +1616,31 @@ def _builder_class(prof: dict) -> bool:
     """
     suite = prof.get("suite")
     if isinstance(suite, dict):
-        stages = suite.get("stages")
-        if isinstance(stages, list):
-            counted_stages = [
-                s for s in stages
-                if isinstance(s, dict) and s.get("counts_toward_pass", True) is not False
-            ]
-            passed = sum(1 for s in counted_stages if s.get("working") is True)
-            runs = len(counted_stages)
-        else:
-            passed, runs = suite.get("passed"), suite.get("runs")
-            if not (isinstance(passed, int) and not isinstance(passed, bool) and _is_pos_int(runs)):
-                passed, runs = None, None
+        passed, runs = _suite_pass_counts(suite)
         return bool(runs) and (passed / runs) >= 0.8
 
     task_t1 = prof.get("task_t1")
     return isinstance(task_t1, str) and bool(TASK_T1_PASS_RE.match(task_t1.strip()))
+
+
+def _suite_pass_counts(suite: dict) -> tuple:
+    """Counted passes and runs. ``stages`` wins when it is a list.
+
+    Otherwise ``passed`` and ``runs`` count only when ``passed`` is an int and
+    ``runs`` is a positive int. A bool is not a count. Missing counts are ``None``.
+    """
+    stages = suite.get("stages")
+    if isinstance(stages, list):
+        counted_stages = [
+            s for s in stages
+            if isinstance(s, dict) and s.get("counts_toward_pass", True) is not False
+        ]
+        passed = sum(1 for s in counted_stages if s.get("working") is True)
+        return passed, len(counted_stages)
+    passed, runs = suite.get("passed"), suite.get("runs")
+    if not (isinstance(passed, int) and not isinstance(passed, bool) and _is_pos_int(runs)):
+        return None, None
+    return passed, runs
 
 
 def private_registry_name(path: str, card: str, mode: str, project: str) -> str:
@@ -2090,7 +2099,10 @@ def _render_installed(card: str, mode: str, file_arg: str | None = None) -> int:
     if private:
         print(f"private registry: {path.name}")
     label = MODE_LABEL.get(mode, f"`A770B_CARD_MODE={mode}`")
-    print(f"{label}: {_snippet_sentence(data)}")
+    print(
+        f"Profiled for {label} (run `local-build.sh models` for what is ready or in storage here): "
+        f"{_snippet_sentence(data)}"
+    )
     return 0
 
 

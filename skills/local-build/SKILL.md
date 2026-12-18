@@ -15,7 +15,7 @@ description: >-
 
 Run commands as `bash <skill-dir>/scripts/local-build.sh <command>`, where `<skill-dir>` holds this file and `<project>` is the checkout `version` prints.
 
-On an unknown host, run `doctor` first. Run `status` before `run` or `serve` to check the live server, VRAM against `A770B_VRAM_CAP_GIB`, locks and whether the seat (`A770B_SEAT`, the standalone clone the model edits) is clean.
+On an unknown host, run `doctor` first. Run `status --repo <repo>` before `run` or `serve` to check the live server, VRAM against `A770B_VRAM_CAP_GIB`, locks, seat HEAD parity with that repo, and whether the seat (`A770B_SEAT`, the standalone clone the model edits) is clean. The `A770B_*` names are historical. They apply to whichever Intel Arc card `A770B_CARD` selects.
 
 **Unconfigured host or removal:** load [SETUP.md](SETUP.md) only when the user asks to set up or remove `local-build`, or when the host was never set up: `models` prints `card: (not set)`, `status` prints `no builder card set (A770B_CARD)`, or a command stops with `project not found` or `uv is not on PATH`. Any other `MISSING` line from `doctor` (even when it exits `1` with `host not configured`) is a gap to fix by following the line itself, not a reason to run setup; still ask the user first if fixing it clones, downloads, edits `builder.env` or sets an override.
 
@@ -58,8 +58,8 @@ Choose only a row whose `state` is `ready`, and follow the `models` row's `Next:
 |---|---|
 | `ready` | Serve or run it (ask first if replacing a different loaded model). |
 | `in storage` | `swap in <profile>` when there is room. |
-| `downloadable` | `fetch <profile>` (plan only, exits `2`), then `--yes` after a yes. |
-| `needs engine` | Follow `Next:`; pull or build only after a yes. |
+| `downloadable` | Absent from the configured directories. Check the `store:` line in `models` first. When `store: (not set)` and the weights may already exist in storage, ask before setting `A770B_MODEL_STORE`. Do not ask for `fetch --yes` until that is settled. Otherwise `fetch <profile>` (plan only, exits `2`), then `--yes` after a yes. |
+| `needs engine` | For any profile that needs an engine, including one the user named, run `engine build <recipe> --plan` (read-only). Then offer building with `--yes`, fixing the pin named in `Next:`, or switching to another profile whose engine is already usable. |
 | `needs check` | Follow `Next:` (`check`, or after a failed check the tested build or `serve --override-check`). `check` takes the card. |
 | empty `menu` | `slice`, `ready` and `also` are empty, or `note` is set. Read `note`; never invent a profile. |
 | needs the user | `not downloadable` or `does not fit`. Stop and ask. |
@@ -71,10 +71,10 @@ Any other state (`not eligible`, `qualify only`) is explained in `reasons`. Use 
 | Command | What it does |
 |---|---|
 | `doctor` | Host, card, registry and seat checks. Host gaps exit `1` (`host not configured`); missing weights are `info` and exit `0`. |
-| `status` | Server, `/health`, VRAM against cap, locks, active run, seat, and set seat lock or `A770B_SWITCH` with source. |
+| `status [--repo <dir>]` | Server, `/health`, VRAM against cap, locks, active run, seat HEAD and branch, and set seat lock or `A770B_SWITCH` with source. `--repo` compares that HEAD with the named repository. |
 | `report [--json]` | Usable engines, runnable profiles, missing weights and unprofiled weights. Starts, writes and downloads nothing. |
 | `menu` | Eligible profiles as JSON with `needs` and `state`. Creates nothing. |
-| `models [--json]` | Each profile's `state` and `reasons`. Run this before `profiles`; why a row is `ready` is in `<project>/docs/src/running.md`. |
+| `models [--json]` | Each profile's `state`, `reasons`, `store:`, window, and 8k speed. Run this before `profiles`; why a row is `ready` is in `<project>/docs/src/running.md`. |
 | `profiles [--name <profile>]` | One registry row with `use_for` and warnings. Without `--name` it prints thousands of lines. |
 | `setup [--plan \| --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json]` | Read-only plan (`setup` or `--plan`, exits `0`); `--apply` without `--yes` prints the plan and exits `2`. Apply writes config, writes `compose/*.env` only for container engines named with `--engines` (`llama-vulkan`, `llama-sycl`, `vllm`, `vllm-exl3`, `sglang`), builds chosen engines, installs OpenCode 1.19.6 if needed and warms the `uv` cache; never runs `sudo`. |
 | `uninstall [--yes]` | Without `--yes`, prints what setup recorded to remove or keep and exits `2`, or `0` with `nothing setup recorded`. With `--yes`, removes only matching setup-owned items. |
@@ -100,11 +100,11 @@ There is no default profile: `serve` and `bench` require `<profile>`, and `run` 
 
 ## Delegate a task
 
-1. Put the user's repository in the seat: make a standalone clone (`git clone --no-hardlinks <repo> <seat>`, default `A770B_SEAT`) only after a yes; never use a live checkout or linked worktree.
+1. Before dispatch, run the read-only pair `status --repo <repo>` and `models` (and `doctor` on an unknown host). Collect every blocker — an unset store, a stale seat, an engine build or pin, a weight fetch, a lock or switch override — and ask the user once, in one prompt. Check seat freshness with `status --repo <repo>`. Ask before refreshing a stale seat (`git fetch` and fast-forward, or a re-clone) or cloning a new seat. Put the user's repository in the seat: make a standalone clone (`git clone --no-hardlinks <repo> <seat>`, default `A770B_SEAT`) only after a yes; never use a live checkout or linked worktree.
 2. Write the brief: name exact files (never directories), the exact test command and a stop condition (`<project>/briefs/TEMPLATE.md`). If the change has no test file, name a sandbox-allowed read-only check (such as `grep`, `python3 -m py_compile <file>` or `node --check <file>`) and never follow a failing check with `echo` or anything that exits `0`.
-3. Run `local-build.sh models`, then `local-build.sh menu`. Read `<project>/docs/src/catalogue.md` before choosing a model or setting (operating notes and rejected models/settings; its profile table is only a generated placeholder—read measured figures from `profiles --name <profile>`, `<project>/config/registry/<card>.<mode>.json` or `<project>/docs/catalogue.html`). Pick a `ready` row matching `use_for`, useful window and speed.
+3. Run `local-build.sh models`, then `local-build.sh menu`. `models` shows `state`, window, and 8k speed for a first cut. `profiles --name <profile>` or `menu` gives the full row. Read `<project>/docs/src/catalogue.md` before choosing a model or setting (operating notes and rejected models/settings; its profile table is only a generated placeholder—read measured figures from `profiles --name <profile>`, `<project>/config/registry/<card>.<mode>.json` or `<project>/docs/catalogue.html`). Pick a `ready` row matching `use_for`, useful window and speed. Do not ask again for a blocker already named in the one prompt from step 1.
 4. Dispatch (omitting `<seat>` uses `A770B_SEAT`): `bash <skill-dir>/scripts/local-build.sh run <brief.md> --profile <profile>`. Capture lands at `$A770B_DATA/results/<label>.task.md` and `$A770B_DATA/results/<label>.patch` (full tracked diff plus new regular files; any model-made symlink is named in `<label>.task.md` and left out of the patch).
-5. Confirm with `bash <skill-dir>/scripts/local-build.sh verify <label>` (pass `--test "<cmd>"` when the patch touches no `test/*.py` or `tests/*.py` file and there are no hidden tests). Read the capture, test output and `$A770B_DATA/results/<label>.patch`, and show the patch to the user. Only after a yes, check that `git -C <repo> rev-parse HEAD` matches the seat's commit (`git -C <seat> rev-parse HEAD`), then run `git -C <repo> apply --check <patch>` followed by `git -C <repo> apply <patch>`.
+5. Confirm with `bash <skill-dir>/scripts/local-build.sh verify <label>` (pass `--test "<cmd>"` when the patch touches no `test/*.py` or `tests/*.py` file and there are no hidden tests). Read the capture, test output and `$A770B_DATA/results/<label>.patch`, and show the patch to the user. Only after a yes, compare `git -C <repo> rev-parse HEAD` with `git -C <seat> rev-parse HEAD`. When they differ, stop. Tell the user the target repo moved since the seat commit. Check whether `git -C <repo> apply --check` applies cleanly, or ask whether to refresh the seat and re-run. Never force-apply silently. When they match, run `git -C <repo> apply --check <patch>` followed by `git -C <repo> apply <patch>`.
 
 Judge results by the capture and `verify`, never by an exit code or the model's own test line.
 

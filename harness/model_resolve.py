@@ -105,6 +105,17 @@ def iter_roots(models: str | None, store: str | None):
         index += 1
 
 
+def path_place(path: str, models: str | None, store: str | None) -> str:
+    """Where a real path sits: working, store, or outside every configured root."""
+    real = os.path.realpath(path)
+    for _index, kind, _raw, root_real in iter_roots(models, store):
+        if not root_real:
+            continue
+        if real == root_real or real.startswith(root_real + os.sep):
+            return kind
+    return "outside"
+
+
 def working_dirs_present(models: str | None) -> bool:
     """True only when every working directory exists. An empty list is absent."""
     parts = split_dirs(models)
