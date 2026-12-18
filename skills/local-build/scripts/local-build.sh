@@ -1045,8 +1045,10 @@ status(){
       else
         echo "seat vs repo: STALE — seat HEAD $short_seat differs from $repo HEAD $short_repo (ask the user before refreshing the seat)"
       fi
-    else
+    elif [ ! -d "$A770B_SEAT/.git" ]; then
       echo "seat vs repo: cannot compare ($A770B_SEAT is not a git clone)"
+    else
+      echo "seat vs repo: cannot compare ($A770B_SEAT has no HEAD)"
     fi
   fi
   show_seat_lock
@@ -1392,8 +1394,7 @@ doctor(){
   if [ -n "${A770B_MODELS:-}" ]; then
     echo "ok   input A770B_MODELS=$A770B_MODELS — working model directories"
   else
-    echo "MISSING input A770B_MODELS is unset — working model directories"
-    missing=$((missing+1))
+    echo "info   input A770B_MODELS is unset — working model directories"
   fi
   if [ -n "${A770B_MODEL_STORE:-}" ]; then
     echo "ok   input A770B_MODEL_STORE=$A770B_MODEL_STORE — storage directories (searched after working directories)"

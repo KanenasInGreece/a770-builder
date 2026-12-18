@@ -220,7 +220,7 @@ def test_models_counts_recorded_suite_stages_and_a_missing_8k_rate(tmp_path):
     env, _models, _store, _data = _layout(tmp_path, A770B_PROFILES_FILE=str(path))
     done = _run(env, "models")
     assert done.returncode == 0, done.stderr
-    assert "8k — / 1,893 tok/s · 2/3" in done.stdout
+    assert "8k decode — / prefill 1,893 tok/s · suite 2/3" in done.stdout
     assert "8k speed not measured" in done.stdout
     rows, _finished = _rows(env)
     assert rows[QWEN]["speed_8k"] == {"decode_tps": None, "prefill_tps": 1893}
@@ -274,6 +274,15 @@ def test_status_names_the_seat_head_and_compares_a_repo(tmp_path):
     assert skipped.returncode == 0, skipped.stdout + skipped.stderr
     assert f"seat: {plain} is not a git clone" in skipped.stdout
     assert f"seat vs repo: cannot compare ({plain} is not a git clone)" in skipped.stdout
+
+    empty_git = tmp_path / "empty-git"
+    empty_git.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=empty_git, check=True, capture_output=True)
+    env["A770B_SEAT"] = str(empty_git)
+    no_head = _run(env, "status", "--repo", str(repo))
+    assert no_head.returncode == 0, no_head.stdout + no_head.stderr
+    assert f"seat vs repo: cannot compare ({empty_git} has no HEAD)" in no_head.stdout
+    assert "is not a git clone" not in no_head.stdout
 
     missing_repo = tmp_path / "not-a-repo"
     missing_repo.mkdir()
@@ -412,6 +421,24 @@ def test_equality_fits_and_a_missing_number_does_not_refuse(tmp_path):
     assert done.returncode == 0
     assert rows[QWEN]["state"] != "does not fit"
     assert any("A770B_VRAM_CAP_GIB is unset" in item for item in rows[QWEN]["reasons"])
+
+
+def test_summary_suffix_names_a_short_window_a_partial_rate_and_the_suite():
+    """A useful window under 1,000 tokens is that count. A missing decode rate still names prefill."""
+    import sys
+    sys.path.insert(0, str(ROOT / "harness"))
+    import model_list
+
+    short = model_list._summary_suffix({
+        "ctx": 512,
+        "useful_ctx": 480,
+        "speed_8k": {"decode_tps": None, "prefill_tps": 12.5},
+        "suite": {"passed": 2, "runs": 3},
+    })
+    assert short == " · ctx 512 (useful 480) · 8k decode — / prefill 12.5 tok/s · suite 2/3"
+    assert model_list._summary_suffix({"useful_ctx": 480}) == " · useful 480"
+    assert model_list._summary_suffix({"ctx": 8000, "useful_ctx": 1000}) == " · ctx 8,000 (useful ~1k)"
+    assert model_list._summary_suffix({"useful_ctx": 1000}) == " · useful ~1k"
 
 
 def test_a_missing_vram_figure_is_not_treated_as_over_the_limit():
@@ -693,6 +720,8 @@ def test_doctor_separates_a_missing_model_from_a_host_gap(tmp_path):
     assert "host not configured" not in missing.stdout
     assert "MISSING model" not in missing.stdout
     assert f"ok   input A770B_MODELS={models} — working model directories" in missing.stdout
+    assert 'echo "info   input A770B_MODELS is unset — working model directories"' in LOCAL_BUILD.read_text(encoding="utf-8")
+    assert "MISSING input A770B_MODELS is unset" not in LOCAL_BUILD.read_text(encoding="utf-8")
     assert (
         "info   input A770B_MODEL_STORE is unset — no storage directory configured "
         "(weights stored elsewhere look not downloaded)"

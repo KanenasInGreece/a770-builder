@@ -447,6 +447,13 @@ def _rate_text(value) -> str:
     return f"{number:,.1f}"
 
 
+def _useful_text(useful: int) -> str:
+    """A window under 1,000 tokens is that count. A longer one is thousands."""
+    if useful < 1000:
+        return f"useful {useful:,}"
+    return f"useful ~{useful // 1000}k"
+
+
 def _summary_suffix(row: dict) -> str:
     """Compact measured figures for one profiled row. An empty row adds nothing."""
     parts: list[str] = []
@@ -455,11 +462,11 @@ def _summary_suffix(row: dict) -> str:
     has_ctx = isinstance(ctx, int) and not isinstance(ctx, bool)
     has_useful = isinstance(useful, int) and not isinstance(useful, bool)
     if has_ctx and has_useful:
-        parts.append(f"ctx {ctx:,} (useful ~{useful // 1000}k)")
+        parts.append(f"ctx {ctx:,} ({_useful_text(useful)})")
     elif has_ctx:
         parts.append(f"ctx {ctx:,}")
     elif has_useful:
-        parts.append(f"useful ~{useful // 1000}k")
+        parts.append(_useful_text(useful))
     speed = row.get("speed_8k")
     if isinstance(speed, dict):
         decode = speed.get("decode_tps")
@@ -469,7 +476,7 @@ def _summary_suffix(row: dict) -> str:
         if decode_missing and prefill_missing:
             parts.append("8k speed not measured")
         elif decode_missing:
-            parts.append(f"8k — / {_rate_text(prefill)} tok/s")
+            parts.append(f"8k decode — / prefill {_rate_text(prefill)} tok/s")
         elif prefill_missing:
             parts.append(f"8k decode {_rate_text(decode)} / — tok/s")
         else:
@@ -482,7 +489,7 @@ def _summary_suffix(row: dict) -> str:
             isinstance(passed, int) and not isinstance(passed, bool)
             and isinstance(runs, int) and not isinstance(runs, bool)
         ):
-            parts.append(f"{passed}/{runs}")
+            parts.append(f"suite {passed}/{runs}")
     if not parts:
         return ""
     return " · " + " · ".join(parts)
