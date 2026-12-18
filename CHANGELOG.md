@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Prompt token counts work with tokenizers 1.0 and later, which clear truncation and padding and compile before encode, and they still work with older tokenizers.
 - `models` prints the working directories and the storage directories, and adds each profiled row's recorded window, useful window, 8k speed, and suite pass count when those figures exist.
 - `report` always names the storage directories. A runnable weight that is only in storage says to run `swap in` for a local copy.
 - `doctor` names `A770B_MODELS` and `A770B_MODEL_STORE`. When the host checks pass and some profiles still have no weights here, it points at `models` for the next step.
