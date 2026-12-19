@@ -75,6 +75,11 @@ _xdg_config_home() {
 # Exported A770B_IMAGE_SOURCE and A770B_IMAGE_SOURCE_VAR stay intact across env.sh so child processes skip duplicate notices.
 _user_set_vars_present=0
 [ "${A770B_USER_SET_VARS+set}" = set ] && _user_set_vars_present=1
+# Same nested-source rule as A770B_USER_SET_VARS. Recorded before builder.env, so a
+# file that assigns A770B_COMPOSE_EXPLICIT cannot pose as the caller. The value is
+# recomputed after the files load.
+_compose_explicit_present=0
+[ "${A770B_COMPOSE_EXPLICIT+set}" = set ] && [ "${A770B_COMPOSE_EXPLICIT@a}" = x ] && _compose_explicit_present=1
 _caller_exported=()
 _caller_internal=" "
 _seat_from_caller=0
@@ -250,13 +255,29 @@ export A770B_USER_SET_VARS
 # removed: A770B_LLAMA_BIN is only a path variable now; nothing runs it.
 : "${A770B_SERVE:=compose}"
 case "$A770B_SERVE" in compose) ;; *) echo "⛔ A770B_SERVE must be compose — host serving was removed (it is '$A770B_SERVE')" >&2; return 2 2>/dev/null || exit 2;; esac
-# Remember an explicit envelope before the Vulkan default is filled in. Not exported:
-# doctor reads it in this shell and must not treat the default below as a choice.
-# shellcheck disable=SC2034
-_compose_explicit=0
-if [ -n "${A770B_COMPOSE_FILE:-}" ] || [ -n "${A770B_COMPOSE_ENV_FILE:-}" ] || [ -n "${A770B_SERVED_BACKEND:-}" ]; then
-  _compose_explicit=1
+# Remember an explicit envelope before the Vulkan default is filled in. Exported, like
+# A770B_USER_SET_VARS, so a child that sources this file again can tell a filled-in
+# default from a choice. A builder.env assignment of this name does not count: the
+# caller flag above was taken first, and this block always recomputes the value.
+# 0 stays 0 across that nested source unless a backend, or a path other than the
+# Vulkan default, is actually set.
+if [ "$_compose_explicit_present" = 1 ] && [ "${A770B_COMPOSE_EXPLICIT:-}" = 0 ]; then
+  if [ -n "${A770B_SERVED_BACKEND:-}" ] \
+      || { [ -n "${A770B_COMPOSE_FILE:-}" ] && [ "$A770B_COMPOSE_FILE" != "$A770B_PROJECT/compose/a770-vulkan.yaml" ]; } \
+      || { [ -n "${A770B_COMPOSE_ENV_FILE:-}" ] && [ "$A770B_COMPOSE_ENV_FILE" != "$A770B_PROJECT/compose/a770-vulkan.env" ]; }; then
+    A770B_COMPOSE_EXPLICIT=1
+  else
+    A770B_COMPOSE_EXPLICIT=0
+  fi
+elif [ "$_compose_explicit_present" = 1 ] && [ "${A770B_COMPOSE_EXPLICIT:-}" = 1 ]; then
+  A770B_COMPOSE_EXPLICIT=1
+elif [ -n "${A770B_COMPOSE_FILE:-}" ] || [ -n "${A770B_COMPOSE_ENV_FILE:-}" ] || [ -n "${A770B_SERVED_BACKEND:-}" ]; then
+  A770B_COMPOSE_EXPLICIT=1
+else
+  A770B_COMPOSE_EXPLICIT=0
 fi
+unset _compose_explicit_present
+export A770B_COMPOSE_EXPLICIT
 : "${A770B_COMPOSE_FILE:=$A770B_PROJECT/compose/a770-vulkan.yaml}"     # the envelope: devices, groups, mounts, port, entrypoint
 : "${A770B_COMPOSE_ENV_FILE:=${A770B_COMPOSE_FILE%.yaml}.env}"         # gitignored: image, PCI nodes, host group ids (getent). Derived from the envelope so a SYCL envelope cannot silently pair with the Vulkan env file (which would serve the Vulkan image while the operator believes it is SYCL)
 : "${A770B_COMPOSE_PROJECT:=a770-builder}"                             # the compose project name: its own container namespace

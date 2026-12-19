@@ -692,6 +692,7 @@ _COMPOSE_IMAGE = "sha256:" + ("ab" * 32)
 _COMPOSE_CHOICE = (
     "A770B_COMPOSE_FILE",
     "A770B_COMPOSE_ENV_FILE",
+    "A770B_COMPOSE_EXPLICIT",
     "A770B_SERVED_BACKEND",
     "A770B_LLAMA_IMAGE",
     "A770B_VLLM_IMAGE",
@@ -815,7 +816,6 @@ def test_doctor_keeps_an_explicit_compose_file_when_a_sibling_env_exists(tmp_pat
         A770B_PROJECT=str(proj),
         A770B_SERVE="compose",
         A770B_ALLOW_NO_NVTOP="1",
-        A770B_COMPOSE_FILE=str(proj / "compose" / "a770-vulkan.yaml"),
     ))
     env["A770B_COMPOSE_FILE"] = str(proj / "compose" / "a770-vulkan.yaml")
     r = _run_doctor(env)
@@ -838,7 +838,6 @@ def test_doctor_keeps_an_explicit_missing_env_file_when_a_sibling_env_exists(tmp
         A770B_PROJECT=str(proj),
         A770B_SERVE="compose",
         A770B_ALLOW_NO_NVTOP="1",
-        A770B_COMPOSE_ENV_FILE=str(missing),
     ))
     env["A770B_COMPOSE_ENV_FILE"] = str(missing)
     r = _run_doctor(env)
@@ -848,6 +847,49 @@ def test_doctor_keeps_an_explicit_missing_env_file_when_a_sibling_env_exists(tmp
         for line in r.stdout.splitlines()
     ), r.stdout
     assert f"ok   compose env: {proj}/compose/a770-sycl.env" not in r.stdout
+
+
+def test_doctor_checks_configured_sibling_after_outer_env_source(tmp_path):
+    """A shell that already sourced env.sh must not freeze the Vulkan default.
+
+    env.sh exports the filled-in envelope paths. A child doctor has to source
+    env.sh again and still discover the sibling whose env file exists.
+    """
+    proj = _linked_project(tmp_path)
+    (proj / "compose" / "a770-sycl.env").write_text(
+        f"A770B_LLAMA_IMAGE={_COMPOSE_IMAGE}\n", encoding="utf-8"
+    )
+    env = _green_doctor_env(tmp_path, proj)
+    r = run_bash(
+        '. "$A770B_PROJECT/harness/env.sh"; '
+        'bash "$A770B_PROJECT/skills/local-build/scripts/local-build.sh" doctor',
+        env,
+    )
+    text = r.stdout + r.stderr
+    assert r.returncode == 0, text
+    assert f"ok   compose env: {proj}/compose/a770-sycl.env" in r.stdout
+    assert "ok   doctor: all checks passed" in r.stdout
+
+
+def test_doctor_honors_explicit_env_file_override_after_outer_env_source(tmp_path):
+    """An env file set after the outer source is a choice, not a filled-in default."""
+    proj = _linked_project(tmp_path)
+    (proj / "compose" / "a770-sycl.env").write_text(
+        f"A770B_LLAMA_IMAGE={_COMPOSE_IMAGE}\n", encoding="utf-8"
+    )
+    missing = tmp_path / "nope.env"
+    env = _green_doctor_env(tmp_path, proj)
+    r = run_bash(
+        '. "$A770B_PROJECT/harness/env.sh"; '
+        'A770B_COMPOSE_ENV_FILE="$MISSING_COMPOSE_ENV"; '
+        'bash "$A770B_PROJECT/skills/local-build/scripts/local-build.sh" doctor',
+        {**env, "MISSING_COMPOSE_ENV": str(missing)},
+    )
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert any(
+        line.startswith("MISSING compose env") and str(missing) in line
+        for line in r.stdout.splitlines()
+    ), r.stdout + r.stderr
 
 
 def test_doctor_still_reports_a_missing_compose_env_when_none_is_configured(tmp_path):
