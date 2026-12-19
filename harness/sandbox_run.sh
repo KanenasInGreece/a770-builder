@@ -138,6 +138,8 @@ if [ "${A770B_NO_BRIDGE:-0}" != 1 ]; then
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$SOCK" ] && break; sleep 0.2; done
   if [ ! -S "$SOCK" ]; then echo "⛔ sandbox: bridge socket did not appear" >&2; exit 2; fi
 fi
+# A stripped env -i shell has no USER. set -u would stop before bwrap on "$USER".
+SBX_USER="${USER:-$(id -un 2>/dev/null || id -u 2>/dev/null || echo user)}"
 ARGS=(
   --ro-bind /usr /usr --ro-bind /etc /etc
   --symlink usr/lib64 /lib64 --symlink usr/lib /lib --symlink usr/bin /bin --symlink usr/sbin /sbin
@@ -154,7 +156,7 @@ ARGS+=(
   --ro-bind "$A770B_UV_CACHE" "$HOME/.cache/uv-warm"
   --unshare-pid --unshare-uts --unshare-ipc --unshare-net --die-with-parent --new-session
   --clearenv
-  --setenv HOME "$HOME" --setenv USER "$USER" --setenv TERM dumb --setenv LANG C.UTF-8
+  --setenv HOME "$HOME" --setenv USER "$SBX_USER" --setenv TERM dumb --setenv LANG C.UTF-8
   --setenv PATH "$HOME/.local/bin${OC_BIN:+:$OC_BIN}:/usr/local/bin:/usr/bin:/bin"
   --setenv OPENCODE_CONFIG "$HOME/.config/opencode/local-profile.jsonc" --setenv OPENCODE_DISABLE_MODELS_FETCH 1 --setenv OPENCODE_DISABLE_AUTOUPDATE 1
   --setenv UV_CACHE_DIR "$HOME/.cache/uv" --setenv UV_PYTHON_INSTALL_DIR "$HOME/.local/share/uv/python" --setenv UV_OFFLINE 1 --setenv UV_NO_SYNC 1

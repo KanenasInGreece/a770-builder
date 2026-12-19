@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The sandbox sets `USER` when the caller did not, so a stripped environment can run a command.
+- `doctor` checks each configured compose envelope when none is named and `compose/a770-vulkan.env` is absent, and it still reports a missing compose env when no envelope is configured.
 - Prompt token counts work with tokenizers 1.0 and later, which clear truncation and padding and compile before encode, and they still work with older tokenizers.
 - `models` prints the working directories and the storage directories, and adds each profiled row's recorded window, useful window, 8k speed, and suite pass count when those figures exist.
 - `report` always names the storage directories. A runnable weight that is only in storage says to run `swap in` for a local copy.

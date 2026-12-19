@@ -250,6 +250,13 @@ export A770B_USER_SET_VARS
 # removed: A770B_LLAMA_BIN is only a path variable now; nothing runs it.
 : "${A770B_SERVE:=compose}"
 case "$A770B_SERVE" in compose) ;; *) echo "⛔ A770B_SERVE must be compose — host serving was removed (it is '$A770B_SERVE')" >&2; return 2 2>/dev/null || exit 2;; esac
+# Remember an explicit envelope before the Vulkan default is filled in. Not exported:
+# doctor reads it in this shell and must not treat the default below as a choice.
+# shellcheck disable=SC2034
+_compose_explicit=0
+if [ -n "${A770B_COMPOSE_FILE:-}" ] || [ -n "${A770B_COMPOSE_ENV_FILE:-}" ] || [ -n "${A770B_SERVED_BACKEND:-}" ]; then
+  _compose_explicit=1
+fi
 : "${A770B_COMPOSE_FILE:=$A770B_PROJECT/compose/a770-vulkan.yaml}"     # the envelope: devices, groups, mounts, port, entrypoint
 : "${A770B_COMPOSE_ENV_FILE:=${A770B_COMPOSE_FILE%.yaml}.env}"         # gitignored: image, PCI nodes, host group ids (getent). Derived from the envelope so a SYCL envelope cannot silently pair with the Vulkan env file (which would serve the Vulkan image while the operator believes it is SYCL)
 : "${A770B_COMPOSE_PROJECT:=a770-builder}"                             # the compose project name: its own container namespace

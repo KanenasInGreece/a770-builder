@@ -688,6 +688,209 @@ def test_doctor_compose_flags_a_missing_env_file(tmp_path):
     assert any(ln.startswith("MISSING compose env") for ln in r.stdout.splitlines()), r.stdout
 
 
+_COMPOSE_IMAGE = "sha256:" + ("ab" * 32)
+_COMPOSE_CHOICE = (
+    "A770B_COMPOSE_FILE",
+    "A770B_COMPOSE_ENV_FILE",
+    "A770B_SERVED_BACKEND",
+    "A770B_LLAMA_IMAGE",
+    "A770B_VLLM_IMAGE",
+    "A770B_SGLANG_IMAGE",
+    "A770B_DRM_CARD",
+    "A770B_DRM_RENDER",
+    "A770B_RENDER_GID",
+    "A770B_VIDEO_GID",
+    "A770B_BY_PATH_DIR",
+    "A770B_SGLANG_CARD_NODE",
+    "A770B_SGLANG_RENDER_NODE",
+)
+
+
+def _drop_compose_choice(env: dict) -> dict:
+    for key in _COMPOSE_CHOICE:
+        env.pop(key, None)
+    return env
+
+
+def _linked_project(tmp_path: Path) -> Path:
+    """A project tree whose compose directory is real, so a test can omit env files."""
+    proj = tmp_path / "project"
+    proj.mkdir()
+    for name in ("harness", "skills", "config", "kit"):
+        (proj / name).symlink_to(ROOT / name)
+    compose = proj / "compose"
+    compose.mkdir()
+    for name in ("a770-vulkan.yaml", "a770-sycl.yaml", "vllm.yaml", "b70-sglang.yaml"):
+        shutil.copy(ROOT / "compose" / name, compose / name)
+    return proj
+
+
+def _green_doctor_env(tmp_path: Path, proj: Path) -> dict:
+    """Host checks pass. Compose paths are left for the caller to configure."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _make_bin(bindir, "uv", 'if [ "${1:-}" = "--version" ]; then echo "uv 0.13.4"; fi; exit 0')
+    _make_bin(bindir, "uvx", 'if [ "${1:-}" = "--version" ]; then echo "uv 0.13.4"; fi; exit 0')
+    _make_bin(
+        bindir, "docker",
+        'case " $* " in *" compose version "*) echo "Docker Compose version v2.30.0"; exit 0;; esac; exit 0',
+    )
+    _make_bin(
+        bindir, "opencode",
+        'if [ "${1:-}" = --version ]; then echo 1.19.6; exit 0; fi\n'
+        'if [ "${1:-}" = run ] && [ "${2:-}" = --help ]; then echo "  --dir   directory"; exit 0; fi\n'
+        "exit 0",
+    )
+    _make_bin(
+        bindir, "nvtop",
+        "printf '%s\\n' '[{\"device_name\": \"Intel Arc DG2\", \"mem_total\": 17179869184, "
+        "\"mem_used\": 0, \"mem_free\": 17179869184}]'",
+    )
+    data = tmp_path / "data"
+    seat = data / "seat"
+    (seat / ".git").mkdir(parents=True)
+    cache = tmp_path / "uv-cache"
+    cache.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    (tmp_path / "xdg").mkdir()
+    (tmp_path / "models").mkdir()
+    (tmp_path / "refuse").mkdir()
+    return {
+        "HOME": str(home),
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "TMPDIR": str(tmp_path),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+        "A770B_PROJECT": str(proj),
+        "A770B_DATA": str(data),
+        "A770B_SEAT": str(seat),
+        "A770B_UV_CACHE": str(cache),
+        "A770B_REFUSE": str(tmp_path / "refuse"),
+        "A770B_MODELS": str(tmp_path / "models"),
+        "A770B_CARD": "a770",
+        "A770B_CARD_MODE": "display",
+        "A770B_VK_DEVICE_SELECT": "8086:56a0!",
+        "A770B_GPU_MATCH": "DG2",
+        "A770B_VRAM_CAP_GIB": "13.0",
+        "A770B_SERVE": "compose",
+        "A770B_DOCKER": "docker",
+        "A770B_OPENCODE_BIN": str(bindir),
+        "A770B_PROFILES_FILE": str(proj / "config" / "registry" / "a770.display.json"),
+        "A770B_ALLOW_NO_NVTOP": "1",
+    }
+
+
+def _missing_lines(stdout: str) -> list[str]:
+    return [
+        line for line in stdout.splitlines()
+        if line.startswith("MISSING ") and not line.startswith("MISSING doctor:")
+    ]
+
+
+def test_doctor_checks_the_configured_sibling_when_the_default_env_is_absent(tmp_path):
+    proj = _linked_project(tmp_path)
+    (proj / "compose" / "a770-sycl.env").write_text(
+        f"A770B_LLAMA_IMAGE={_COMPOSE_IMAGE}\n", encoding="utf-8"
+    )
+    env = _green_doctor_env(tmp_path, proj)
+    r = _run_doctor(env)
+    text = r.stdout + r.stderr
+    assert r.returncode == 0, text
+    assert "ok   doctor: all checks passed" in r.stdout
+    assert f"ok   compose envelope: {proj}/compose/a770-sycl.yaml" in r.stdout
+    assert f"ok   compose env: {proj}/compose/a770-sycl.env" in r.stdout
+    assert "MISSING compose env" not in r.stdout
+    assert "a770-vulkan.env" not in text
+    assert "a770-vulkan.yaml" not in text
+
+
+def test_doctor_keeps_an_explicit_compose_file_when_a_sibling_env_exists(tmp_path):
+    proj = _linked_project(tmp_path)
+    (proj / "compose" / "a770-sycl.env").write_text(
+        f"A770B_LLAMA_IMAGE={_COMPOSE_IMAGE}\n", encoding="utf-8"
+    )
+    env = _drop_compose_choice(_doctor_env(
+        tmp_path,
+        A770B_PROJECT=str(proj),
+        A770B_SERVE="compose",
+        A770B_ALLOW_NO_NVTOP="1",
+        A770B_COMPOSE_FILE=str(proj / "compose" / "a770-vulkan.yaml"),
+    ))
+    env["A770B_COMPOSE_FILE"] = str(proj / "compose" / "a770-vulkan.yaml")
+    r = _run_doctor(env)
+    assert r.returncode == 1, r.stdout
+    assert any(
+        line.startswith("MISSING compose env") and "a770-vulkan.env" in line
+        for line in r.stdout.splitlines()
+    ), r.stdout
+    assert f"ok   compose env: {proj}/compose/a770-sycl.env" not in r.stdout
+
+
+def test_doctor_keeps_an_explicit_missing_env_file_when_a_sibling_env_exists(tmp_path):
+    proj = _linked_project(tmp_path)
+    (proj / "compose" / "a770-sycl.env").write_text(
+        f"A770B_LLAMA_IMAGE={_COMPOSE_IMAGE}\n", encoding="utf-8"
+    )
+    missing = tmp_path / "nope.env"
+    env = _drop_compose_choice(_doctor_env(
+        tmp_path,
+        A770B_PROJECT=str(proj),
+        A770B_SERVE="compose",
+        A770B_ALLOW_NO_NVTOP="1",
+        A770B_COMPOSE_ENV_FILE=str(missing),
+    ))
+    env["A770B_COMPOSE_ENV_FILE"] = str(missing)
+    r = _run_doctor(env)
+    assert r.returncode == 1, r.stdout
+    assert any(
+        line.startswith("MISSING compose env") and str(missing) in line
+        for line in r.stdout.splitlines()
+    ), r.stdout
+    assert f"ok   compose env: {proj}/compose/a770-sycl.env" not in r.stdout
+
+
+def test_doctor_still_reports_a_missing_compose_env_when_none_is_configured(tmp_path):
+    proj = _linked_project(tmp_path)
+    env = _drop_compose_choice(_doctor_env(
+        tmp_path,
+        A770B_PROJECT=str(proj),
+        A770B_SERVE="compose",
+        A770B_ALLOW_NO_NVTOP="1",
+    ))
+    r = _run_doctor(env)
+    assert r.returncode == 1, r.stdout
+    assert any(
+        line.startswith("MISSING compose env") and "a770-vulkan.env" in line
+        for line in r.stdout.splitlines()
+    ), r.stdout
+    assert not any(line.startswith("ok   compose env:") for line in r.stdout.splitlines()), r.stdout
+
+
+def test_doctor_counts_a_failed_sibling_envelope(tmp_path):
+    proj = _linked_project(tmp_path)
+    (proj / "compose" / "a770-sycl.env").write_text(
+        f"A770B_LLAMA_IMAGE={_COMPOSE_IMAGE}\n", encoding="utf-8"
+    )
+    (proj / "compose" / "vllm.env").write_text("\n", encoding="utf-8")
+    env = _green_doctor_env(tmp_path, proj)
+    # The SYCL image is already in the environment, so that envelope does not read the lock.
+    # vLLM has no image there, so the empty lock fails that envelope alone.
+    env["A770B_LLAMA_IMAGE"] = _COMPOSE_IMAGE
+    (Path(env["A770B_DATA"]) / "engines.lock.json").write_text("{}\n", encoding="utf-8")
+    r = _run_doctor(env)
+    lines = r.stdout.splitlines()
+    assert f"ok   compose envelope: {proj}/compose/a770-sycl.yaml" in r.stdout
+    assert f"ok   compose envelope: {proj}/compose/vllm.yaml" in r.stdout
+    assert f"ok   compose env: {proj}/compose/a770-sycl.env" in r.stdout
+    assert f"ok   compose env: {proj}/compose/vllm.env" in r.stdout
+    gaps = _missing_lines(r.stdout)
+    assert any(line.startswith("MISSING engines.lock.json") for line in gaps), r.stdout + r.stderr
+    summary = next(line for line in lines if line.startswith("MISSING doctor:"))
+    assert int(summary.split()[2]) == len(gaps)
+    assert r.returncode == 1
+
+
 def test_doctor_refuses_an_unset_gpu_match_instead_of_matching_everything(tmp_path):
     # an unset A770B_GPU_MATCH must never be matched: '' is a substring of every device name, so on a one-card
     # machine it would read as "exactly one match" and pass — a false green. Doctor refuses it by name instead.

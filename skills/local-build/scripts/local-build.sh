@@ -1053,67 +1053,21 @@ status(){
   fi
   show_seat_lock
 }
-# doctor — what this machine lacks to run the seat, one line per check; never stops at the first MISSING.
-# No run lock, no server, no pull and no write of the lock. Image resolution only reads it.
-doctor(){
-  local missing=0 not_downloaded=0 t p m mp n warn_list w u hint _cap_default _vsel_n _envfile_ok _v _img _oc_bin _doc_be _lock_err _lock_errf
-  command -v python3 >/dev/null 2>&1 && echo "ok   python3: on PATH" || { echo "MISSING python3: install Python 3 (the registry, the renderer and the capture use it)"; missing=$((missing+1)); }
-  for t in bwrap socat uv curl git flock timeout; do
-    command -v "$t" >/dev/null 2>&1 && echo "ok   $t: on PATH" || { echo "MISSING $t: install $t"; missing=$((missing+1)); }
-  done
-  if [ "${_env_refused:-0}" = 1 ]; then
-    echo "note   card, settings, seat, cache and engine checks were not run because env.sh refused (see the ⛔ line above for the cause) and builder.env was not read"
-    [ "$missing" -gt 0 ] || missing=1
-    echo "MISSING doctor: $missing missing — host not configured"
-    return 1
-  fi
-  if [ -d "$A770B_UV_CACHE" ] && command -v uv >/dev/null 2>&1; then
-    if uv_run_no_project --with pytest --with pytest-asyncio python -c 'import pytest, pytest_asyncio' >/dev/null 2>&1; then
-      echo "ok   offline grader: pytest + pytest-asyncio resolve from the warm cache"
-    else
-      echo "MISSING offline grader: pytest + pytest-asyncio are not resolvable from $A770B_UV_CACHE; run bash harness/warm_cache.sh"
-      missing=$((missing+1))
-    fi
-  else
-    echo "MISSING offline grader: uv cache is absent at $A770B_UV_CACHE; run bash harness/warm_cache.sh"
-    missing=$((missing+1))
-  fi
-  # Selection is local. A run will not install, so a gap names setup-opencode --yes.
-  if a770b_require_opencode_v1 >/dev/null 2>&1; then
-    _oc_bin=$(a770b_opencode_bin 2>/dev/null || true)
-    echo "ok   opencode: $_oc_bin/opencode"
-  elif [ -n "${A770B_OPENCODE_BIN:-}" ] && [ -x "${A770B_OPENCODE_BIN}/opencode" ]; then
-    echo "MISSING opencode: OpenCode 1 is required; 1.19.6 is the qualified release; set A770B_OPENCODE_BIN to that binary's directory"
-    missing=$((missing+1))
-  elif [ -z "${A770B_OPENCODE_BIN:-}" ] && a770b_opencode_pin_supported; then
-    echo "MISSING opencode: OpenCode 1 is required; 1.19.6 is the qualified release; run: local-build.sh setup-opencode --yes"
-    missing=$((missing+1))
-  else
-    echo "MISSING opencode: expected executable at \${A770B_OPENCODE_BIN:-PATH}/opencode; set A770B_OPENCODE_BIN to its directory"
-    missing=$((missing+1))
-  fi
-  if [ "$A770B_SERVE" = compose ]; then
-    # compose mode: the server is the container, so a host llama-server is NOT required; the
-    # container runtime and its compose plugin are. The envelope and its gitignored env file are checked too.
-    if command -v "$A770B_DOCKER" >/dev/null 2>&1 && "$A770B_DOCKER" compose version >/dev/null 2>&1; then
-      echo "ok   $A770B_DOCKER compose: on PATH (A770B_SERVE=compose — no host llama-server needed)"
-    else
-      echo "MISSING $A770B_DOCKER compose: A770B_SERVE=compose needs the container runtime and its compose plugin on PATH"; missing=$((missing+1))
-    fi
+# Check one compose envelope in this shell. A subshell would drop `missing`.
+# The two compose paths are swapped for this envelope and restored before return,
+# so resolve_serve_image and every ok/MISSING/note/WARN line name this envelope.
+_doctor_check_compose_envelope() {
+  local _saved_compose_file _saved_compose_env
+  _saved_compose_file=${A770B_COMPOSE_FILE-}
+  _saved_compose_env=${A770B_COMPOSE_ENV_FILE-}
+  A770B_COMPOSE_FILE="$1"
+  A770B_COMPOSE_ENV_FILE="$2"
     [ -f "$A770B_COMPOSE_FILE" ] && echo "ok   compose envelope: $A770B_COMPOSE_FILE" || { echo "MISSING compose envelope: $A770B_COMPOSE_FILE not found"; missing=$((missing+1)); }
     # the envelope cannot interpolate without its image/DRM/GID values: the gitignored env file supplies them, or
     # they are set in the environment (builder.env is exported). Either way, a missing value is a MISSING check.
     local _img_var="A770B_LLAMA_IMAGE"
     local -a _needed_vars=(A770B_LLAMA_IMAGE A770B_DRM_CARD A770B_DRM_RENDER A770B_RENDER_GID A770B_VIDEO_GID)
-    _doc_be="${A770B_SERVED_BACKEND:-}"
-    if [ -z "$_doc_be" ]; then
-      case "$A770B_COMPOSE_FILE" in
-        */vllm.yaml|vllm.yaml) _doc_be="vllm" ;;
-        */b70-sglang.yaml|b70-sglang.yaml) _doc_be="sglang" ;;
-        */a770-sycl.yaml|a770-sycl.yaml) _doc_be="sycl" ;;
-        *) _doc_be="vulkan" ;;
-      esac
-    fi
+    _doc_be="$3"
     case "$_doc_be" in
       vllm)
         _img_var="A770B_VLLM_IMAGE"
@@ -1242,6 +1196,99 @@ doctor(){
         esac
       done
     fi
+  A770B_COMPOSE_FILE="$_saved_compose_file"
+  A770B_COMPOSE_ENV_FILE="$_saved_compose_env"
+}
+
+# doctor — what this machine lacks to run the seat, one line per check; never stops at the first MISSING.
+# No run lock, no server, no pull and no write of the lock. Image resolution only reads it.
+doctor(){
+  local missing=0 not_downloaded=0 t p m mp n warn_list w u hint _cap_default _vsel_n _envfile_ok _v _img _oc_bin _doc_be _lock_err _lock_errf
+  command -v python3 >/dev/null 2>&1 && echo "ok   python3: on PATH" || { echo "MISSING python3: install Python 3 (the registry, the renderer and the capture use it)"; missing=$((missing+1)); }
+  for t in bwrap socat uv curl git flock timeout; do
+    command -v "$t" >/dev/null 2>&1 && echo "ok   $t: on PATH" || { echo "MISSING $t: install $t"; missing=$((missing+1)); }
+  done
+  if [ "${_env_refused:-0}" = 1 ]; then
+    echo "note   card, settings, seat, cache and engine checks were not run because env.sh refused (see the ⛔ line above for the cause) and builder.env was not read"
+    [ "$missing" -gt 0 ] || missing=1
+    echo "MISSING doctor: $missing missing — host not configured"
+    return 1
+  fi
+  if [ -d "$A770B_UV_CACHE" ] && command -v uv >/dev/null 2>&1; then
+    if uv_run_no_project --with pytest --with pytest-asyncio python -c 'import pytest, pytest_asyncio' >/dev/null 2>&1; then
+      echo "ok   offline grader: pytest + pytest-asyncio resolve from the warm cache"
+    else
+      echo "MISSING offline grader: pytest + pytest-asyncio are not resolvable from $A770B_UV_CACHE; run bash harness/warm_cache.sh"
+      missing=$((missing+1))
+    fi
+  else
+    echo "MISSING offline grader: uv cache is absent at $A770B_UV_CACHE; run bash harness/warm_cache.sh"
+    missing=$((missing+1))
+  fi
+  # Selection is local. A run will not install, so a gap names setup-opencode --yes.
+  if a770b_require_opencode_v1 >/dev/null 2>&1; then
+    _oc_bin=$(a770b_opencode_bin 2>/dev/null || true)
+    echo "ok   opencode: $_oc_bin/opencode"
+  elif [ -n "${A770B_OPENCODE_BIN:-}" ] && [ -x "${A770B_OPENCODE_BIN}/opencode" ]; then
+    echo "MISSING opencode: OpenCode 1 is required; 1.19.6 is the qualified release; set A770B_OPENCODE_BIN to that binary's directory"
+    missing=$((missing+1))
+  elif [ -z "${A770B_OPENCODE_BIN:-}" ] && a770b_opencode_pin_supported; then
+    echo "MISSING opencode: OpenCode 1 is required; 1.19.6 is the qualified release; run: local-build.sh setup-opencode --yes"
+    missing=$((missing+1))
+  else
+    echo "MISSING opencode: expected executable at \${A770B_OPENCODE_BIN:-PATH}/opencode; set A770B_OPENCODE_BIN to its directory"
+    missing=$((missing+1))
+  fi
+  if [ "$A770B_SERVE" = compose ]; then
+    # compose mode: the server is the container, so a host llama-server is NOT required; the
+    # container runtime and its compose plugin are. The envelope and its gitignored env file are checked too.
+    if command -v "$A770B_DOCKER" >/dev/null 2>&1 && "$A770B_DOCKER" compose version >/dev/null 2>&1; then
+      echo "ok   $A770B_DOCKER compose: on PATH (A770B_SERVE=compose — no host llama-server needed)"
+    else
+      echo "MISSING $A770B_DOCKER compose: A770B_SERVE=compose needs the container runtime and its compose plugin on PATH"; missing=$((missing+1))
+    fi
+    # An explicit envelope, backend, or the default env file on disk: that one envelope only.
+    # Otherwise the Vulkan default was filled in and its env file is absent. Check each sibling
+    # envelope whose env file exists. With none, still check the Vulkan default so an
+    # unconfigured host reports MISSING compose env.
+    if [ "${_compose_explicit:-0}" = 1 ] || [ -f "$A770B_COMPOSE_ENV_FILE" ]; then
+      _doc_be="${A770B_SERVED_BACKEND:-}"
+      if [ -z "$_doc_be" ]; then
+        case "$A770B_COMPOSE_FILE" in
+          */vllm.yaml|vllm.yaml) _doc_be="vllm" ;;
+          */b70-sglang.yaml|b70-sglang.yaml) _doc_be="sglang" ;;
+          */a770-sycl.yaml|a770-sycl.yaml) _doc_be="sycl" ;;
+          *) _doc_be="vulkan" ;;
+        esac
+      fi
+      _doctor_check_compose_envelope "$A770B_COMPOSE_FILE" "$A770B_COMPOSE_ENV_FILE" "$_doc_be"
+    else
+      local -a _sib_file=() _sib_env=() _sib_be=()
+      local _sib_i
+      if [ -f "$A770B_PROJECT/compose/a770-sycl.env" ]; then
+        _sib_file+=("$A770B_PROJECT/compose/a770-sycl.yaml")
+        _sib_env+=("$A770B_PROJECT/compose/a770-sycl.env")
+        _sib_be+=(sycl)
+      fi
+      if [ -f "$A770B_PROJECT/compose/vllm.env" ]; then
+        _sib_file+=("$A770B_PROJECT/compose/vllm.yaml")
+        _sib_env+=("$A770B_PROJECT/compose/vllm.env")
+        _sib_be+=(vllm)
+      fi
+      if [ -f "$A770B_PROJECT/compose/b70-sglang.env" ]; then
+        _sib_file+=("$A770B_PROJECT/compose/b70-sglang.yaml")
+        _sib_env+=("$A770B_PROJECT/compose/b70-sglang.env")
+        _sib_be+=(sglang)
+      fi
+      if [ "${#_sib_file[@]}" -eq 0 ]; then
+        _doctor_check_compose_envelope "$A770B_COMPOSE_FILE" "$A770B_COMPOSE_ENV_FILE" vulkan
+      else
+        for _sib_i in "${!_sib_file[@]}"; do
+          _doctor_check_compose_envelope "${_sib_file[_sib_i]}" "${_sib_env[_sib_i]}" "${_sib_be[_sib_i]}"
+        done
+      fi
+    fi
+
   fi
   if command -v nvtop >/dev/null 2>&1 || [ "$A770B_ALLOW_NO_NVTOP" = 1 ]; then echo "ok   nvtop: on PATH or A770B_ALLOW_NO_NVTOP=1"; else echo "MISSING nvtop: install it for VRAM readings, or set A770B_ALLOW_NO_NVTOP=1 on a card that draws no desktop"; missing=$((missing+1)); fi
   if [ -z "$A770B_GPU_MATCH" ]; then
