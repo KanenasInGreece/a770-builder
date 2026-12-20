@@ -4025,6 +4025,33 @@ exit 0
     assert proc.returncode == 0, err2.read_text(encoding="utf-8", errors="replace")
 
 
+def test_sandbox_run_sets_user_when_the_caller_has_none(tmp_path):
+    """env -i leaves USER unset. set -u must not stop the sandbox before it starts."""
+    if shutil.which("bwrap") is None or shutil.which("setpriv") is None:
+        pytest.skip("bwrap and setpriv are required; this test does not stub them")
+    bin_ = _tools(tmp_path)
+    seat = _seat(tmp_path)
+    cfg = _cfg(tmp_path)
+    base = _env(tmp_path, PATH=f"{bin_}:/usr/bin:/bin", A770B_NO_BRIDGE="1")
+    allowed = (
+        "HOME", "PATH", "A770B_PROJECT", "A770B_DATA", "A770B_REFUSE",
+        "A770B_UV_CACHE", "A770B_NO_BRIDGE", "A770B_ALLOW_NO_NVTOP",
+        "A770B_PROFILES_FILE", "A770B_MODELS",
+    )
+    argv = ["env", "-i"]
+    for key in allowed:
+        argv.append(f"{key}={base[key]}")
+    argv.extend([
+        "bash", str(SANDBOX), str(seat), str(cfg), "--",
+        "bash", "-c", 'printf "%s\\n" "$USER"',
+    ])
+    got = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    combined = got.stdout + got.stderr
+    assert "USER: unbound variable" not in combined, combined
+    assert got.returncode == 0, combined
+    assert got.stdout.strip() != ""
+
+
 def test_stop_server_tears_down_when_the_clear_fails(tmp_path):
     """A refused clear still stops the owned server, and the flag is set after that stop."""
     bin_ = _tools(tmp_path)
