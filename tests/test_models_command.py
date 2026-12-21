@@ -539,7 +539,7 @@ def test_unprofiled_skips_tokenizer_dirs_sidecars_and_duplicate_copies(tmp_path)
 
     shared = "shared-weight.gguf"
     (models / shared).write_bytes(b"work")
-    (store / shared).write_bytes(b"store")
+    (store / shared).write_bytes(b"work")
     (store / "store-only.gguf").write_bytes(b"only")
 
     strata_file = models / "packed.strata.json"
@@ -569,6 +569,52 @@ def test_unprofiled_skips_tokenizer_dirs_sidecars_and_duplicate_copies(tmp_path)
     assert "--engine strata --model " + str(strata_dir) in " ".join(rows["bundle.strata"]["reasons"])
     assert "--engine vllm --model " + str(vllm) in " ".join(rows["hf-dir"]["reasons"])
     assert "--engine vllm --model " + str(nested) in " ".join(rows["weights-below"]["reasons"])
+
+
+def test_profiled_working_copy_hides_the_identical_store_copy(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    blob = b"profiled-weight"
+    (models / WEIGHT).write_bytes(blob)
+    (store / WEIGHT).write_bytes(blob)
+    _mapped, done = _rows(env)
+    body = json.loads(done.stdout)
+    assert all(row.get("path") != str(store / WEIGHT) for row in body["rows"])
+    qualify = [
+        row for row in body["rows"]
+        if row.get("name") == WEIGHT and row.get("state") == "qualify only"
+    ]
+    assert qualify == []
+
+
+def test_unprofiled_store_copy_is_listed_once_from_the_working_directory(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "plain-weight.gguf"
+    blob = b"same-bytes"
+    (models / name).write_bytes(blob)
+    (store / name).write_bytes(blob)
+    _mapped, done = _rows(env)
+    found = [row for row in json.loads(done.stdout)["rows"] if row["name"] == name]
+    assert len(found) == 1
+    assert found[0]["path"] == str(models / name)
+    assert found[0]["state"] == "qualify only"
+
+
+def test_distinct_weights_that_share_a_basename_both_stay_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    org_a = models / "orgA"
+    org_b = models / "orgB"
+    org_a.mkdir()
+    org_b.mkdir()
+    (org_a / "model.gguf").write_bytes(b"aaa")
+    (org_b / "model.gguf").write_bytes(b"bbbb")
+    (models / "sized.gguf").write_bytes(b"work-copy")
+    (store / "sized.gguf").write_bytes(b"store-copy-longer")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(org_a / "model.gguf") in paths
+    assert str(org_b / "model.gguf") in paths
+    assert str(models / "sized.gguf") in paths
+    assert str(store / "sized.gguf") in paths
 
 
 def test_a_private_registry_is_announced_by_base_name(tmp_path):

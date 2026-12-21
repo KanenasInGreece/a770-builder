@@ -4,9 +4,9 @@
 
 - A CPU or CPU_Mapped model buffer counts as host memory, so a mapped load keeps the GPU model buffer as the device figure.
 - The server uses load mode none only when the caller did not pass one.
-- A speed bench forwards the row's MoE, tensor, load, and lazy flags, and it does not add a second load mode.
+- A speed bench forwards the row's MoE, tensor, load, and lazy flags, and it does not add a second load mode. Comma-separated or repeated tensor placements become one semicolon-separated `-ot` value.
 - `models` skips a directory that only holds a tokenizer, and it skips mmproj and mtp GGUF sidecars.
-- A weight stored in both the working directory and the storage directory is listed once, from the working directory.
+- An identical storage copy is omitted when the working directory already has that name and size. A different size, or two different files with the same name in the working directory, both stay listed.
 - The qualify hint names vllm, strata, or llama.cpp from the weight itself.
 
 ## 0.7.2

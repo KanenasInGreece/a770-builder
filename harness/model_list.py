@@ -806,21 +806,79 @@ def _is_auxiliary_gguf(path: str) -> bool:
     return base.endswith(".gguf") and (base.startswith("mmproj-") or base.startswith("mtp-"))
 
 
+def _path_signature(path: str):
+    """Size metadata that tells two same-named weights apart. No file is hashed."""
+    try:
+        if os.path.isfile(path):
+            return ("file", os.path.getsize(path))
+        if os.path.isdir(path):
+            items = []
+            for entry in os.scandir(path):
+                if entry.is_file(follow_symlinks=False):
+                    items.append((entry.name, os.path.getsize(entry.path)))
+            return ("dir", tuple(sorted(items)))
+    except OSError:
+        return None
+    return None
+
+
+def _working_roots(models: str | None) -> list[str]:
+    roots: list[str] = []
+    seen: set[str] = set()
+    for part in (models or "").split(os.pathsep):
+        if not part or not os.path.isdir(part):
+            continue
+        real = os.path.realpath(part)
+        if real in seen:
+            continue
+        seen.add(real)
+        roots.append(real)
+    return roots
+
+
+def _under_working(path: str, roots: list[str]) -> bool:
+    real = os.path.realpath(path)
+    return any(real == root or real.startswith(root + os.sep) for root in roots)
+
+
+def _weight_identity(path: str) -> tuple[str, object] | None:
+    signature = _path_signature(path)
+    if signature is None:
+        return None
+    return (os.path.basename(path.rstrip(os.sep)), signature)
+
+
 def _unprofiled(rows: dict, env: dict) -> list[dict]:
     used = _used_paths(rows, env)
+    models = env.get("A770B_MODELS")
+    roots = _working_roots(models)
+    working_identities: set[tuple[str, object]] = set()
+    for used_path in used:
+        if not _under_working(used_path, roots):
+            continue
+        identity = _weight_identity(used_path)
+        if identity is not None:
+            working_identities.add(identity)
     listed = []
-    seen_names: set[str] = set()
-    for path in model_resolve.scan_configured(
-        env.get("A770B_MODELS"), env.get("A770B_MODEL_STORE")
-    ):
+    seen_store_identities: set[tuple[str, object]] = set()
+    for path in model_resolve.scan_configured(models, env.get("A770B_MODEL_STORE")):
+        in_working = _under_working(path, roots)
+        identity = _weight_identity(path)
+        if in_working and identity is not None:
+            working_identities.add(identity)
+        if not in_working and identity is not None and _path_used(path, used):
+            seen_store_identities.add(identity)
         if _path_used(path, used):
             continue
         if _is_auxiliary_gguf(path) or _is_tokenizer_only(path):
             continue
-        name = os.path.basename(path.rstrip(os.sep))
-        if name in seen_names:
+        if not in_working and identity is not None and (
+            identity in working_identities or identity in seen_store_identities
+        ):
             continue
-        seen_names.add(name)
+        if not in_working and identity is not None:
+            seen_store_identities.add(identity)
+        name = os.path.basename(path.rstrip(os.sep))
         row = _row(
             name,
             "qualify only",

@@ -58,21 +58,55 @@ _forward_bench_extra() {
 import shlex, sys
 flags = {
     "-ncmoe", "--n-cpu-moe",
-    "-ot", "--override-tensor",
     "-lm", "--load-mode",
     "-lzm", "--lazy-mode",
 }
+ot_flags = {"-ot", "--override-tensor"}
 try:
     parts = shlex.split(sys.argv[1])
 except ValueError:
     parts = sys.argv[1].split()
+
+def ot_pieces(raw):
+    found = []
+    current = []
+    for ch in raw:
+        if ch == "," or ch == ";":
+            item = "".join(current).strip()
+            if item:
+                found.append(item)
+            current = []
+        else:
+            current.append(ch)
+    item = "".join(current).strip()
+    if item:
+        found.append(item)
+    return found
+
 out = []
+ot_at = None
+ot_items = []
 i = 0
 n = len(parts)
 while i < n:
     token = parts[i]
     name, sep, value = token.partition("=")
-    if name in flags:
+    if name in ot_flags:
+        if sep:
+            raw = value
+        elif i + 1 < n and not parts[i + 1].startswith("-"):
+            raw = parts[i + 1]
+            i += 1
+        else:
+            raw = ""
+        got = ot_pieces(raw)
+        if got:
+            if ot_at is None:
+                ot_at = len(out)
+                out.append("-ot")
+                out.append("")
+            ot_items.extend(got)
+    elif name in flags:
         if sep:
             out.append(name)
             out.append(value)
@@ -83,6 +117,8 @@ while i < n:
         else:
             out.append(name)
     i += 1
+if ot_at is not None:
+    out[ot_at + 1] = ";".join(ot_items)
 if out:
     sys.stdout.buffer.write(b"\0".join(item.encode() for item in out) + b"\0")
 ' "$1"

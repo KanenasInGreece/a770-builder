@@ -11,6 +11,7 @@ one-shot /app/llama-bench in the same image.
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -539,6 +540,65 @@ def test_bench_speed_dry_run_forwards_llama_bench_extra_without_a_second_load_mo
     assert plain.returncode == 0, plain.stdout + plain.stderr
     assert "--load-mode" in plain.stdout and "none" in plain.stdout
     assert plain.stdout.count("--load-mode") == 1
+
+
+def _bench_ot_values(text: str) -> list[str]:
+    words = shlex.split(text)
+    values = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "-ot" and index + 1 < len(words):
+            values.append(words[index + 1])
+            index += 2
+            continue
+        if word.startswith("-ot="):
+            values.append(word.split("=", 1)[1])
+        index += 1
+    return values
+
+
+def test_bench_speed_dry_run_merges_override_tensor_lists_with_semicolons(tmp_path):
+    registry = json.loads((ROOT / "config" / "registry" / "a770.display.json").read_text(encoding="utf-8"))
+    qwen = "qwen35-9b-q4km-vulkan"
+    reg_path = tmp_path / "profiles.json"
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / registry["profiles"][qwen]["model"]).write_bytes(b"q")
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(
+        tmp_path, bin_,
+        HOME=str(tmp_path / "home"),
+        XDG_CONFIG_HOME=str(tmp_path / "xdg"),
+        A770B_CARD="a770",
+        A770B_CARD_MODE="display",
+        A770B_MODELS=str(models),
+        A770B_PROFILES_FILE=str(reg_path),
+        A770B_VK_DEVICE_SELECT="8086:56a0!",
+        A770B_LLAMA_IMAGE="example.invalid/llama:test",
+    )
+    (tmp_path / "home").mkdir()
+    (tmp_path / "xdg").mkdir()
+
+    base_extra = registry["profiles"][qwen]["extra"]
+
+    def dry_run(extra: str) -> str:
+        registry["profiles"][qwen]["extra"] = base_extra + extra
+        reg_path.write_text(json.dumps(registry), encoding="utf-8")
+        done = subprocess.run(
+            ["bash", str(ROOT / "harness" / "bench_speed.sh"), qwen, "--dry-run"],
+            cwd=ROOT, env=env, capture_output=True, text=True,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout
+
+    comma = dry_run(" -ncmoe 12 -ot a=CPU,b=CPU --load-mode mmap")
+    assert _bench_ot_values(comma) == ["a=CPU;b=CPU"]
+    assert "--load-mode none" not in comma
+    assert "-ncmoe" in comma
+
+    repeated = dry_run(" -ot a=CPU -ot b=CPU")
+    assert _bench_ot_values(repeated) == ["a=CPU;b=CPU"]
 
 
 def test_plan_carries_metrics_and_verbosity_4_on_vulkan_and_sycl_never_on_vllm(tmp_path):
