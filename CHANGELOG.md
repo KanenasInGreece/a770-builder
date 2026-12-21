@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.7.2
 
 **Storage-aware diagnostics, measured windows and speeds, and first-use fixes.** This release makes `models`, `report`, and `doctor` name where weights are stored. `models` adds each profiled row's measured window and speed when those figures exist. `status --repo` checks whether the seat `HEAD` matches the named repository. The caller checklist now says what to gather and to ask once before dispatch. Prompt token counts work with tokenizers 1.0 and with older tokenizers. A stripped environment can run a sandbox command when `USER` is unset, and when no envelope or backend is named and `compose/a770-vulkan.env` is absent, `doctor` checks the configured sibling compose envelopes.
