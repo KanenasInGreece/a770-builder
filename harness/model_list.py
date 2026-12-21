@@ -807,6 +807,7 @@ def _is_auxiliary_gguf(path: str) -> bool:
 
 
 _SIGNATURE_DEPTH = 8
+_SIGNATURE_MAX_DIRS = 256
 
 
 def _path_signature(path: str):
@@ -835,26 +836,36 @@ def _path_signature(path: str):
 def _directory_sizes(path: str) -> list[tuple[str, int]]:
     """Relative file names and sizes under path, following links. Raises OSError."""
     items: list[tuple[str, int]] = []
-    visited: set[str] = set()
+    in_stack: set[str] = set()
+    dirs_visited = 0
 
     def walk(directory: str, depth: int) -> None:
+        nonlocal dirs_visited
         real = os.path.realpath(directory)
-        if real in visited:
-            return
-        visited.add(real)
+        if real in in_stack:
+            raise OSError(directory)
+        dirs_visited += 1
+        if dirs_visited > _SIGNATURE_MAX_DIRS:
+            raise OSError(directory)
         if depth > _SIGNATURE_DEPTH:
             raise OSError(directory)
-        for entry in os.scandir(directory):
-            if entry.name.startswith("."):
-                continue
-            if entry.is_symlink() and not os.path.exists(entry.path):
-                raise OSError(entry.path)
-            if entry.is_dir(follow_symlinks=True):
-                walk(entry.path, depth + 1)
-                continue
-            if entry.is_file(follow_symlinks=True):
-                relative = os.path.relpath(entry.path, path).replace(os.sep, "/")
-                items.append((relative, os.path.getsize(entry.path)))
+        in_stack.add(real)
+        try:
+            with os.scandir(directory) as it:
+                ordered = sorted(it, key=lambda e: e.name)
+            for entry in ordered:
+                if entry.name.startswith("."):
+                    continue
+                if entry.is_symlink() and not os.path.exists(entry.path):
+                    raise OSError(entry.path)
+                if entry.is_dir(follow_symlinks=True):
+                    walk(entry.path, depth + 1)
+                    continue
+                if entry.is_file(follow_symlinks=True):
+                    relative = os.path.relpath(entry.path, path).replace(os.sep, "/")
+                    items.append((relative, os.path.getsize(entry.path)))
+        finally:
+            in_stack.remove(real)
 
     walk(path, 0)
     return items

@@ -645,6 +645,56 @@ def test_a_different_symlinked_weight_keeps_the_store_directory_listed(tmp_path)
     assert str(store / name) in paths
 
 
+def test_aliased_sibling_directory_symlinks_keep_both_directories_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "w"
+    shared = tmp_path / "shared"
+    empty_dir = tmp_path / "empty_dir"
+    shared.mkdir()
+    empty_dir.mkdir()
+    (shared / "model.safetensors").write_bytes(b"weights")
+    models_dir = models / name
+    store_dir = store / name
+    models_dir.mkdir()
+    store_dir.mkdir()
+    for directory in (models_dir, store_dir):
+        (directory / "config.json").write_text("{}\n", encoding="utf-8")
+    (models_dir / "a").symlink_to(shared)
+    (models_dir / "b").symlink_to(shared)
+    (store_dir / "a").symlink_to(shared)
+    (store_dir / "b").symlink_to(empty_dir)
+    import sys
+    sys.path.insert(0, str(ROOT / "harness"))
+    import model_list
+    assert model_list._path_signature(str(models_dir)) == (
+        "dir",
+        (("a/model.safetensors", 7), ("b/model.safetensors", 7), ("config.json", 3)),
+    )
+    assert model_list._path_signature(str(store_dir)) == (
+        "dir",
+        (("a/model.safetensors", 7), ("config.json", 3)),
+    )
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models_dir) in paths
+    assert str(store_dir) in paths
+
+
+def test_symlink_cycle_fails_open_and_keeps_store_directory_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "w"
+    for root in (models, store):
+        directory = root / name
+        directory.mkdir()
+        (directory / "config.json").write_text("{}\n", encoding="utf-8")
+        (directory / "model.safetensors").write_bytes(b"weights")
+    (models / name / "loop").symlink_to("..")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / name) in paths
+    assert str(store / name) in paths
+
+
 def test_a_partial_shard_set_does_not_hide_the_complete_store_set(tmp_path):
     env, models, store, _data = _layout(tmp_path)
     first = "weight-00001-of-00002.gguf"

@@ -601,6 +601,42 @@ def test_bench_speed_dry_run_merges_override_tensor_lists_with_semicolons(tmp_pa
     assert _bench_ot_values(repeated) == ["a=CPU;b=CPU"]
 
 
+def test_bench_speed_dry_run_preserves_override_tensor_brace_quantifiers(tmp_path):
+    registry = json.loads((ROOT / "config" / "registry" / "a770.display.json").read_text(encoding="utf-8"))
+    qwen = "qwen35-9b-q4km-vulkan"
+    registry["profiles"][qwen]["extra"] += (
+        r" -ot 'blk\.[0-9]{1,2}\.ffn_exps=CPU,per_layer_token_embd=CPU'"
+    )
+    reg_path = tmp_path / "profiles.json"
+    reg_path.write_text(json.dumps(registry), encoding="utf-8")
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / registry["profiles"][qwen]["model"]).write_bytes(b"q")
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(
+        tmp_path, bin_,
+        HOME=str(tmp_path / "home"),
+        XDG_CONFIG_HOME=str(tmp_path / "xdg"),
+        A770B_CARD="a770",
+        A770B_CARD_MODE="display",
+        A770B_MODELS=str(models),
+        A770B_PROFILES_FILE=str(reg_path),
+        A770B_VK_DEVICE_SELECT="8086:56a0!",
+        A770B_LLAMA_IMAGE="example.invalid/llama:test",
+    )
+    (tmp_path / "home").mkdir()
+    (tmp_path / "xdg").mkdir()
+
+    done = subprocess.run(
+        ["bash", str(ROOT / "harness" / "bench_speed.sh"), qwen, "--dry-run"],
+        cwd=ROOT, env=env, capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _bench_ot_values(done.stdout) == [
+        r"blk\.[0-9]{1,2}\.ffn_exps=CPU;per_layer_token_embd=CPU"
+    ]
+
+
 def test_plan_carries_metrics_and_verbosity_4_on_vulkan_and_sycl_never_on_vllm(tmp_path):
     # C11-W2: --metrics -lv 4 feeds the stage-counter diff and the engine-evidence log parse; both llama.cpp
     # backends this harness serves carry it, and it must never leak into the vLLM argv (a different function,

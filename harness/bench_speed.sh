@@ -70,14 +70,34 @@ except ValueError:
 def ot_pieces(raw):
     found = []
     current = []
+    escaped = False
+    in_class = False
+    brace_depth = 0
     for ch in raw:
-        if ch == "," or ch == ";":
-            item = "".join(current).strip()
-            if item:
-                found.append(item)
-            current = []
-        else:
+        if escaped:
             current.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            current.append(ch)
+            escaped = True
+            continue
+        if not in_class:
+            if ch == "[":
+                in_class = True
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+            elif brace_depth == 0 and ch in (",", ";"):
+                item = "".join(current).strip()
+                if item:
+                    found.append(item)
+                current = []
+                continue
+        elif ch == "]":
+            in_class = False
+        current.append(ch)
     item = "".join(current).strip()
     if item:
         found.append(item)
