@@ -321,6 +321,27 @@ def test_llamacpp_sycl_lv4_fixture():
     assert not any(line.split(" ", 1)[0][0].isdigit() for line in parsed["kernel_lines"])
 
 
+def test_llamacpp_cpu_mapped_buffers_stay_host_and_leave_the_device_buffer():
+    """A mmap load prints CPU_Mapped model buffers before the device buffer. Those lines are host
+    memory. The device model buffer is the first buffer that is not CPU, CPU_*, or *_Host."""
+    sample = """
+load_tensors:   CPU_Mapped model buffer size =   333.44 MiB
+load_tensors:        SYCL0 model buffer size = 21657.78 MiB
+load_tensors:   CPU_Mapped model buffer size = 10986.57 MiB
+llama_context:  SYCL_Host  output buffer size =     0.95 MiB
+sched_reserve:  SYCL_Host compute buffer size =    55.89 MiB
+"""
+    parsed = parse_llamacpp_log(sample)
+    assert parsed["model_buffer_mib"] == 21657.78
+    assert parsed["host_buffers"] == [
+        {"name": "CPU_Mapped model", "mib": 333.44},
+        {"name": "CPU_Mapped model", "mib": 10986.57},
+        {"name": "SYCL_Host output", "mib": 0.95},
+        {"name": "SYCL_Host compute", "mib": 55.89},
+    ]
+    assert parsed["host_buffers_mib"] == 11376.85
+
+
 def test_llamacpp_sampler_params_block_when_a_request_was_served():
     """The real fixture above never serves a request, so it has no "sampler params:" block to assert against —
     this drives that block synthetically (llama.cpp's own multi-line indented format) to prove the five sampling

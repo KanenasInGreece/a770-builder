@@ -343,11 +343,24 @@ def _engine_next(reasons: list[str], recipe: str, has_build: bool, _backend: str
     return "Next: local-build.sh report"
 
 
+def _engine_from_candidate(path: str) -> str:
+    """Engine for a weight no profile names. A strata file or directory is strata.
+    Any other directory is vllm. A GGUF file is llama.cpp."""
+    if not path:
+        return "llama.cpp"
+    base = os.path.basename(path.rstrip(os.sep)).lower()
+    if base.endswith(".strata.json") or base.endswith(".strata"):
+        return "strata"
+    if os.path.isdir(path):
+        return "vllm"
+    return "llama.cpp"
+
+
 def _next_command(state: str, name: str, prof: dict, recipe: str, model: str, sit=None,
                   blocked: list[str] | None = None, resolved: dict | None = None,
                   profiles_file: str = "") -> str:
     """The command that moves this state. Every state names one."""
-    engine = engine_check._engine_of(prof) if prof else "llama.cpp"
+    engine = engine_check._engine_of(prof) if prof else _engine_from_candidate(model)
     if engine not in LISTED_ENGINES:
         engine = "llama.cpp"
     if state == "needs engine":
@@ -734,15 +747,80 @@ def _used_paths(rows: dict, env: dict) -> set[str]:
     return used
 
 
+_TOKENIZER_NAMES = {"tokenizer.json", "tokenizer_config.json"}
+_WEIGHT_WALK_DEPTH = 2
+
+
+def _is_weight_filename(name: str) -> bool:
+    lower = name.lower()
+    if lower.endswith(".strata.json"):
+        return True
+    return lower.endswith((".safetensors", ".bin", ".pt", ".gguf", ".strata", ".index.json"))
+
+
+def _dir_markers(directory: str, depth: int = 0) -> tuple[bool, bool]:
+    """(has tokenizer file, has weight file). Direct entries are checked before children."""
+    has_tokenizer = False
+    has_weight = False
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return False, False
+    children = []
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            continue
+        if is_dir:
+            children.append(entry.path)
+            continue
+        if entry.name in _TOKENIZER_NAMES:
+            has_tokenizer = True
+        elif _is_weight_filename(entry.name):
+            has_weight = True
+        if has_tokenizer and has_weight:
+            return True, True
+    if has_weight or depth >= _WEIGHT_WALK_DEPTH:
+        return has_tokenizer, has_weight
+    for child in children:
+        child_tokenizer, child_weight = _dir_markers(child, depth + 1)
+        has_tokenizer = has_tokenizer or child_tokenizer
+        has_weight = has_weight or child_weight
+        if has_tokenizer and has_weight:
+            return True, True
+    return has_tokenizer, has_weight
+
+
+def _is_tokenizer_only(path: str) -> bool:
+    if not os.path.isdir(path):
+        return False
+    has_tokenizer, has_weight = _dir_markers(path)
+    return has_tokenizer and not has_weight
+
+
+def _is_auxiliary_gguf(path: str) -> bool:
+    base = os.path.basename(path).lower()
+    return base.endswith(".gguf") and (base.startswith("mmproj-") or base.startswith("mtp-"))
+
+
 def _unprofiled(rows: dict, env: dict) -> list[dict]:
     used = _used_paths(rows, env)
     listed = []
+    seen_names: set[str] = set()
     for path in model_resolve.scan_configured(
         env.get("A770B_MODELS"), env.get("A770B_MODEL_STORE")
     ):
         if _path_used(path, used):
             continue
+        if _is_auxiliary_gguf(path) or _is_tokenizer_only(path):
+            continue
         name = os.path.basename(path.rstrip(os.sep))
+        if name in seen_names:
+            continue
+        seen_names.add(name)
         row = _row(
             name,
             "qualify only",

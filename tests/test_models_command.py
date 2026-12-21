@@ -513,6 +513,62 @@ def test_unprofiled_weights_are_qualify_only(tmp_path):
     assert "no profile names this weight" in text
     assert "qualify start" in text
     assert str(weight) in text
+    assert "--engine llama.cpp" in text
+
+
+def test_unprofiled_skips_tokenizer_dirs_sidecars_and_duplicate_copies(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    tokenizer = models / "tokenizer-only"
+    tokenizer.mkdir()
+    (tokenizer / "config.json").write_text("{}\n", encoding="utf-8")
+    (tokenizer / "tokenizer.json").write_text("{}\n", encoding="utf-8")
+    config_only = models / "tokenizer-config-only"
+    config_only.mkdir()
+    (config_only / "config.json").write_text("{}\n", encoding="utf-8")
+    (config_only / "tokenizer_config.json").write_text("{}\n", encoding="utf-8")
+
+    nested = models / "weights-below"
+    (nested / "inner").mkdir(parents=True)
+    (nested / "config.json").write_text("{}\n", encoding="utf-8")
+    (nested / "tokenizer.json").write_text("{}\n", encoding="utf-8")
+    (nested / "inner" / "model.safetensors").write_bytes(b"w")
+
+    (models / "mmproj-vision.gguf").write_bytes(b"mm")
+    (models / "mtp-draft.gguf").write_bytes(b"mtp")
+    (models / "MTP-upper.gguf").write_bytes(b"MTP")
+
+    shared = "shared-weight.gguf"
+    (models / shared).write_bytes(b"work")
+    (store / shared).write_bytes(b"store")
+    (store / "store-only.gguf").write_bytes(b"only")
+
+    strata_file = models / "packed.strata.json"
+    strata_file.write_text("{}\n", encoding="utf-8")
+    strata_dir = models / "bundle.strata"
+    strata_dir.mkdir()
+    (strata_dir / "model.safetensors").write_bytes(b"s")
+    vllm = models / "hf-dir"
+    vllm.mkdir()
+    (vllm / "config.json").write_text("{}\n", encoding="utf-8")
+    (vllm / "model.safetensors").write_bytes(b"s")
+
+    rows, done = _rows(env)
+    names = [row["name"] for row in json.loads(done.stdout)["rows"]]
+    assert "tokenizer-only" not in names
+    assert "tokenizer-config-only" not in names
+    assert "mmproj-vision.gguf" not in names
+    assert "mtp-draft.gguf" not in names
+    assert "MTP-upper.gguf" not in names
+    assert names.count(shared) == 1
+    assert rows[shared]["path"] == str(models / shared)
+    assert rows["store-only.gguf"]["path"] == str(store / "store-only.gguf")
+    assert rows["weights-below"]["path"] == str(nested)
+    assert "--engine llama.cpp --model " + str(models / shared) in " ".join(rows[shared]["reasons"])
+    assert "--engine llama.cpp --model " + str(store / "store-only.gguf") in " ".join(rows["store-only.gguf"]["reasons"])
+    assert "--engine strata --model " + str(strata_file) in " ".join(rows["packed.strata.json"]["reasons"])
+    assert "--engine strata --model " + str(strata_dir) in " ".join(rows["bundle.strata"]["reasons"])
+    assert "--engine vllm --model " + str(vllm) in " ".join(rows["hf-dir"]["reasons"])
+    assert "--engine vllm --model " + str(nested) in " ".join(rows["weights-below"]["reasons"])
 
 
 def test_a_private_registry_is_announced_by_base_name(tmp_path):

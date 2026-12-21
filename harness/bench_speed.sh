@@ -51,19 +51,84 @@ else
 fi
 MODEL=$A770B_RESOLVED_MODEL
 
-# a MoE row's --n-cpu-moe N lives in its own `extra` string (the same one serve_compose.sh appends verbatim)
-NCMOE=""
-if [[ "$CARD_EXTRA" =~ (^|[[:space:]])(-ncmoe|--n-cpu-moe)[[:space:]]+([0-9]+) ]]; then NCMOE="${BASH_REMATCH[3]}"; fi
+# llama-bench accepts a few of the row's extra flags. The server still receives the whole extra string.
+# Both `--flag value` and `--flag=value` are forwarded. --load-mode none is added only when extra has none.
+_forward_bench_extra() {
+  python3 -c '
+import shlex, sys
+flags = {
+    "-ncmoe", "--n-cpu-moe",
+    "-ot", "--override-tensor",
+    "-lm", "--load-mode",
+    "-lzm", "--lazy-mode",
+}
+try:
+    parts = shlex.split(sys.argv[1])
+except ValueError:
+    parts = sys.argv[1].split()
+out = []
+i = 0
+n = len(parts)
+while i < n:
+    token = parts[i]
+    name, sep, value = token.partition("=")
+    if name in flags:
+        if sep:
+            out.append(name)
+            out.append(value)
+        elif i + 1 < n and not parts[i + 1].startswith("-"):
+            out.append(name)
+            out.append(parts[i + 1])
+            i += 1
+        else:
+            out.append(name)
+    i += 1
+if out:
+    sys.stdout.buffer.write(b"\0".join(item.encode() for item in out) + b"\0")
+' "$1"
+}
+FORWARDED=()
+while IFS= read -r -d '' _fwd; do
+  FORWARDED+=("$_fwd")
+done < <(_forward_bench_extra "$CARD_EXTRA")
+_bench_has_load=0
+for _fwd in "${FORWARDED[@]}"; do
+  case "$_fwd" in
+    -lm|--load-mode) _bench_has_load=1 ;;
+  esac
+done
 
 # the flags shared by both placements; only the model path and the runner differ
-COMMON=(-ngl 99 -fa "$FA" -ctk "$KV" -ctv "$KV_V" -b "$A770B_BATCH" -ub "$A770B_UBATCH" \
-      --load-mode none -p "$PROMPT" -n "$GEN" -d "$DEPTHS" -r "$REPS" -o json)
-[ -n "$NCMOE" ] && COMMON+=(--n-cpu-moe "$NCMOE")
+COMMON=(-ngl 99 -fa "$FA" -ctk "$KV" -ctv "$KV_V" -b "$A770B_BATCH" -ub "$A770B_UBATCH")
+if [ "$_bench_has_load" -eq 0 ]; then
+  COMMON+=(--load-mode none)
+fi
+COMMON+=(-p "$PROMPT" -n "$GEN" -d "$DEPTHS" -r "$REPS" -o json)
+if [ "${#FORWARDED[@]}" -gt 0 ]; then
+  COMMON+=("${FORWARDED[@]}")
+fi
+
+# Paths are single-quoted. A plain number or word stays bare, so a comma in -d 0,8192,32768 is not escaped.
+sq(){ printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+_shell_word() {
+  case "$1" in
+    ""|*[!A-Za-z0-9_.,:=/+@%-]*) sq "$1" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+_shell_join() {
+  local _acc="" _one
+  for _one in "$@"; do
+    [ -n "$_acc" ] && _acc="$_acc "
+    _acc="$_acc$(_shell_word "$_one")"
+  done
+  printf '%s' "$_acc"
+}
 
 if [ "$A770B_SERVE" = compose ]; then
   # the same argv, run as a one-shot in the full-vulkan image; the model is the prepared in-container path
   ARGS=(-m "$A770B_MODEL_IN_CONTAINER" "${COMMON[@]}")
-  CMD_DISPLAY="bash $A770B_SERVE_SCRIPT bench -- -m $A770B_MODEL_IN_CONTAINER ${COMMON[*]}   (llama-bench one-shot in the $A770B_COMPOSE_PROJECT container; the server must be down)"
+  CMD_DISPLAY="bash $(sq "$A770B_SERVE_SCRIPT") bench -- -m $(sq "$A770B_MODEL_IN_CONTAINER") $(_shell_join "${COMMON[@]}")   (llama-bench one-shot in the $A770B_COMPOSE_PROJECT container; the server must be down)"
   if [ "$DRY_RUN" = 1 ]; then
     A770B_IMAGE_OPTIONS="$IMAGE_OPTIONS" A770B_SERVED_BACKEND="${BACKEND:-vulkan}" \
       bash "$A770B_SERVE_SCRIPT" bench --host-model "$MODEL" --dry-run -- "${ARGS[@]}"
@@ -80,12 +145,8 @@ if [ "$A770B_SERVE" = compose ]; then
 else
   BENCH_BIN="${A770B_LLAMA_BENCH:-$(dirname "$A770B_LLAMA_BIN")/llama-bench}"
   ARGS=(-m "$MODEL" "${COMMON[@]}")
-  # printed and run identically, so the printed command is what a reader can actually reproduce. Only the two paths
-  # are quoted (single-quoted, shell-safe); every other argument is a plain number or word, never touched by %q's
-  # habit of backslash-escaping harmless characters (a comma in -d 0,8192,32768 included) into noise.
-  sq(){ printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-  CMD_DISPLAY="MESA_VK_DEVICE_SELECT=$A770B_VK_DEVICE_SELECT GGML_VK_DISABLE_COOPMAT=$GGML_VK_DISABLE_COOPMAT $(sq "$BENCH_BIN") -m $(sq "$MODEL") -ngl 99 -fa $FA -ctk $KV -ctv $KV_V -b $A770B_BATCH -ub $A770B_UBATCH --load-mode none -p $PROMPT -n $GEN -d $DEPTHS -r $REPS -o json"
-  [ -n "$NCMOE" ] && CMD_DISPLAY="$CMD_DISPLAY --n-cpu-moe $NCMOE"
+  # printed and run identically, so the printed command is what a reader can actually reproduce
+  CMD_DISPLAY="MESA_VK_DEVICE_SELECT=$A770B_VK_DEVICE_SELECT GGML_VK_DISABLE_COOPMAT=$GGML_VK_DISABLE_COOPMAT $(sq "$BENCH_BIN") -m $(sq "$MODEL") $(_shell_join "${COMMON[@]}")"
 
   if [ "$DRY_RUN" = 1 ]; then
     echo "$CMD_DISPLAY"
