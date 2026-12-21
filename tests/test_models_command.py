@@ -599,6 +599,78 @@ def test_unprofiled_store_copy_is_listed_once_from_the_working_directory(tmp_pat
     assert found[0]["state"] == "qualify only"
 
 
+def test_two_same_sized_store_copies_both_stay_listed(tmp_path):
+    env, _models, store, _data = _layout(tmp_path)
+    org_a = store / "orgA"
+    org_b = store / "orgB"
+    org_a.mkdir()
+    org_b.mkdir()
+    (org_a / "model.gguf").write_bytes(b"same")
+    (org_b / "model.gguf").write_bytes(b"same")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(org_a / "model.gguf") in paths
+    assert str(org_b / "model.gguf") in paths
+
+
+def test_a_different_nested_weight_keeps_the_store_directory_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "nested-weight"
+    for root, blob in ((models, b"aaa"), (store, b"bbbb")):
+        directory = root / name
+        (directory / "inner").mkdir(parents=True)
+        (directory / "config.json").write_text("{}\n", encoding="utf-8")
+        (directory / "inner" / "model.safetensors").write_bytes(blob)
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / name) in paths
+    assert str(store / name) in paths
+
+
+def test_a_different_symlinked_weight_keeps_the_store_directory_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "linked-weight"
+    models_blob = tmp_path / "models-blob"
+    store_blob = tmp_path / "store-blob"
+    models_blob.write_bytes(b"aaa")
+    store_blob.write_bytes(b"bbbb")
+    for root, blob in ((models, models_blob), (store, store_blob)):
+        directory = root / name
+        directory.mkdir()
+        (directory / "config.json").write_text("{}\n", encoding="utf-8")
+        (directory / "model.safetensors").symlink_to(blob)
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / name) in paths
+    assert str(store / name) in paths
+
+
+def test_a_partial_shard_set_does_not_hide_the_complete_store_set(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    first = "weight-00001-of-00002.gguf"
+    second = "weight-00002-of-00002.gguf"
+    (models / first).write_bytes(b"one")
+    (store / first).write_bytes(b"one")
+    (store / second).write_bytes(b"two")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / first) in paths
+    assert str(store / first) in paths
+
+
+def test_a_matching_shard_set_in_storage_is_omitted(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    first = "weight-00001-of-00002.gguf"
+    second = "weight-00002-of-00002.gguf"
+    for root in (models, store):
+        (root / first).write_bytes(b"one")
+        (root / second).write_bytes(b"two")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / first) in paths
+    assert str(store / first) not in paths
+
+
 def test_distinct_weights_that_share_a_basename_both_stay_listed(tmp_path):
     env, models, store, _data = _layout(tmp_path)
     org_a = models / "orgA"

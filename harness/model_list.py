@@ -806,20 +806,58 @@ def _is_auxiliary_gguf(path: str) -> bool:
     return base.endswith(".gguf") and (base.startswith("mmproj-") or base.startswith("mtp-"))
 
 
+_SIGNATURE_DEPTH = 8
+
+
 def _path_signature(path: str):
-    """Size metadata that tells two same-named weights apart. No file is hashed."""
+    """Size metadata that tells two same-named weights apart. No file is hashed.
+
+    None means a size could not be read. The caller then keeps the candidate.
+    """
     try:
         if os.path.isfile(path):
+            match = model_resolve.SHARD_RE.search(os.path.basename(path))
+            if match:
+                shards = model_resolve._shard_set(path)
+                return (
+                    "shards",
+                    int(match.group(2)),
+                    tuple((os.path.basename(item), os.path.getsize(item)) for item in shards),
+                )
             return ("file", os.path.getsize(path))
         if os.path.isdir(path):
-            items = []
-            for entry in os.scandir(path):
-                if entry.is_file(follow_symlinks=False):
-                    items.append((entry.name, os.path.getsize(entry.path)))
-            return ("dir", tuple(sorted(items)))
+            return ("dir", tuple(sorted(_directory_sizes(path))))
     except OSError:
         return None
     return None
+
+
+def _directory_sizes(path: str) -> list[tuple[str, int]]:
+    """Relative file names and sizes under path, following links. Raises OSError."""
+    items: list[tuple[str, int]] = []
+    visited: set[str] = set()
+
+    def walk(directory: str, depth: int) -> None:
+        real = os.path.realpath(directory)
+        if real in visited:
+            return
+        visited.add(real)
+        if depth > _SIGNATURE_DEPTH:
+            raise OSError(directory)
+        for entry in os.scandir(directory):
+            if entry.name.startswith("."):
+                continue
+            if entry.is_symlink() and not os.path.exists(entry.path):
+                raise OSError(entry.path)
+            if entry.is_dir(follow_symlinks=True):
+                walk(entry.path, depth + 1)
+                continue
+            if entry.is_file(follow_symlinks=True):
+                relative = os.path.relpath(entry.path, path).replace(os.sep, "/")
+                items.append((relative, os.path.getsize(entry.path)))
+
+    walk(path, 0)
+    return items
 
 
 def _working_roots(models: str | None) -> list[str]:
@@ -860,24 +898,17 @@ def _unprofiled(rows: dict, env: dict) -> list[dict]:
         if identity is not None:
             working_identities.add(identity)
     listed = []
-    seen_store_identities: set[tuple[str, object]] = set()
     for path in model_resolve.scan_configured(models, env.get("A770B_MODEL_STORE")):
         in_working = _under_working(path, roots)
         identity = _weight_identity(path)
         if in_working and identity is not None:
             working_identities.add(identity)
-        if not in_working and identity is not None and _path_used(path, used):
-            seen_store_identities.add(identity)
         if _path_used(path, used):
             continue
         if _is_auxiliary_gguf(path) or _is_tokenizer_only(path):
             continue
-        if not in_working and identity is not None and (
-            identity in working_identities or identity in seen_store_identities
-        ):
+        if not in_working and identity is not None and identity in working_identities:
             continue
-        if not in_working and identity is not None:
-            seen_store_identities.add(identity)
         name = os.path.basename(path.rstrip(os.sep))
         row = _row(
             name,
