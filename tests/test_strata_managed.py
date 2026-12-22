@@ -75,6 +75,10 @@ def test_source_inputs_accepts_only_audited_clean_checkouts(tmp_path, monkeypatc
     ["--native", "--engram"],
     ["--native", "--x", "--dspark", "/m/d.gguf"],
     ["--native", "dir\\hy4-flash-a.strata"],
+    ["--native", "/models/ling-3.2-air-foo.strata"],
+    ["--native", "/models/nemochonk-ultra.strata"],
+    ["--model", "/models/muse-glimmer-q4.gguf"],
+    ["--model", "/models/muse_glimmer.gguf"],
 ])
 def test_shape_model_is_refused_on_the_generic_engine(config, extra):
     doc = json.loads(config.read_text())
@@ -191,7 +195,20 @@ def test_measured_flash_next_args_are_accepted(config):
     }
 
 
-@pytest.mark.parametrize("arch", ["hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text"])
+@pytest.mark.parametrize("companion", [
+    "NemoChonk-Nano-95B-A7B-DMTP5.strata",
+    "NemoChonk-Nano-95B-A7B-Vision.strata",
+    "mtp-nemochonk.gguf",
+    "mmproj-nemochonk.gguf",
+])
+def test_nemochonk_companion_is_not_a_shape_model_swap(companion):
+    assert not managed.terminal_replaces_generic_engine("/engine/strata", ["--native", f"/models/{companion}"])
+
+
+@pytest.mark.parametrize("arch", [
+    "hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text",
+    "ling32", "nemochonk", "muse-glimmer",
+])
 def test_shape_engine_arch_is_refused(config, arch):
     doc = json.loads(config.read_text())
     doc["arch"] = arch

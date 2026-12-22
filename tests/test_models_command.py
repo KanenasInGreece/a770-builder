@@ -1718,8 +1718,16 @@ def test_models_suggests_strata_for_raw_and_prepared_dirs_and_vllm_for_hf(tmp_pa
     # An escaping pack symlink inside an HF dir must not misclassify it as strata.
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "native_experts.txt").write_text("0\n", encoding="utf-8")
+    outside_experts = outside / "native_experts.txt"
+    outside_experts.write_text("0\n", encoding="utf-8")
     (hf / "pack").symlink_to(outside)
+
+    # An escaping top-level native_experts.txt symlink must not misclassify an HF dir either.
+    hf_linked = models / "Foo-HF-Linked"
+    hf_linked.mkdir()
+    (hf_linked / "config.json").write_text("{}\n", encoding="utf-8")
+    (hf_linked / "model.safetensors").write_bytes(b"weights")
+    (hf_linked / "native_experts.txt").symlink_to(outside_experts)
 
     rows, _done = _rows(env)
     assert "Foo-PLE-Q4.gguf" not in rows
@@ -1731,5 +1739,6 @@ def test_models_suggests_strata_for_raw_and_prepared_dirs_and_vllm_for_hf(tmp_pa
         assert f"qualify start --engine strata --model {models / name}" in joined
         assert "--engine vllm" not in joined
 
-    hf_joined = "\n".join(rows["Foo-HF"]["reasons"])
-    assert f"qualify start --engine vllm --model {hf}" in hf_joined
+    for hf_dir in (hf, hf_linked):
+        hf_joined = "\n".join(rows[hf_dir.name]["reasons"])
+        assert f"qualify start --engine vllm --model {hf_dir}" in hf_joined

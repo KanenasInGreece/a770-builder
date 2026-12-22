@@ -90,10 +90,18 @@ def device_override(name):
 # except an element sitting in the value place of a bare flag. The terminal then reads the split list.
 _JOINED_ARG = re.compile(r"^(--[A-Za-z0-9][A-Za-z0-9-]*)(?:\s+|=)(\S.*)$")
 _BARE_FLAG = re.compile(r"^--[A-Za-z0-9][A-Za-z0-9-]*$")
-# Arch values that select a shape engine. hy4flash and inkling2_loop are the ARCH constants
-# (serve/hy4_kind.py, serve/inkling_kind.py, strata_control/inkling_family.py). The other two are the
-# remaining inkling names serve uses for that family (serve/server_parts/engines.py, http_api.py).
-SHAPE_ENGINE_ARCH = frozenset({"hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text"})
+# Arch values that select a shape engine. hy4flash, inkling2_loop, ling32, nemochonk, and muse-glimmer are
+# the ARCH constants in serve/*_kind.py. inkling2 and inkling2_loop_text are the remaining inkling names serve
+# uses for that family (serve/server_parts/engines.py, http_api.py).
+SHAPE_ENGINE_ARCH = frozenset({
+    "hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text",
+    "ling32", "nemochonk", "muse-glimmer",
+})
+_NEMOCHONK_COMPANIONS = frozenset({
+    "nemochonk-nano-95b-a7b-dmtp5.strata",
+    "nemochonk-nano-95b-a7b-vision.strata",
+})
+_MUSE_MODEL_RE = re.compile(r"muse[-_]glimmer(?:[-_.].*)?\.gguf$")
 
 
 def split_joined_args(args):
@@ -130,6 +138,16 @@ def terminal_replaces_generic_engine(exe, args):
         return False
     name = model.replace("\\", "/").rsplit("/", 1)[-1].lower()
     if (name.startswith("hy4-flash") and name.endswith(".strata")) or "--engram" in args:
+        return True
+    if name.startswith("ling-3.2-air") and name.endswith(".strata"):
+        return True
+    if (
+        "nemochonk" in name
+        and not name.startswith(("mtp-", "mmproj-"))
+        and name not in _NEMOCHONK_COMPANIONS
+    ):
+        return True
+    if _MUSE_MODEL_RE.fullmatch(name):
         return True
     return ("inkling" in name and name.endswith((".strata", ".gguf"))) or "--dspark" in args
 

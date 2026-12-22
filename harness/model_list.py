@@ -361,15 +361,17 @@ def _engine_from_candidate(path: str) -> str:
             for name in names
         ):
             return "strata"
-        if "native_experts.txt" in names:
-            return "strata"
-        if "pack" in names:
-            marker = os.path.join(path, "pack", "native_experts.txt")
-            if (
-                model_resolve._inside(os.path.realpath(path), os.path.realpath(marker))
-                and os.path.isfile(marker)
-            ):
-                return "strata"
+        if "native_experts.txt" in names or "pack" in names:
+            path_real = os.path.realpath(path)
+            for rel in (("native_experts.txt",), ("pack", "native_experts.txt")):
+                if rel[0] not in names:
+                    continue
+                marker = os.path.join(path, *rel)
+                if (
+                    model_resolve._inside(path_real, os.path.realpath(marker))
+                    and os.path.isfile(marker)
+                ):
+                    return "strata"
         return "vllm"
     return "llama.cpp"
 
