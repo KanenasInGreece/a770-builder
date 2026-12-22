@@ -1715,6 +1715,12 @@ def test_models_suggests_strata_for_raw_and_prepared_dirs_and_vllm_for_hf(tmp_pa
     (hf / "config.json").write_text("{}\n", encoding="utf-8")
     (hf / "model.safetensors").write_bytes(b"weights")
 
+    # An escaping pack symlink inside an HF dir must not misclassify it as strata.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "native_experts.txt").write_text("0\n", encoding="utf-8")
+    (hf / "pack").symlink_to(outside)
+
     rows, _done = _rows(env)
     assert "Foo-PLE-Q4.gguf" not in rows
     assert "Foo-main.gguf" not in rows

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
 import strata_managed as managed
 
 
-def test_managed_pin_is_only_the_v0223_terminal():
+def test_managed_pins_are_only_audited_terminals():
     source = (ROOT / "harness" / "strata_managed.py").read_text(encoding="utf-8")
     assert managed.PIN == "4560d03793482ef367294cfbd86a4df8d5679e72"
     assert managed.V0238_PIN == "91eb3c22e7e3986030e2304a5d6c77d7672c3494"
@@ -329,6 +329,13 @@ def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
     assert len(cache_only["other_pinned_lines"]) == 1
     assert cache_only["other_pinned_lines"][0]["kind"] == "q4s_page_cache"
     assert cache_only["other_pinned_lines"][0]["included_in_value_bytes"] is False
+
+    # MiB unit on q4s_page_cache is also parsed accurately.
+    mib_cache_line = "strata generate: Q4S experts mapped from /models/foo.pack (512 MiB, OS page cache)"
+    log.write_text(mib_cache_line + "\n", encoding="utf-8")
+    mib_cache = managed.observed_pinned_host_memory(log)
+    assert mib_cache["value_bytes"] == 0
+    assert mib_cache["other_pinned_lines"][0]["value_bytes"] == 512 * 1024 ** 2
 
     # An unrelated log returns None.
     log.write_text("unrelated startup output\n", encoding="utf-8")
@@ -816,6 +823,29 @@ def test_start_reuse_and_exact_stop_with_owned_fixture(config, launch, monkeypat
         assert managed.process_alive(state)
         managed.stop(state_path, state["id"])
         assert not managed.process_alive(state) and not state_path.exists()
+    finally:
+        managed.stop(state_path)
+
+
+def test_start_records_verified_commit_and_refuses_reuse_on_pin_switch(config, launch, monkeypatch):
+    terminal, state_path = launch
+    active_commit = managed.V0238_PIN
+    monkeypatch.setattr(managed, "source_inputs", managed._DEFAULT_SOURCE_INPUTS)
+    monkeypatch.setattr(
+        managed,
+        "_source_inputs_and_commit",
+        lambda: (terminal, Path(sys.executable), active_commit),
+    )
+    try:
+        state = managed.start(state_path, config, 32768, 5)
+        assert state["source_commit"] == managed.V0238_PIN
+        run_dir = Path(state["run"])
+        assert json.loads((run_dir / "launch.json").read_text())["source_commit"] == managed.V0238_PIN
+        assert json.loads((run_dir / "evidence.json").read_text())["source_commit"] == managed.V0238_PIN
+        assert managed.start(state_path, config, 32768, 5)["pid"] == state["pid"]
+        active_commit = managed.PIN
+        with pytest.raises(ValueError, match="different launch"):
+            managed.start(state_path, config, 32768, 5)
     finally:
         managed.stop(state_path)
 

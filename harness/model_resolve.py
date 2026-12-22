@@ -125,12 +125,16 @@ def working_dirs_present(models: str | None) -> bool:
 def _is_model_dir_from_names(
     path: str, name: str, names: list[str], root_real: str | None = None,
 ) -> bool:
-    if name.endswith(".strata") or "config.json" in names:
+    if name.lower().endswith(".strata") or "config.json" in names:
         return True
-    if any(item.endswith(".safetensors") or item.endswith(".strata") for item in names):
+    if any(item.endswith(".safetensors") or item.lower().endswith(".strata") for item in names):
         return True
     if "native_experts.txt" in names:
-        return True
+        marker = os.path.join(path, "native_experts.txt")
+        if (root_real is None or _inside(root_real, os.path.realpath(marker))) and os.path.isfile(marker):
+            return True
+    if "pack" not in names:
+        return False
     marker = os.path.join(path, "pack", "native_experts.txt")
     if root_real is not None and not _inside(root_real, os.path.realpath(marker)):
         return False
@@ -139,7 +143,7 @@ def _is_model_dir_from_names(
 
 def _is_model_dir(path: str, root_real: str | None = None) -> bool:
     name = os.path.basename(path.rstrip(os.sep))
-    if name.endswith(".strata"):
+    if name.lower().endswith(".strata"):
         return True
     try:
         names = os.listdir(path)

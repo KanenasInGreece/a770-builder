@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch and identify one Linux-owned Strata v0.2.23 text server."""
+"""Launch and identify one Linux-owned Strata v0.2.23 / v0.2.38 text server."""
 import argparse
 import ctypes as c
 import hashlib
@@ -97,7 +97,7 @@ SHAPE_ENGINE_ARCH = frozenset({"hy4flash", "inkling2_loop", "inkling2", "inkling
 
 
 def split_joined_args(args):
-    """Split joined engine arguments the way v0.2.23 serve does, without changing the caller's list."""
+    """Split joined engine arguments the way v0.2.23 serve does (enforced for v0.2.23 / v0.2.38 checkouts), without changing the caller's list."""
     out = []
     for item in args:
         match = _JOINED_ARG.match(item) if isinstance(item, str) else None
@@ -111,7 +111,7 @@ def split_joined_args(args):
 
 
 def terminal_replaces_generic_engine(exe, args):
-    """True when v0.2.23 would replace a generic strata executable with a shape engine.
+    """True when v0.2.23 would replace a generic strata executable with a shape engine (enforced for v0.2.23 / v0.2.38 checkouts).
 
     The decision matches ``_autocorrect_shape_config``: arguments already split as ``split_joined_args``
     splits them, the first ``--native`` or ``--model`` (a value that starts with ``--`` still counts),
@@ -255,7 +255,7 @@ def prepare_config(path):
             "STRATA_RUNTIME_", "XDG_")) for k in env):
         raise ValueError("prepared config cannot override the isolated runtime or card selection")
     doc["env"] = {**env, "ONEAPI_DEVICE_SELECTOR": selector}
-    return doc, {"engine": "strata", "source_commit": PIN, "engine_sha256": engine_sha,
+    return doc, {"engine": "strata", "source_commit": None, "engine_sha256": engine_sha,
                  "config_sha256": hashlib.sha256(raw).hexdigest(), "tokenizer_sha256": file_digest(tok / "tokenizer.json"),
                  "model_id": doc["model_name"], "selector": selector, "config": str(path), "draft_sha256": drafts,
                  "host_memory_settings": host_memory_settings(env, args)}
@@ -354,7 +354,7 @@ def require_selected_card(selector):
         raise ValueError(f"{selector} does not select the configured card ({card['pci']})")
 
 
-def source_inputs():
+def _source_inputs_and_commit():
     root = Path(os.environ["A770B_STRATA_ROOT"])
     python = Path(os.environ["A770B_STRATA_PYTHON"])
     if not root.is_absolute() or not python.is_absolute() or not os.access(python, os.X_OK):
@@ -366,7 +366,15 @@ def source_inputs():
     if commit not in AUDITED_PINS or changed or not (root / "terminal/serve/server.py").is_file():
         versions = ", ".join(AUDITED_PINS.values())
         raise ValueError(f"Strata terminal source must be a clean checkout of an audited release ({versions})")
-    return root / "terminal", python
+    return root / "terminal", python, commit
+
+
+def source_inputs():
+    terminal, python, _commit = _source_inputs_and_commit()
+    return terminal, python
+
+
+_DEFAULT_SOURCE_INPUTS = source_inputs
 
 
 def read_state(path):
@@ -500,7 +508,7 @@ _OTHER_PINNED_LINES = (
     ("file_expert_complement", re.compile(
         r"resident \d+(?:\.\d+)? GiB, pinned (?P<amount>\d+(?:\.\d+)?) GiB")),
     ("q4s_page_cache", re.compile(
-        r"Q4S experts mapped from .+?\((?P<amount>\d+(?:\.\d+)?) GiB, OS page cache")),
+        r"Q4S experts mapped from .+?\((?P<amount>\d+(?:\.\d+)?) (?P<unit>MiB|GiB), OS page cache")),
 )
 _PINNED_MIRROR_NOTE = (
     "The figure is the GGUF expert mirror only (mirrored_bytes). Those other lines are not added: "
@@ -886,7 +894,12 @@ def write_wait_result(record, mine, state):
 
 def start(path, config, ctx, timeout):
     doc, evidence = prepare_config(config)
-    terminal, python = source_inputs()
+    if source_inputs is _DEFAULT_SOURCE_INPUTS:
+        terminal, python, source_commit = _source_inputs_and_commit()
+    else:
+        terminal, python = source_inputs()
+        source_commit = None
+    evidence["source_commit"] = source_commit
     require_selected_card(evidence["selector"])
     if os.environ.get("A770B_HOST") != "127.0.0.1" or ctx < 1:
         raise ValueError("managed Strata requires numeric loopback and a positive context")
