@@ -356,17 +356,19 @@ def _engine_from_candidate(path: str) -> str:
             names = os.listdir(path)
         except OSError:
             names = []
-        if any(
-            name.lower().endswith(".strata") or name.lower().endswith(".strata.json")
+        markers = [
+            os.path.join(path, name)
             for name in names
-        ):
-            return "strata"
-        if "native_experts.txt" in names or "pack" in names:
+            if name.lower().endswith((".strata", ".strata.json"))
+        ]
+        if "native_experts.txt" in names:
+            markers.append(os.path.join(path, "native_experts.txt"))
+        if "pack" in names:
+            markers.append(os.path.join(path, "pack", "native_experts.txt"))
+        if markers:
+            # This helper receives no scan root, so bound marker checks within path_real.
             path_real = os.path.realpath(path)
-            for rel in (("native_experts.txt",), ("pack", "native_experts.txt")):
-                if rel[0] not in names:
-                    continue
-                marker = os.path.join(path, *rel)
+            for marker in markers:
                 if (
                     model_resolve._inside(path_real, os.path.realpath(marker))
                     and os.path.isfile(marker)

@@ -119,7 +119,7 @@ def split_joined_args(args):
 
 
 def terminal_replaces_generic_engine(exe, args):
-    """True when v0.2.23 would replace a generic strata executable with a shape engine (enforced for v0.2.23 / v0.2.38 checkouts).
+    """True when audited terminals (v0.2.23 / v0.2.38) would replace a generic strata executable with a shape engine.
 
     The decision matches ``_autocorrect_shape_config``: arguments already split as ``split_joined_args``
     splits them, the first ``--native`` or ``--model`` (a value that starts with ``--`` still counts),
