@@ -535,6 +535,8 @@ _MIRROR_LINE = re.compile(
     r"mirrored in pinned host memory \((?P<amount>\d+(?:\.\d+)?) GiB, \d+(?:\.\d+)? s\)")
 _MAPPED_HOST_LINE = re.compile(
     r"in mapped host memory \((?P<amount>\d+(?:\.\d+)?) (?P<unit>MiB|GiB), \d+(?:\.\d+)? s\)")
+_VRAM_EMBED_LINE = re.compile(
+    r"native embedding: (?:placed directly in VRAM|cannot pin, kept in VRAM instead) \((?P<amount>\d+) MiB in VRAM\)")
 _STREAM_EXPERTS_LINE = re.compile(r"experts streamed from the GGUF on demand")
 _EXPERT_ARENA_LINE = re.compile(
     r"strata generate: expert arena:|strata generate: loaded \d+(?:\.\d+)? GiB at \d+(?:\.\d+)? GiB/s")
@@ -558,6 +560,14 @@ _PAGE_CACHE_ONLY_NOTE = (
     "No pinned mirror or mapped host memory line was reported; Q4S experts are mapped via the OS page cache "
     "and are not counted as pinned host memory (value_bytes is 0)."
 )
+_VRAM_EMBED_PAGE_CACHE_NOTE = (
+    "The token embedding was placed in VRAM and the Q4S experts are OS page-cache mappings, "
+    "so no pinned host memory was reported (value_bytes is 0)."
+)
+_VRAM_EMBED_STREAM_NOTE = (
+    "The token embedding was placed in VRAM and experts are streamed from the GGUF on demand, "
+    "so no pinned host memory was reported (value_bytes is 0)."
+)
 
 
 def _bytes_from_unit(amount, unit="GiB"):
@@ -573,12 +583,21 @@ def _gib_line(amount):
 
 
 def observed_pinned_host_memory(log_path):
-    """Read Strata's pinned or mapped host-memory lines. Other lines are kept beside it and not added in."""
+    """Read Strata's pinned or mapped host-memory lines from the last engine start. Other lines are kept beside it."""
     try:
         lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
+    last_start = None
+    for idx, raw in enumerate(lines):
+        if "engine started:" in raw:
+            last_start = idx
+    if last_start is not None:
+        lines = lines[last_start + 1:]
     others = []
+    host_mapped = []
+    vram_entries = []
+    vram_embed_seen = False
     for raw in lines:
         for kind, pattern in _OTHER_PINNED_LINES:
             found = pattern.search(raw)
@@ -586,10 +605,20 @@ def observed_pinned_host_memory(log_path):
                 unit = found.groupdict().get("unit") or "GiB"
                 others.append({"kind": kind, "value_bytes": _bytes_from_unit(found.group("amount"), unit),
                                "reported_text": raw.strip()[-300:], "included_in_value_bytes": False})
-    mapped = []
-    for raw in lines:
+        vram_match = _VRAM_EMBED_LINE.search(raw)
+        if vram_match:
+            vram_embed_seen = True
+            entry = {
+                "kind": "embedding_in_vram",
+                "value_bytes": _bytes_from_unit(vram_match.group("amount"), "MiB"),
+                "reported_text": raw.strip()[-300:],
+                "included_in_value_bytes": False,
+            }
+            vram_entries.append(entry)
+            others.append(entry)
         for found in _MAPPED_HOST_LINE.finditer(raw):
-            mapped.append((found, raw))
+            if not vram_embed_seen:
+                host_mapped.append((found, raw))
     mirror = None
     for line in reversed(lines):
         match = _MIRROR_LINE.search(line)
@@ -598,7 +627,7 @@ def observed_pinned_host_memory(log_path):
             break
     if mirror is not None:
         match, line = mirror
-        for found, raw in mapped:
+        for found, raw in host_mapped:
             others.append({
                 "kind": "mapped_host_memory",
                 "value_bytes": _bytes_from_unit(found.group("amount"), found.group("unit")),
@@ -613,17 +642,23 @@ def observed_pinned_host_memory(log_path):
         or any(_EXPERT_ARENA_LINE.search(raw) for raw in lines)
     )
     page_cache = [row for row in others if row["kind"] == "q4s_page_cache"]
-    placement_proven = bool(page_cache or any(_STREAM_EXPERTS_LINE.search(raw) for raw in lines))
+    streamed = any(_STREAM_EXPERTS_LINE.search(raw) for raw in lines)
+    placement_proven = bool(page_cache or streamed)
     if has_uncounted or not placement_proven:
         return None
-    if mapped:
+    if host_mapped:
         total_bytes = sum(
             _bytes_from_unit(found.group("amount"), found.group("unit"))
-            for found, _raw in mapped
+            for found, _raw in host_mapped
         )
-        reported = "; ".join(raw.strip() for _m, raw in mapped)[-300:]
+        reported = "; ".join(raw.strip() for _m, raw in host_mapped)[-300:]
         return {"value_bytes": total_bytes, "source": str(log_path),
                 "reported_text": reported, "note": _MAPPED_HOST_NOTE,
+                "other_pinned_lines": others}
+    if vram_entries:
+        note = _VRAM_EMBED_PAGE_CACHE_NOTE if page_cache else _VRAM_EMBED_STREAM_NOTE
+        return {"value_bytes": 0, "source": str(log_path),
+                "reported_text": vram_entries[-1]["reported_text"], "note": note,
                 "other_pinned_lines": others}
     if page_cache:
         return {"value_bytes": 0, "source": str(log_path),

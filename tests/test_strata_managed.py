@@ -345,9 +345,12 @@ def test_other_pinned_lines_are_recorded_and_not_added_to_the_mirror(tmp_path):
     assert observed["value_bytes"] != sum(row["value_bytes"] for row in observed["other_pinned_lines"])
 
 
+_ENGINE_START_LINE = "[strata] 2026-12-22 12:00:00 engine started: /engine/strata --serve"
+_VRAM_EMBED_PLACED_LINE = "strata: native embedding: placed directly in VRAM (970 MiB in VRAM)"
+_VRAM_EMBED_UNPINNED_LINE = "strata: native embedding: cannot pin, kept in VRAM instead (970 MiB in VRAM)"
 _MAPPED_MIB_LINE = (
-    "strata generate: native pack: /models/pack experts (largest blob 12.50 MB), "
-    "token embedding q8_0 in mapped host memory (970 MiB, 0.3 s)"
+    "strata generate: native pack: /models/pack experts (largest blob 2.70 MB), "
+    "token embedding BF16 in mapped host memory (970 MiB, 0.4 s)"
 )
 _PAGE_CACHE_LINE = (
     "strata generate: Q4S experts mapped from /models/foo.pack "
@@ -364,7 +367,45 @@ _ARENA_LOADED_LINE = "strata generate: loaded 28.00 GiB at 1.42 GiB/s"
 def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
     log = tmp_path / "engine.log"
 
-    # 1. Mapped token embedding + Q4S OS page cache -> returns mapped bytes.
+    # a. engine started: + VRAM line (placed directly in VRAM) + mapped line + Q4S page cache -> 0 bytes.
+    log.write_text(
+        "\n".join([_ENGINE_START_LINE, _VRAM_EMBED_PLACED_LINE, _MAPPED_MIB_LINE, _PAGE_CACHE_LINE]) + "\n",
+        encoding="utf-8",
+    )
+    vram_placed = managed.observed_pinned_host_memory(log)
+    assert vram_placed["value_bytes"] == 0
+    assert vram_placed["source"] == str(log)
+    assert vram_placed["reported_text"] == _VRAM_EMBED_PLACED_LINE
+    assert "vram" in vram_placed["note"].lower()
+    assert "page-cache" in vram_placed["note"].lower()
+    assert vram_placed["other_pinned_lines"] == [
+        {
+            "kind": "embedding_in_vram",
+            "value_bytes": 970 * 1024 ** 2,
+            "reported_text": _VRAM_EMBED_PLACED_LINE,
+            "included_in_value_bytes": False,
+        },
+        {
+            "kind": "q4s_page_cache",
+            "value_bytes": round(21.08 * 1024 ** 3),
+            "reported_text": _PAGE_CACHE_LINE,
+            "included_in_value_bytes": False,
+        },
+    ]
+
+    # b. Same with "cannot pin, kept in VRAM instead" -> 0 bytes, no mapped_host_memory.
+    log.write_text(
+        "\n".join([_ENGINE_START_LINE, _VRAM_EMBED_UNPINNED_LINE, _MAPPED_MIB_LINE, _PAGE_CACHE_LINE]) + "\n",
+        encoding="utf-8",
+    )
+    vram_unpinned = managed.observed_pinned_host_memory(log)
+    assert vram_unpinned["value_bytes"] == 0
+    assert vram_unpinned["reported_text"] == _VRAM_EMBED_UNPINNED_LINE
+    assert [row["kind"] for row in vram_unpinned["other_pinned_lines"]] == [
+        "embedding_in_vram", "q4s_page_cache",
+    ]
+
+    # c. Host mapped token embedding (no VRAM line) + Q4S OS page cache -> returns mapped bytes.
     log.write_text(_MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
     observed = managed.observed_pinned_host_memory(log)
     assert observed["value_bytes"] == round(970 * 1024 ** 2)
@@ -375,6 +416,49 @@ def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
         "kind": "q4s_page_cache",
         "value_bytes": round(21.08 * 1024 ** 3),
         "reported_text": _PAGE_CACHE_LINE,
+        "included_in_value_bytes": False,
+    }]
+
+    # d. Two engine starts each with host mapped line + Q4S -> only last start counts (no double count).
+    log.write_text(
+        "\n".join([
+            _ENGINE_START_LINE, _MAPPED_MIB_LINE, _PAGE_CACHE_LINE,
+            "[strata] 2026-12-22 12:01:00 engine started: /engine/strata --serve",
+            _MAPPED_MIB_LINE, _PAGE_CACHE_LINE,
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    restarted_mapped = managed.observed_pinned_host_memory(log)
+    assert restarted_mapped["value_bytes"] == round(970 * 1024 ** 2)
+    assert len(restarted_mapped["other_pinned_lines"]) == 1
+
+    # e. First start had arena line; second start is clean Q4S + VRAM embedding -> 0 bytes.
+    log.write_text(
+        "\n".join([
+            _ENGINE_START_LINE, _MAPPED_MIB_LINE, _ARENA_NOTE_LINE,
+            "[strata] 2026-12-22 12:01:00 engine started: /engine/strata --serve",
+            _VRAM_EMBED_PLACED_LINE, _MAPPED_MIB_LINE, _PAGE_CACHE_LINE,
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    restarted_clean = managed.observed_pinned_host_memory(log)
+    assert restarted_clean["value_bytes"] == 0
+    assert [row["kind"] for row in restarted_clean["other_pinned_lines"]] == [
+        "embedding_in_vram", "q4s_page_cache",
+    ]
+
+    # f. Mirror + in-VRAM mapped line -> mirror bytes, embedding_in_vram listed, no mapped_host_memory.
+    log.write_text(
+        "\n".join([_ENGINE_START_LINE, _VRAM_EMBED_PLACED_LINE, _MAPPED_MIB_LINE, _MIRROR_LINE]) + "\n",
+        encoding="utf-8",
+    )
+    mirrored_vram = managed.observed_pinned_host_memory(log)
+    assert mirrored_vram["value_bytes"] == round(27.70 * 1024 ** 3)
+    assert mirrored_vram["reported_text"] == _MIRROR_LINE
+    assert mirrored_vram["other_pinned_lines"] == [{
+        "kind": "embedding_in_vram",
+        "value_bytes": 970 * 1024 ** 2,
+        "reported_text": _VRAM_EMBED_PLACED_LINE,
         "included_in_value_bytes": False,
     }]
 
@@ -427,7 +511,7 @@ def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
     assert mib_cache["value_bytes"] == 0
     assert mib_cache["other_pinned_lines"][0]["value_bytes"] == 512 * 1024 ** 2
 
-    # 9. Mirror + mapped -> returns mirror bytes and records mapped_host_memory in other_pinned_lines.
+    # 9. Mirror + host mapped -> returns mirror bytes and records mapped_host_memory in other_pinned_lines.
     log.write_text(_MIRROR_LINE + "\n" + _MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
     mirrored = managed.observed_pinned_host_memory(log)
     assert mirrored["value_bytes"] == round(27.70 * 1024 ** 3)
