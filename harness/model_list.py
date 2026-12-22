@@ -352,6 +352,19 @@ def _engine_from_candidate(path: str) -> str:
     if base.endswith(".strata.json") or base.endswith(".strata"):
         return "strata"
     if os.path.isdir(path):
+        try:
+            names = os.listdir(path)
+        except OSError:
+            names = []
+        if any(
+            name.lower().endswith(".strata") or name.lower().endswith(".strata.json")
+            for name in names
+        ):
+            return "strata"
+        if "native_experts.txt" in names or os.path.isfile(
+            os.path.join(path, "pack", "native_experts.txt")
+        ):
+            return "strata"
         return "vllm"
     return "llama.cpp"
 

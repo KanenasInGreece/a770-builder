@@ -122,7 +122,22 @@ def working_dirs_present(models: str | None) -> bool:
     return bool(parts) and all(os.path.isdir(part) for part in parts)
 
 
-def _is_model_dir(path: str) -> bool:
+def _is_model_dir_from_names(
+    path: str, name: str, names: list[str], root_real: str | None = None,
+) -> bool:
+    if name.endswith(".strata") or "config.json" in names:
+        return True
+    if any(item.endswith(".safetensors") or item.endswith(".strata") for item in names):
+        return True
+    if "native_experts.txt" in names:
+        return True
+    marker = os.path.join(path, "pack", "native_experts.txt")
+    if root_real is not None and not _inside(root_real, os.path.realpath(marker)):
+        return False
+    return os.path.isfile(marker)
+
+
+def _is_model_dir(path: str, root_real: str | None = None) -> bool:
     name = os.path.basename(path.rstrip(os.sep))
     if name.endswith(".strata"):
         return True
@@ -130,9 +145,7 @@ def _is_model_dir(path: str) -> bool:
         names = os.listdir(path)
     except OSError:
         return False
-    if "config.json" in names:
-        return True
-    return any(item.endswith(".safetensors") or item.endswith(".strata") for item in names)
+    return _is_model_dir_from_names(path, name, names, root_real)
 
 
 def _reject_control(value: str, label: str) -> None:
@@ -240,7 +253,7 @@ def _search_root(root: str, root_index: int, name: str, found: list[Found], seen
             except OSError:
                 is_dir = False
             if entry.name == name and not link_outside:
-                take = not is_dir or _is_model_dir(entry.path)
+                take = not is_dir or _is_model_dir(entry.path, root_real)
                 if take:
                     _add_unique(
                         found,
@@ -402,11 +415,7 @@ def _walk_for_index(root: str, index: _ListingIndex) -> None:
                     names = os.listdir(entry.path)
                 except OSError:
                     continue
-                model_dir = (
-                    entry.name.endswith(".strata")
-                    or "config.json" in names
-                    or any(item.endswith(".safetensors") or item.endswith(".strata") for item in names)
-                )
+                model_dir = _is_model_dir_from_names(entry.path, entry.name, names, root_real)
                 if model_dir and not under_model:
                     index.scan_paths.append(entry.path)
                 if model_dir:
@@ -1146,11 +1155,7 @@ def scan_tree(root: str) -> list[str]:
                     names = os.listdir(entry.path)
                 except OSError:
                     continue
-                if (
-                    entry.name.endswith(".strata")
-                    or "config.json" in names
-                    or any(item.endswith(".safetensors") for item in names)
-                ):
+                if _is_model_dir_from_names(entry.path, entry.name, names, root_real):
                     found.append(entry.path)
                 else:
                     walk(entry.path, depth + 1)

@@ -2809,7 +2809,7 @@ def test_check_fails_bad_checkpoint_format(tmp_path):
     path = write_json(tmp_path / "p.json", data)
     result = run("check", "--file", str(path))
     assert result.returncode == 2
-    assert "profiles: qwen35-9b-q4km-vulkan: checkpoint.format must be one of gguf, gptq, awq, safetensors" in result.stderr
+    assert "profiles: qwen35-9b-q4km-vulkan: checkpoint.format must be one of gguf, gptq, awq, safetensors, strata" in result.stderr
 
 
 def test_check_fails_empty_weight_quant(tmp_path):
@@ -2860,6 +2860,21 @@ def test_check_passes_w4a16_without_matching_quant(tmp_path):
         "format": "gptq", "weight_quant": "int4", "activation_quant": "fp16",
     }
     drop_engine_tested(data["profiles"]["qwen35-9b-q4km-vulkan"])
+    path = write_json(tmp_path / "p.json", data)
+    result = run("check", "--file", str(path))
+    assert result.returncode == 0, result.stderr
+
+
+def test_check_passes_strata_checkpoint(tmp_path):
+    data = load_base()
+    prof = data["profiles"]["qwen35-9b-q4km-vulkan"]
+    prof.update(engine="strata", backend="strata", kv="int8", extra="")
+    prof.pop("flash_attention", None)
+    prof.pop("sampling", None)
+    drop_engine_tested(prof)
+    prof["checkpoint"] = {
+        "format": "strata", "weight_quant": "Balanced", "activation_quant": "none",
+    }
     path = write_json(tmp_path / "p.json", data)
     result = run("check", "--file", str(path))
     assert result.returncode == 0, result.stderr

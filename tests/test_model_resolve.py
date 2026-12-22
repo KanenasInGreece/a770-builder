@@ -837,3 +837,42 @@ def test_path_place_names_working_storage_and_outside(tmp_path):
     assert model_resolve.path_place(str(other), str(models), str(store)) == "outside"
     # A repeated real path stays the earlier kind.
     assert model_resolve.path_place(str(working), f"{models}:{models}", str(models)) == "working"
+
+
+def test_strata_directories_scan_as_single_model_dirs_without_leaking_inner_gguf(tmp_path, monkeypatch):
+    models = tmp_path / "models"
+    raw = models / "Foo-Raw"
+    (raw / "tokenizer").mkdir(parents=True)
+    (raw / "Foo-Balanced.strata").write_bytes(b"strata")
+    (raw / "Foo-PLE-Q4.gguf").write_bytes(b"ple")
+    (raw / "tokenizer" / "tokenizer.json").write_text("{}\n", encoding="utf-8")
+
+    prepared = models / "Foo-Prepared"
+    (prepared / "pack").mkdir(parents=True)
+    (prepared / "Foo-main.gguf").write_bytes(b"main")
+    (prepared / "pack" / "native_experts.txt").write_text("0\n", encoding="utf-8")
+    (prepared / "profile.bin").write_bytes(b"prof")
+
+    hf = models / "Foo-HF"
+    hf.mkdir()
+    (hf / "config.json").write_text("{}\n", encoding="utf-8")
+    (hf / "model.safetensors").write_bytes(b"weights")
+
+    # An escaping pack symlink must not mark a directory as a prepared Strata model dir.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "native_experts.txt").write_text("0\n", encoding="utf-8")
+    escaped = models / "Foo-Escaped"
+    escaped.mkdir()
+    (escaped / "pack").symlink_to(outside)
+
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    expected = [str(hf), str(prepared), str(raw)]
+    assert model_resolve.scan_tree(str(models)) == expected
+    token = model_resolve.push_listing_index(str(models), "")
+    try:
+        assert model_resolve.scan_configured(str(models), "") == expected
+    finally:
+        model_resolve.pop_listing_index(token)
+    assert resolve_name("Foo-Prepared") == str(prepared)
+    assert resolve_name("Foo-Raw") == str(raw)

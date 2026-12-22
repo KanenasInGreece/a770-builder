@@ -24,6 +24,8 @@ from strata_attach import Endpoint, attach_check, read_key
 
 
 PIN = "4560d03793482ef367294cfbd86a4df8d5679e72"
+V0238_PIN = "91eb3c22e7e3986030e2304a5d6c77d7672c3494"
+AUDITED_PINS = {PIN: "v0.2.23", V0238_PIN: "v0.2.38"}
 STOP_TIMEOUT = 48
 # The supervisor's waits for its server: after owner EOF, then after SIGTERM and SIGKILL.
 # With the engine waits they total under 30 s, inside STOP_TIMEOUT.
@@ -361,8 +363,9 @@ def source_inputs():
     commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
     changed = subprocess.check_output([*git, "status", "--porcelain", "--untracked-files=normal", "--", "terminal"],
                                       text=True).strip()
-    if commit != PIN or changed or not (root / "terminal/serve/server.py").is_file():
-        raise ValueError("Strata terminal source must be a clean v0.2.23 checkout")
+    if commit not in AUDITED_PINS or changed or not (root / "terminal/serve/server.py").is_file():
+        versions = ", ".join(AUDITED_PINS.values())
+        raise ValueError(f"Strata terminal source must be a clean checkout of an audited release ({versions})")
     return root / "terminal", python
 
 
@@ -490,46 +493,85 @@ def end_engines(state, grace):
 # "resident %.2f GiB, pinned %.2f GiB" is FileExpertSource's complement pinned_bytes().
 _MIRROR_LINE = re.compile(
     r"mirrored in pinned host memory \((?P<amount>\d+(?:\.\d+)?) GiB, \d+(?:\.\d+)? s\)")
+_MAPPED_HOST_LINE = re.compile(
+    r"in mapped host memory \((?P<amount>\d+(?:\.\d+)?) (?P<unit>MiB|GiB), \d+(?:\.\d+)? s\)")
 _OTHER_PINNED_LINES = (
     ("kv_streaming", re.compile(r"the K/V in (?P<amount>\d+(?:\.\d+)?) GiB of pinned RAM")),
     ("file_expert_complement", re.compile(
         r"resident \d+(?:\.\d+)? GiB, pinned (?P<amount>\d+(?:\.\d+)?) GiB")),
+    ("q4s_page_cache", re.compile(
+        r"Q4S experts mapped from .+?\((?P<amount>\d+(?:\.\d+)?) GiB, OS page cache")),
 )
 _PINNED_MIRROR_NOTE = (
     "The figure is the GGUF expert mirror only (mirrored_bytes). Those other lines are not added: "
     "a KV-streaming line reports qsa_kv_host_bytes, and a FileExpertSource complement line reports that complement's pinned_bytes."
 )
+_MAPPED_HOST_NOTE = (
+    "The figure is the sum of reported mapped host memory lines (e.g. Strata 0.1.84). "
+    "Other lines (KV streaming, FileExpertSource complement, or OS page-cache mappings) are not added."
+)
+_PAGE_CACHE_ONLY_NOTE = (
+    "No pinned mirror or mapped host memory line was reported; Q4S experts are mapped via the OS page cache "
+    "and are not counted as pinned host memory (value_bytes is 0)."
+)
+
+
+def _bytes_from_unit(amount, unit="GiB"):
+    if unit == "MiB":
+        return round(float(amount) * 1024 ** 2)
+    if unit == "GiB":
+        return round(float(amount) * 1024 ** 3)
+    raise ValueError(f"unsupported memory unit: {unit}")
 
 
 def _gib_line(amount):
-    return round(float(amount) * 1024 ** 3)
+    return _bytes_from_unit(amount, "GiB")
 
 
 def observed_pinned_host_memory(log_path):
-    """Read the engine's GGUF expert-mirror line. Other pinned-memory lines are kept beside it and not added in."""
+    """Read Strata's pinned or mapped host-memory lines. Other lines are kept beside it and not added in."""
     try:
         lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
+    others = []
+    for raw in lines:
+        for kind, pattern in _OTHER_PINNED_LINES:
+            found = pattern.search(raw)
+            if found:
+                unit = found.groupdict().get("unit") or "GiB"
+                others.append({"kind": kind, "value_bytes": _bytes_from_unit(found.group("amount"), unit),
+                               "reported_text": raw.strip()[-300:], "included_in_value_bytes": False})
     mirror = None
     for line in reversed(lines):
         match = _MIRROR_LINE.search(line)
         if match:
             mirror = (match, line)
             break
-    if mirror is None:
-        return None
-    match, line = mirror
-    others = []
+    if mirror is not None:
+        match, line = mirror
+        return {"value_bytes": _gib_line(match.group("amount")), "source": str(log_path),
+                "reported_text": line.strip()[-300:], "note": _PINNED_MIRROR_NOTE,
+                "other_pinned_lines": others}
+    mapped = []
     for raw in lines:
-        for kind, pattern in _OTHER_PINNED_LINES:
-            found = pattern.search(raw)
-            if found:
-                others.append({"kind": kind, "value_bytes": _gib_line(found.group("amount")),
-                               "reported_text": raw.strip()[-300:], "included_in_value_bytes": False})
-    return {"value_bytes": _gib_line(match.group("amount")), "source": str(log_path),
-            "reported_text": line.strip()[-300:], "note": _PINNED_MIRROR_NOTE,
-            "other_pinned_lines": others}
+        for found in _MAPPED_HOST_LINE.finditer(raw):
+            mapped.append((found, raw))
+    if mapped:
+        total_bytes = sum(
+            _bytes_from_unit(found.group("amount"), found.group("unit"))
+            for found, _raw in mapped
+        )
+        _last_match, last_line = mapped[-1]
+        return {"value_bytes": total_bytes, "source": str(log_path),
+                "reported_text": last_line.strip()[-300:], "note": _MAPPED_HOST_NOTE,
+                "other_pinned_lines": others}
+    page_cache = [row for row in others if row["kind"] == "q4s_page_cache"]
+    if page_cache:
+        return {"value_bytes": 0, "source": str(log_path),
+                "reported_text": page_cache[-1]["reported_text"], "note": _PAGE_CACHE_ONLY_NOTE,
+                "other_pinned_lines": others}
+    return None
 
 
 def observe_host_memory(evidence_path):

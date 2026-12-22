@@ -15,8 +15,50 @@ import strata_managed as managed
 def test_managed_pin_is_only_the_v0223_terminal():
     source = (ROOT / "harness" / "strata_managed.py").read_text(encoding="utf-8")
     assert managed.PIN == "4560d03793482ef367294cfbd86a4df8d5679e72"
+    assert managed.V0238_PIN == "91eb3c22e7e3986030e2304a5d6c77d7672c3494"
+    assert managed.AUDITED_PINS == {managed.PIN: "v0.2.23", managed.V0238_PIN: "v0.2.38"}
     assert "v0.2.23" in source
+    assert "v0.2.38" in source
     assert "v0.2.17" not in source
+
+
+def test_source_inputs_accepts_only_audited_clean_checkouts(tmp_path, monkeypatch):
+    root = tmp_path / "strata-src"
+    server = root / "terminal" / "serve" / "server.py"
+    server.parent.mkdir(parents=True)
+    server.write_text("# server\n", encoding="utf-8")
+    python = tmp_path / "python"
+    python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    python.chmod(0o755)
+    monkeypatch.setenv("A770B_STRATA_ROOT", str(root))
+    monkeypatch.setenv("A770B_STRATA_PYTHON", str(python))
+
+    def fake_git(cmd, text=True):
+        if "rev-parse" in cmd:
+            return fake_git.commit + "\n"
+        return fake_git.status
+
+    monkeypatch.setattr(managed.subprocess, "check_output", fake_git)
+
+    for commit in (managed.PIN, managed.V0238_PIN):
+        fake_git.commit = commit
+        fake_git.status = ""
+        assert managed.source_inputs() == (root / "terminal", python)
+
+    fake_git.commit = "0" * 40
+    fake_git.status = ""
+    with pytest.raises(ValueError, match="audited release"):
+        managed.source_inputs()
+
+    fake_git.commit = managed.V0238_PIN
+    fake_git.status = " M terminal/serve/server.py\n"
+    with pytest.raises(ValueError, match="audited release"):
+        managed.source_inputs()
+
+    fake_git.status = ""
+    server.unlink()
+    with pytest.raises(ValueError, match="audited release"):
+        managed.source_inputs()
 
 
 @pytest.mark.parametrize("extra", [
@@ -245,6 +287,52 @@ def test_other_pinned_lines_are_recorded_and_not_added_to_the_mirror(tmp_path):
     assert [row["reported_text"] for row in observed["other_pinned_lines"]] == [_KV_LINE, _COMPLEMENT_LINE]
     assert all(row["included_in_value_bytes"] is False for row in observed["other_pinned_lines"])
     assert observed["value_bytes"] != sum(row["value_bytes"] for row in observed["other_pinned_lines"])
+
+
+_MAPPED_MIB_LINE = "strata generate: 128 embeddings in mapped host memory (970 MiB, 0.3 s)"
+_MAPPED_GIB_LINE = "strata generate: 64 tensors in mapped host memory (1.50 GiB, 1.2 s)"
+_PAGE_CACHE_LINE = "strata generate: Q4S experts mapped from /models/foo.pack (21.08 GiB, OS page cache)"
+
+
+def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
+    log = tmp_path / "engine.log"
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
+    observed = managed.observed_pinned_host_memory(log)
+    assert observed["value_bytes"] == round(970 * 1024 ** 2)
+    assert observed["source"] == str(log)
+    assert observed["reported_text"] == _MAPPED_MIB_LINE
+    assert "not added" in observed["note"]
+    assert observed["other_pinned_lines"] == [{
+        "kind": "q4s_page_cache",
+        "value_bytes": round(21.08 * 1024 ** 3),
+        "reported_text": _PAGE_CACHE_LINE,
+        "included_in_value_bytes": False,
+    }]
+
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _MAPPED_GIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
+    summed = managed.observed_pinned_host_memory(log)
+    assert summed["value_bytes"] == round(970 * 1024 ** 2) + round(1.50 * 1024 ** 3)
+    assert summed["reported_text"] == _MAPPED_GIB_LINE
+
+    # A pinned mirror line still takes precedence when present.
+    log.write_text(_MIRROR_LINE + "\n" + _MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
+    mirrored = managed.observed_pinned_host_memory(log)
+    assert mirrored["value_bytes"] == round(27.70 * 1024 ** 3)
+    assert mirrored["reported_text"] == _MIRROR_LINE
+
+    # Page cache alone reports zero pinned bytes and records the page-cache line.
+    log.write_text(_PAGE_CACHE_LINE + "\n", encoding="utf-8")
+    cache_only = managed.observed_pinned_host_memory(log)
+    assert cache_only["value_bytes"] == 0
+    assert cache_only["reported_text"] == _PAGE_CACHE_LINE
+    assert "page cache" in cache_only["note"].lower()
+    assert len(cache_only["other_pinned_lines"]) == 1
+    assert cache_only["other_pinned_lines"][0]["kind"] == "q4s_page_cache"
+    assert cache_only["other_pinned_lines"][0]["included_in_value_bytes"] is False
+
+    # An unrelated log returns None.
+    log.write_text("unrelated startup output\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
 
 
 def test_observe_host_memory_persists_the_measurement_before_profile_rendering(tmp_path):

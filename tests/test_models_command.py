@@ -1693,3 +1693,37 @@ def test_unset_variables_of_one_file_are_one_line(tmp_path):
     assert "A770B_SGLANG_IMAGE" in lines[0]
     assert "A770B_DRM_CARD" in lines[0]
     assert lines[0].count("A770B_") >= 10
+
+
+def test_models_suggests_strata_for_raw_and_prepared_dirs_and_vllm_for_hf(tmp_path):
+    env, models, _store, _data = _layout(tmp_path)
+
+    raw = models / "Foo-Raw"
+    (raw / "tokenizer").mkdir(parents=True)
+    (raw / "Foo-Balanced.strata").write_bytes(b"strata")
+    (raw / "Foo-PLE-Q4.gguf").write_bytes(b"ple")
+    (raw / "tokenizer" / "tokenizer.json").write_text("{}\n", encoding="utf-8")
+
+    prepared = models / "Foo-Prepared"
+    (prepared / "pack").mkdir(parents=True)
+    (prepared / "Foo-main.gguf").write_bytes(b"main")
+    (prepared / "pack" / "native_experts.txt").write_text("0\n", encoding="utf-8")
+    (prepared / "profile.bin").write_bytes(b"prof")
+
+    hf = models / "Foo-HF"
+    hf.mkdir()
+    (hf / "config.json").write_text("{}\n", encoding="utf-8")
+    (hf / "model.safetensors").write_bytes(b"weights")
+
+    rows, _done = _rows(env)
+    assert "Foo-PLE-Q4.gguf" not in rows
+    assert "Foo-main.gguf" not in rows
+    assert "Foo-Balanced.strata" not in rows
+
+    for name in ("Foo-Raw", "Foo-Prepared"):
+        joined = "\n".join(rows[name]["reasons"])
+        assert f"qualify start --engine strata --model {models / name}" in joined
+        assert "--engine vllm" not in joined
+
+    hf_joined = "\n".join(rows["Foo-HF"]["reasons"])
+    assert f"qualify start --engine vllm --model {hf}" in hf_joined
