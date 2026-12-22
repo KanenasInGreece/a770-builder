@@ -127,8 +127,14 @@ def _is_model_dir_from_names(
 ) -> bool:
     if name.lower().endswith(".strata") or "config.json" in names:
         return True
-    if any(item.endswith(".safetensors") or item.lower().endswith(".strata") for item in names):
+    if any(item.endswith(".safetensors") for item in names):
         return True
+    for item in names:
+        if not item.lower().endswith(".strata"):
+            continue
+        marker = os.path.join(path, item)
+        if (root_real is None or _inside(root_real, os.path.realpath(marker))) and os.path.isfile(marker):
+            return True
     if "native_experts.txt" in names:
         marker = os.path.join(path, "native_experts.txt")
         if (root_real is None or _inside(root_real, os.path.realpath(marker))) and os.path.isfile(marker):

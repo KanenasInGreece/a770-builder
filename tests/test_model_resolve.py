@@ -862,9 +862,17 @@ def test_strata_directories_scan_as_single_model_dirs_without_leaking_inner_gguf
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "native_experts.txt").write_text("0\n", encoding="utf-8")
+    outside_strata = outside / "outside.strata"
+    outside_strata.write_bytes(b"strata")
     escaped = models / "Foo-Escaped"
     escaped.mkdir()
     (escaped / "pack").symlink_to(outside)
+
+    # Escaping or dangling .strata symlinks inside a directory must not mark it as a model dir.
+    strata_link = models / "Foo-Strata-Link"
+    strata_link.mkdir()
+    (strata_link / "fake.strata").symlink_to(outside_strata)
+    (strata_link / "dangling.strata").symlink_to(outside / "missing.strata")
 
     monkeypatch.setenv("A770B_MODELS", str(models))
     expected = [str(hf), str(prepared), str(raw)]

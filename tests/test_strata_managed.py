@@ -221,10 +221,12 @@ def test_qwen4exp_q4_lite_allows_clean_config_with_mtp_disabled(config):
     doc = json.loads(config.read_text())
     doc["arch"] = "qwen4exp_q4_lite"
     doc["mtp"] = False
+    doc["qwen4_mtp_mode"] = "off"
     config.write_text(json.dumps(doc))
     prepared, _evidence = managed.prepare_config(config)
     assert prepared["arch"] == "qwen4exp_q4_lite"
     assert prepared["mtp"] is False
+    assert prepared["qwen4_mtp_mode"] == "off"
 
 
 @pytest.mark.parametrize("key,value,match", [
@@ -233,6 +235,8 @@ def test_qwen4exp_q4_lite_allows_clean_config_with_mtp_disabled(config):
     ("qwen4_mtp_mode", "on", "leave qwen4_mtp_mode disabled"),
     ("qwen4_mtp_sidecar", "/tmp/sidecar", "leave qwen4_mtp_sidecar disabled"),
     ("qwen4_mtp_spec", "auto", "leave qwen4_mtp_spec disabled"),
+    ("qwen4_mtp_min_p", 0.5, "leave qwen4_mtp_min_p disabled"),
+    ("qwen4_mtp_q4", True, "leave qwen4_mtp_q4 disabled"),
     ("qwen4_draft_vocab", "/tmp/vocab.bin", "leave qwen4_draft_vocab disabled"),
     ("qwen4_loop", {"passes": 2}, "leave qwen4_loop disabled"),
     ("loop_direct_t1", True, "leave loop_direct_t1 disabled"),
@@ -241,6 +245,7 @@ def test_qwen4exp_q4_lite_allows_clean_config_with_mtp_disabled(config):
     ("args", ["--loop-coda", "1", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-coda"),
     ("args", ["--loop", "1", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop"),
     ("args", ["--loop-file", "/tmp/loop.bin", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-file"),
+    ("args", ["--loop-direct-t1", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-direct-t1"),
 ])
 def test_qwen4exp_q4_lite_refuses_sidecar_and_loop_keys(config, key, value, match):
     doc = json.loads(config.read_text())
@@ -340,13 +345,26 @@ def test_other_pinned_lines_are_recorded_and_not_added_to_the_mirror(tmp_path):
     assert observed["value_bytes"] != sum(row["value_bytes"] for row in observed["other_pinned_lines"])
 
 
-_MAPPED_MIB_LINE = "strata generate: 128 embeddings in mapped host memory (970 MiB, 0.3 s)"
-_MAPPED_GIB_LINE = "strata generate: 64 tensors in mapped host memory (1.50 GiB, 1.2 s)"
-_PAGE_CACHE_LINE = "strata generate: Q4S experts mapped from /models/foo.pack (21.08 GiB, OS page cache)"
+_MAPPED_MIB_LINE = (
+    "strata generate: native pack: /models/pack experts (largest blob 12.50 MB), "
+    "token embedding q8_0 in mapped host memory (970 MiB, 0.3 s)"
+)
+_PAGE_CACHE_LINE = (
+    "strata generate: Q4S experts mapped from /models/foo.pack "
+    "(21.08 GiB, OS page cache; CPU pool for misses)"
+)
+_STREAM_EXPERTS_LINE = (
+    "strata generate: experts streamed from the GGUF on demand (--stream-experts): "
+    "no host arena; every expert must fit the VRAM cache"
+)
+_ARENA_NOTE_LINE = "strata generate: expert arena: resident 28.00 GiB"
+_ARENA_LOADED_LINE = "strata generate: loaded 28.00 GiB at 1.42 GiB/s"
 
 
 def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
     log = tmp_path / "engine.log"
+
+    # 1. Mapped token embedding + Q4S OS page cache -> returns mapped bytes.
     log.write_text(_MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
     observed = managed.observed_pinned_host_memory(log)
     assert observed["value_bytes"] == round(970 * 1024 ** 2)
@@ -360,18 +378,36 @@ def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
         "included_in_value_bytes": False,
     }]
 
-    log.write_text(_MAPPED_MIB_LINE + "\n" + _MAPPED_GIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
-    summed = managed.observed_pinned_host_memory(log)
-    assert summed["value_bytes"] == round(970 * 1024 ** 2) + round(1.50 * 1024 ** 3)
-    assert summed["reported_text"] == _MAPPED_GIB_LINE
+    # 2. Mapped token embedding + experts streamed on demand -> returns mapped bytes.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _STREAM_EXPERTS_LINE + "\n", encoding="utf-8")
+    streamed = managed.observed_pinned_host_memory(log)
+    assert streamed["value_bytes"] == round(970 * 1024 ** 2)
+    assert streamed["reported_text"] == _MAPPED_MIB_LINE
+    assert streamed["other_pinned_lines"] == []
 
-    # A pinned mirror line still takes precedence when present.
-    log.write_text(_MIRROR_LINE + "\n" + _MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
-    mirrored = managed.observed_pinned_host_memory(log)
-    assert mirrored["value_bytes"] == round(27.70 * 1024 ** 3)
-    assert mirrored["reported_text"] == _MIRROR_LINE
+    # 3. Mapped token embedding alone (placement not proven) -> None.
+    log.write_text(_MAPPED_MIB_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
 
-    # Page cache alone reports zero pinned bytes and records the page-cache line.
+    # 4. Mapped + expert arena / loaded GiB -> None.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _ARENA_NOTE_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _ARENA_LOADED_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 5. Mapped + Q4S + KV streaming -> None.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n" + _KV_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 6. Mapped + FileExpertSource complement -> None.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _COMPLEMENT_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 7. Q4S + KV streaming (no mapped) -> None.
+    log.write_text(_PAGE_CACHE_LINE + "\n" + _KV_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 8. Q4S page cache alone -> value_bytes == 0.
     log.write_text(_PAGE_CACHE_LINE + "\n", encoding="utf-8")
     cache_only = managed.observed_pinned_host_memory(log)
     assert cache_only["value_bytes"] == 0
@@ -382,11 +418,25 @@ def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
     assert cache_only["other_pinned_lines"][0]["included_in_value_bytes"] is False
 
     # MiB unit on q4s_page_cache is also parsed accurately.
-    mib_cache_line = "strata generate: Q4S experts mapped from /models/foo.pack (512 MiB, OS page cache)"
+    mib_cache_line = (
+        "strata generate: Q4S experts mapped from /models/foo.pack "
+        "(512 MiB, OS page cache; CPU pool for misses)"
+    )
     log.write_text(mib_cache_line + "\n", encoding="utf-8")
     mib_cache = managed.observed_pinned_host_memory(log)
     assert mib_cache["value_bytes"] == 0
     assert mib_cache["other_pinned_lines"][0]["value_bytes"] == 512 * 1024 ** 2
+
+    # 9. Mirror + mapped -> returns mirror bytes and records mapped_host_memory in other_pinned_lines.
+    log.write_text(_MIRROR_LINE + "\n" + _MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
+    mirrored = managed.observed_pinned_host_memory(log)
+    assert mirrored["value_bytes"] == round(27.70 * 1024 ** 3)
+    assert mirrored["reported_text"] == _MIRROR_LINE
+    assert {row["kind"] for row in mirrored["other_pinned_lines"]} == {"q4s_page_cache", "mapped_host_memory"}
+    mapped_entry = next(row for row in mirrored["other_pinned_lines"] if row["kind"] == "mapped_host_memory")
+    assert mapped_entry["value_bytes"] == round(970 * 1024 ** 2)
+    assert mapped_entry["reported_text"] == _MAPPED_MIB_LINE
+    assert mapped_entry["included_in_value_bytes"] is False
 
     # An unrelated log returns None.
     log.write_text("unrelated startup output\n", encoding="utf-8")
@@ -785,6 +835,7 @@ def test_an_unstated_card_flag_the_terminal_adds_fails_the_start(config, launch,
     "--vram-reserve-mib", "--kv-resident",
     "--mtp", "--mtp-draft-vocab", "--draft-model", "--draft-conf",
     "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file",
+    "--loop-direct-t1",
 ])
 def test_the_check_refuses_either_unstated_card_flag(tmp_path, monkeypatch, flag):
     snapshot = tmp_path / "config.json"

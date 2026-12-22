@@ -39,6 +39,7 @@ UNSTATED_REFUSED = (
     "--vram-reserve-mib", "--kv-resident",
     "--mtp", "--mtp-draft-vocab", "--draft-model", "--draft-conf",
     "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file",
+    "--loop-direct-t1",
 )
 SERVER_GATE = """
 import os
@@ -216,7 +217,10 @@ def prepare_config(path):
                   "mcp", "mcp_servers", "mcp_config", "before_load", "api_key", "api_keys", "telemetry_key",
                   "telemetry_read_key", "lazy_load", "user_args", "idle_unload_s", "vram_elastic",
                   "mtp", "qwen4_mtp", "qwen4_mtp_mode", "qwen4_mtp_sidecar", "qwen4_mtp_spec",
+                  "qwen4_mtp_min_p", "qwen4_mtp_q4",
                   "qwen4_draft_vocab", "qwen4_loop", "loop_direct_t1"):
+        if field == "qwen4_mtp_mode" and doc.get(field) == "off":
+            continue
         if doc.get(field) not in (None, "", [], {}, False):
             raise ValueError(f"prepared config must leave {field} disabled")
     if type(doc.get("parallel", 1)) is not int or doc.get("parallel", 1) != 1:
@@ -235,7 +239,8 @@ def prepare_config(path):
     for i, item in enumerate(split):
         flag, equal, inline = item.partition("=")
         if flag in {"--batch", "--slots", "--gpu", "--layer-split", "--device", "--devices", "--serve",
-                    "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file"}:
+                    "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file",
+                    "--loop-direct-t1"}:
             raise ValueError(f"prepared config contains unsupported engine flag {flag}")
         value = inline if equal else split[i + 1] if i + 1 < len(split) else ""
         if flag in {"--spec", "--draft-model", "--draft-conf"}:
@@ -530,6 +535,9 @@ _MIRROR_LINE = re.compile(
     r"mirrored in pinned host memory \((?P<amount>\d+(?:\.\d+)?) GiB, \d+(?:\.\d+)? s\)")
 _MAPPED_HOST_LINE = re.compile(
     r"in mapped host memory \((?P<amount>\d+(?:\.\d+)?) (?P<unit>MiB|GiB), \d+(?:\.\d+)? s\)")
+_STREAM_EXPERTS_LINE = re.compile(r"experts streamed from the GGUF on demand")
+_EXPERT_ARENA_LINE = re.compile(
+    r"strata generate: expert arena:|strata generate: loaded \d+(?:\.\d+)? GiB at \d+(?:\.\d+)? GiB/s")
 _OTHER_PINNED_LINES = (
     ("kv_streaming", re.compile(r"the K/V in (?P<amount>\d+(?:\.\d+)?) GiB of pinned RAM")),
     ("file_expert_complement", re.compile(
@@ -543,7 +551,8 @@ _PINNED_MIRROR_NOTE = (
 )
 _MAPPED_HOST_NOTE = (
     "The figure is the sum of reported mapped host memory lines (e.g. Strata 0.1.84). "
-    "Other lines (KV streaming, FileExpertSource complement, or OS page-cache mappings) are not added."
+    "Expert placement is proven (Q4S OS page cache or on-demand GGUF streaming) with no uncounted "
+    "host arena, complement pinned RAM, or KV-streaming allocations; other lines are not added."
 )
 _PAGE_CACHE_ONLY_NOTE = (
     "No pinned mirror or mapped host memory line was reported; Q4S experts are mapped via the OS page cache "
@@ -577,6 +586,10 @@ def observed_pinned_host_memory(log_path):
                 unit = found.groupdict().get("unit") or "GiB"
                 others.append({"kind": kind, "value_bytes": _bytes_from_unit(found.group("amount"), unit),
                                "reported_text": raw.strip()[-300:], "included_in_value_bytes": False})
+    mapped = []
+    for raw in lines:
+        for found in _MAPPED_HOST_LINE.finditer(raw):
+            mapped.append((found, raw))
     mirror = None
     for line in reversed(lines):
         match = _MIRROR_LINE.search(line)
@@ -585,23 +598,33 @@ def observed_pinned_host_memory(log_path):
             break
     if mirror is not None:
         match, line = mirror
+        for found, raw in mapped:
+            others.append({
+                "kind": "mapped_host_memory",
+                "value_bytes": _bytes_from_unit(found.group("amount"), found.group("unit")),
+                "reported_text": raw.strip()[-300:],
+                "included_in_value_bytes": False,
+            })
         return {"value_bytes": _gib_line(match.group("amount")), "source": str(log_path),
                 "reported_text": line.strip()[-300:], "note": _PINNED_MIRROR_NOTE,
                 "other_pinned_lines": others}
-    mapped = []
-    for raw in lines:
-        for found in _MAPPED_HOST_LINE.finditer(raw):
-            mapped.append((found, raw))
+    has_uncounted = (
+        any(row["kind"] in ("kv_streaming", "file_expert_complement") for row in others)
+        or any(_EXPERT_ARENA_LINE.search(raw) for raw in lines)
+    )
+    page_cache = [row for row in others if row["kind"] == "q4s_page_cache"]
+    placement_proven = bool(page_cache or any(_STREAM_EXPERTS_LINE.search(raw) for raw in lines))
+    if has_uncounted or not placement_proven:
+        return None
     if mapped:
         total_bytes = sum(
             _bytes_from_unit(found.group("amount"), found.group("unit"))
             for found, _raw in mapped
         )
-        _last_match, last_line = mapped[-1]
+        reported = "; ".join(raw.strip() for _m, raw in mapped)[-300:]
         return {"value_bytes": total_bytes, "source": str(log_path),
-                "reported_text": last_line.strip()[-300:], "note": _MAPPED_HOST_NOTE,
+                "reported_text": reported, "note": _MAPPED_HOST_NOTE,
                 "other_pinned_lines": others}
-    page_cache = [row for row in others if row["kind"] == "q4s_page_cache"]
     if page_cache:
         return {"value_bytes": 0, "source": str(log_path),
                 "reported_text": page_cache[-1]["reported_text"], "note": _PAGE_CACHE_ONLY_NOTE,
