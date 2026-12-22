@@ -343,11 +343,24 @@ def _engine_next(reasons: list[str], recipe: str, has_build: bool, _backend: str
     return "Next: local-build.sh report"
 
 
+def _engine_from_candidate(path: str) -> str:
+    """Engine for a weight no profile names. A strata file or directory is strata.
+    Any other directory is vllm. A GGUF file is llama.cpp."""
+    if not path:
+        return "llama.cpp"
+    base = os.path.basename(path.rstrip(os.sep)).lower()
+    if base.endswith(".strata.json") or base.endswith(".strata"):
+        return "strata"
+    if os.path.isdir(path):
+        return "vllm"
+    return "llama.cpp"
+
+
 def _next_command(state: str, name: str, prof: dict, recipe: str, model: str, sit=None,
                   blocked: list[str] | None = None, resolved: dict | None = None,
                   profiles_file: str = "") -> str:
     """The command that moves this state. Every state names one."""
-    engine = engine_check._engine_of(prof) if prof else "llama.cpp"
+    engine = engine_check._engine_of(prof) if prof else _engine_from_candidate(model)
     if engine not in LISTED_ENGINES:
         engine = "llama.cpp"
     if state == "needs engine":
@@ -734,13 +747,178 @@ def _used_paths(rows: dict, env: dict) -> set[str]:
     return used
 
 
+_TOKENIZER_NAMES = {"tokenizer.json", "tokenizer_config.json"}
+_WEIGHT_WALK_DEPTH = 2
+
+
+def _is_weight_filename(name: str) -> bool:
+    lower = name.lower()
+    if lower.endswith(".strata.json"):
+        return True
+    return lower.endswith((".safetensors", ".bin", ".pt", ".gguf", ".strata", ".index.json"))
+
+
+def _dir_markers(directory: str, depth: int = 0) -> tuple[bool, bool]:
+    """(has tokenizer file, has weight file). Direct entries are checked before children."""
+    has_tokenizer = False
+    has_weight = False
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return False, False
+    children = []
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            continue
+        if is_dir:
+            children.append(entry.path)
+            continue
+        if entry.name in _TOKENIZER_NAMES:
+            has_tokenizer = True
+        elif _is_weight_filename(entry.name):
+            has_weight = True
+        if has_tokenizer and has_weight:
+            return True, True
+    if has_weight or depth >= _WEIGHT_WALK_DEPTH:
+        return has_tokenizer, has_weight
+    for child in children:
+        child_tokenizer, child_weight = _dir_markers(child, depth + 1)
+        has_tokenizer = has_tokenizer or child_tokenizer
+        has_weight = has_weight or child_weight
+        if has_tokenizer and has_weight:
+            return True, True
+    return has_tokenizer, has_weight
+
+
+def _is_tokenizer_only(path: str) -> bool:
+    if not os.path.isdir(path):
+        return False
+    has_tokenizer, has_weight = _dir_markers(path)
+    return has_tokenizer and not has_weight
+
+
+def _is_auxiliary_gguf(path: str) -> bool:
+    base = os.path.basename(path).lower()
+    return base.endswith(".gguf") and (base.startswith("mmproj-") or base.startswith("mtp-"))
+
+
+_SIGNATURE_DEPTH = 8
+_SIGNATURE_MAX_DIRS = 256
+
+
+def _path_signature(path: str):
+    """Size metadata that tells two same-named weights apart. No file is hashed.
+
+    None means a size could not be read. The caller then keeps the candidate.
+    """
+    try:
+        if os.path.isfile(path):
+            match = model_resolve.SHARD_RE.search(os.path.basename(path))
+            if match:
+                shards = model_resolve._shard_set(path)
+                return (
+                    "shards",
+                    int(match.group(2)),
+                    tuple((os.path.basename(item), os.path.getsize(item)) for item in shards),
+                )
+            return ("file", os.path.getsize(path))
+        if os.path.isdir(path):
+            return ("dir", tuple(sorted(_directory_sizes(path))))
+    except OSError:
+        return None
+    return None
+
+
+def _directory_sizes(path: str) -> list[tuple[str, int]]:
+    """Relative file names and sizes under path, following links. Raises OSError."""
+    items: list[tuple[str, int]] = []
+    in_stack: set[str] = set()
+    dirs_visited = 0
+
+    def walk(directory: str, depth: int) -> None:
+        nonlocal dirs_visited
+        real = os.path.realpath(directory)
+        if real in in_stack:
+            raise OSError(directory)
+        dirs_visited += 1
+        if dirs_visited > _SIGNATURE_MAX_DIRS:
+            raise OSError(directory)
+        if depth > _SIGNATURE_DEPTH:
+            raise OSError(directory)
+        in_stack.add(real)
+        try:
+            with os.scandir(directory) as it:
+                ordered = sorted(it, key=lambda e: e.name)
+            for entry in ordered:
+                if entry.name.startswith("."):
+                    continue
+                if entry.is_symlink() and not os.path.exists(entry.path):
+                    raise OSError(entry.path)
+                if entry.is_dir(follow_symlinks=True):
+                    walk(entry.path, depth + 1)
+                    continue
+                if entry.is_file(follow_symlinks=True):
+                    relative = os.path.relpath(entry.path, path).replace(os.sep, "/")
+                    items.append((relative, os.path.getsize(entry.path)))
+        finally:
+            in_stack.remove(real)
+
+    walk(path, 0)
+    return items
+
+
+def _working_roots(models: str | None) -> list[str]:
+    roots: list[str] = []
+    seen: set[str] = set()
+    for part in (models or "").split(os.pathsep):
+        if not part or not os.path.isdir(part):
+            continue
+        real = os.path.realpath(part)
+        if real in seen:
+            continue
+        seen.add(real)
+        roots.append(real)
+    return roots
+
+
+def _under_working(path: str, roots: list[str]) -> bool:
+    real = os.path.realpath(path)
+    return any(real == root or real.startswith(root + os.sep) for root in roots)
+
+
+def _weight_identity(path: str) -> tuple[str, object] | None:
+    signature = _path_signature(path)
+    if signature is None:
+        return None
+    return (os.path.basename(path.rstrip(os.sep)), signature)
+
+
 def _unprofiled(rows: dict, env: dict) -> list[dict]:
     used = _used_paths(rows, env)
+    models = env.get("A770B_MODELS")
+    roots = _working_roots(models)
+    working_identities: set[tuple[str, object]] = set()
+    for used_path in used:
+        if not _under_working(used_path, roots):
+            continue
+        identity = _weight_identity(used_path)
+        if identity is not None:
+            working_identities.add(identity)
     listed = []
-    for path in model_resolve.scan_configured(
-        env.get("A770B_MODELS"), env.get("A770B_MODEL_STORE")
-    ):
+    for path in model_resolve.scan_configured(models, env.get("A770B_MODEL_STORE")):
+        in_working = _under_working(path, roots)
+        identity = _weight_identity(path)
+        if in_working and identity is not None:
+            working_identities.add(identity)
         if _path_used(path, used):
+            continue
+        if _is_auxiliary_gguf(path) or _is_tokenizer_only(path):
+            continue
+        if not in_working and identity is not None and identity in working_identities:
             continue
         name = os.path.basename(path.rstrip(os.sep))
         row = _row(

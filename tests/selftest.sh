@@ -2339,10 +2339,12 @@ if grep -q 'entrypoint: \["/app/llama-server"\]' "$here/compose/a770-vulkan.yaml
 then echo "ok   compose: the tracked envelope sets the server entrypoint, binds loopback and bakes no model or ctx"
 else echo "FAIL compose: the tracked envelope is not as expected"; fail=1
 fi
-if grep -q -- '-fa on --load-mode none' "$here/harness/serve_compose.sh" \
+if grep -q -- '-fa on' "$here/harness/serve_compose.sh" \
+  && grep -q -- '--load-mode none' "$here/harness/serve_compose.sh" \
+  && grep -Fq -- '--load-mode|--load-mode=*|-lm|-lm=*' "$here/harness/serve_compose.sh" \
   && ! grep -qE -- '^[^#]*--no-mmap' "$here/harness/serve_compose.sh"
-then echo "ok   serve: the container serve passes -fa on --load-mode none and has dropped --no-mmap"
-else echo "FAIL serve: the container serve does not pass -fa on --load-mode none or still contains --no-mmap"; fail=1
+then echo "ok   serve: the container serve passes -fa on, defaults to --load-mode none when not overridden, and has dropped --no-mmap"
+else echo "FAIL serve: the container serve does not pass -fa on, does not default --load-mode none only when unset, or still contains --no-mmap"; fail=1
 fi
 # ── C11-W2: engine evidence on a successful serve, and the stage-counter snapshot/diff around a run's dispatch ──
 LOCAL_BUILD_SCRIPT="$here/skills/local-build/scripts/local-build.sh"

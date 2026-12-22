@@ -11,6 +11,7 @@ one-shot /app/llama-bench in the same image.
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -450,6 +451,190 @@ def test_plan_builds_the_container_argv_and_touches_no_docker(tmp_path):
     assert "--no-mmap" not in argv
     assert argv[argv.index("--load-mode") + 1] == "none"
     assert not log.exists(), "plan must not invoke docker"
+
+
+def test_plan_defaults_load_mode_none_and_keeps_a_caller_load_mode(tmp_path):
+    bin_, _ = _fake_runtime(tmp_path)
+    env = _env(tmp_path, bin_)
+    default = _run(env, "plan", GGUF, "8192")
+    assert default.returncode == 0, default.stderr
+    argv = _argv_lines(default.stdout)
+    assert argv[argv.index("-fa") + 1] == "on"
+    assert argv[argv.index("--load-mode") + 1] == "none"
+    assert "--no-mmap" not in argv
+
+    spaced = _run(
+        env, "plan", GGUF, "8192",
+        "-ot", "per_layer_token_embd=CPU", "--load-mode", "mmap", "--lazy-mode", "on",
+    )
+    assert spaced.returncode == 0, spaced.stderr
+    argv = _argv_lines(spaced.stdout)
+    assert argv[argv.index("-fa") + 1] == "on"
+    assert argv[argv.index("--load-mode") + 1] == "mmap"
+    assert argv.count("--load-mode") == 1
+    assert "none" not in argv
+    assert argv[argv.index("-ot") + 1] == "per_layer_token_embd=CPU"
+    assert argv[argv.index("--lazy-mode") + 1] == "on"
+    assert "--no-mmap" not in argv
+
+    short = _run(env, "plan", GGUF, "8192", "-lm", "mmap")
+    assert short.returncode == 0, short.stderr
+    argv = _argv_lines(short.stdout)
+    assert argv[argv.index("-lm") + 1] == "mmap"
+    assert "--load-mode" not in argv
+    assert "--no-mmap" not in argv
+
+    equals = _run(env, "plan", GGUF, "8192", "--load-mode=mmap")
+    assert equals.returncode == 0, equals.stderr
+    argv = _argv_lines(equals.stdout)
+    assert "--load-mode=mmap" in argv
+    assert "--load-mode" not in argv
+    assert "--no-mmap" not in argv
+
+
+def test_bench_speed_dry_run_forwards_llama_bench_extra_without_a_second_load_mode(tmp_path):
+    registry = json.loads((ROOT / "config" / "registry" / "a770.display.json").read_text(encoding="utf-8"))
+    qwen = "qwen35-9b-q4km-vulkan"
+    gemma = "gemma4-8b-e4b-q4km-vulkan"
+    registry["profiles"][qwen]["extra"] += (
+        " -ncmoe 12 -ot per_layer_token_embd=CPU --load-mode mmap --lazy-mode=on"
+    )
+    reg_path = tmp_path / "profiles.json"
+    reg_path.write_text(json.dumps(registry), encoding="utf-8")
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / registry["profiles"][qwen]["model"]).write_bytes(b"q")
+    (models / registry["profiles"][gemma]["model"]).write_bytes(b"g")
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(
+        tmp_path, bin_,
+        HOME=str(tmp_path / "home"),
+        XDG_CONFIG_HOME=str(tmp_path / "xdg"),
+        A770B_CARD="a770",
+        A770B_CARD_MODE="display",
+        A770B_MODELS=str(models),
+        A770B_PROFILES_FILE=str(reg_path),
+        A770B_VK_DEVICE_SELECT="8086:56a0!",
+        A770B_LLAMA_IMAGE="example.invalid/llama:test",
+    )
+    (tmp_path / "home").mkdir()
+    (tmp_path / "xdg").mkdir()
+
+    forwarded = subprocess.run(
+        ["bash", str(ROOT / "harness" / "bench_speed.sh"), qwen, "--dry-run"],
+        cwd=ROOT, env=env, capture_output=True, text=True,
+    )
+    assert forwarded.returncode == 0, forwarded.stdout + forwarded.stderr
+    text = forwarded.stdout
+    assert "-ncmoe" in text and "12" in text
+    assert "-ot" in text and "per_layer_token_embd=CPU" in text
+    assert "--load-mode" in text and "mmap" in text
+    assert "--load-mode none" not in text
+    assert text.count("--load-mode") == 1
+    assert "--lazy-mode" in text and "on" in text
+
+    plain = subprocess.run(
+        ["bash", str(ROOT / "harness" / "bench_speed.sh"), gemma, "--dry-run"],
+        cwd=ROOT, env=env, capture_output=True, text=True,
+    )
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    assert "--load-mode" in plain.stdout and "none" in plain.stdout
+    assert plain.stdout.count("--load-mode") == 1
+
+
+def _bench_ot_values(text: str) -> list[str]:
+    words = shlex.split(text)
+    values = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "-ot" and index + 1 < len(words):
+            values.append(words[index + 1])
+            index += 2
+            continue
+        if word.startswith("-ot="):
+            values.append(word.split("=", 1)[1])
+        index += 1
+    return values
+
+
+def test_bench_speed_dry_run_merges_override_tensor_lists_with_semicolons(tmp_path):
+    registry = json.loads((ROOT / "config" / "registry" / "a770.display.json").read_text(encoding="utf-8"))
+    qwen = "qwen35-9b-q4km-vulkan"
+    reg_path = tmp_path / "profiles.json"
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / registry["profiles"][qwen]["model"]).write_bytes(b"q")
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(
+        tmp_path, bin_,
+        HOME=str(tmp_path / "home"),
+        XDG_CONFIG_HOME=str(tmp_path / "xdg"),
+        A770B_CARD="a770",
+        A770B_CARD_MODE="display",
+        A770B_MODELS=str(models),
+        A770B_PROFILES_FILE=str(reg_path),
+        A770B_VK_DEVICE_SELECT="8086:56a0!",
+        A770B_LLAMA_IMAGE="example.invalid/llama:test",
+    )
+    (tmp_path / "home").mkdir()
+    (tmp_path / "xdg").mkdir()
+
+    base_extra = registry["profiles"][qwen]["extra"]
+
+    def dry_run(extra: str) -> str:
+        registry["profiles"][qwen]["extra"] = base_extra + extra
+        reg_path.write_text(json.dumps(registry), encoding="utf-8")
+        done = subprocess.run(
+            ["bash", str(ROOT / "harness" / "bench_speed.sh"), qwen, "--dry-run"],
+            cwd=ROOT, env=env, capture_output=True, text=True,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout
+
+    comma = dry_run(" -ncmoe 12 -ot a=CPU,b=CPU --load-mode mmap")
+    assert _bench_ot_values(comma) == ["a=CPU;b=CPU"]
+    assert "--load-mode none" not in comma
+    assert "-ncmoe" in comma
+
+    repeated = dry_run(" -ot a=CPU -ot b=CPU")
+    assert _bench_ot_values(repeated) == ["a=CPU;b=CPU"]
+
+
+def test_bench_speed_dry_run_preserves_override_tensor_brace_quantifiers(tmp_path):
+    registry = json.loads((ROOT / "config" / "registry" / "a770.display.json").read_text(encoding="utf-8"))
+    qwen = "qwen35-9b-q4km-vulkan"
+    registry["profiles"][qwen]["extra"] += (
+        r" -ot 'blk\.[0-9]{1,2}\.ffn_exps=CPU,per_layer_token_embd=CPU'"
+    )
+    reg_path = tmp_path / "profiles.json"
+    reg_path.write_text(json.dumps(registry), encoding="utf-8")
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / registry["profiles"][qwen]["model"]).write_bytes(b"q")
+    bin_, _log = _fake_runtime(tmp_path)
+    env = _env(
+        tmp_path, bin_,
+        HOME=str(tmp_path / "home"),
+        XDG_CONFIG_HOME=str(tmp_path / "xdg"),
+        A770B_CARD="a770",
+        A770B_CARD_MODE="display",
+        A770B_MODELS=str(models),
+        A770B_PROFILES_FILE=str(reg_path),
+        A770B_VK_DEVICE_SELECT="8086:56a0!",
+        A770B_LLAMA_IMAGE="example.invalid/llama:test",
+    )
+    (tmp_path / "home").mkdir()
+    (tmp_path / "xdg").mkdir()
+
+    done = subprocess.run(
+        ["bash", str(ROOT / "harness" / "bench_speed.sh"), qwen, "--dry-run"],
+        cwd=ROOT, env=env, capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _bench_ot_values(done.stdout) == [
+        r"blk\.[0-9]{1,2}\.ffn_exps=CPU;per_layer_token_embd=CPU"
+    ]
 
 
 def test_plan_carries_metrics_and_verbosity_4_on_vulkan_and_sycl_never_on_vllm(tmp_path):

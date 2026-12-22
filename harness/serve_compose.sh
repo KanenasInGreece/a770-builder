@@ -222,8 +222,19 @@ _build_argv_llama(){
   [ "${THINKING_PRESERVE:-}" = "false" ] && thinking+=(--no-reasoning-preserve)
   # Measurement switches come from the profiling contract, before the caller's extra words.
   # Both llama.cpp backends this harness serves (vulkan, sycl) take that list.
+  # --load-mode none is the default. A caller who already passed --load-mode or -lm keeps that mode.
+  local -a load_mode=()
+  local extra_word have_load=0
+  for extra_word in "$@"; do
+    case "$extra_word" in
+      --load-mode|--load-mode=*|-lm|-lm=*) have_load=1 ;;
+    esac
+  done
+  if [ "$have_load" -eq 0 ]; then
+    load_mode=(--load-mode none)
+  fi
   ARGV=(-m "$model" --alias "$A770B_ALIAS" --host 0.0.0.0 --port 8080 --api-key-file "$KCONTAINER" \
-    -ngl 99 -c "$ctx" -b "$A770B_BATCH" -ub "$A770B_UBATCH" --parallel 1 -fa on --load-mode none -ctk "${KV_K:-q8_0}" -ctv "${KV_V:-q8_0}" \
+    -ngl 99 -c "$ctx" -b "$A770B_BATCH" -ub "$A770B_UBATCH" --parallel 1 -fa on "${load_mode[@]}" -ctk "${KV_K:-q8_0}" -ctv "${KV_V:-q8_0}" \
     "${meas[@]}" --jinja "${thinking[@]}" --reasoning-format deepseek "$@")
 }
 

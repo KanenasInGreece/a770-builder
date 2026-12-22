@@ -238,6 +238,11 @@ def parse_vllm_log(text: str) -> dict:
 LLAMACPP_LINE_PREFIX_RE = re.compile(r"^[0-9][0-9.]*[ \t]+[A-Za-z][ \t]+", re.MULTILINE)
 
 
+def _is_host_buffer_device(name: str) -> bool:
+    """True for a host buffer device: CPU, CPU_Mapped, and any *_Host name."""
+    return name.endswith("_Host") or name == "CPU" or name.startswith("CPU_")
+
+
 def parse_llamacpp_log(text: str) -> dict:
     """Parse llama.cpp server log output into an evidence dictionary."""
     result = {
@@ -313,15 +318,16 @@ def parse_llamacpp_log(text: str) -> dict:
     result["tensor_type_counts"] = tensor_counts
 
     # the device-side model buffer: "load_tensors: SYCL0 model buffer size = 19625.41 MiB" — the first match
-    # whose device name is not a *_Host entry (those are host_buffers, below)
+    # whose device is not host memory (CPU, CPU_Mapped, SYCL_Host, …). A mmap load prints CPU_Mapped first.
     for dname, dval in re.findall(r"(\S+)\s+model buffer size\s*=\s*([\d.]+)\s*MiB", text):
-        if not dname.endswith("_Host"):
+        if not _is_host_buffer_device(dname):
             result["model_buffer_mib"] = float(dval)
             break
 
-    # every "<name>_Host <kind> buffer size = N MiB" line (model/output/compute…) — summed into host_buffers_mib
-    # (this project's ram_gb_extra) and kept individually as host_buffers
-    host_matches = re.findall(r"(\S+_Host)\s+([a-z]+)\s+buffer size\s*=\s*([\d.]+)\s*MiB", text)
+    # every host "<device> <kind> buffer size = N MiB" line (model/output/compute…) — summed into
+    # host_buffers_mib (this project's ram_gb_extra) and kept individually as host_buffers
+    host_matches = re.findall(r"(\S+)\s+([a-z]+)\s+buffer size\s*=\s*([\d.]+)\s*MiB", text)
+    host_matches = [item for item in host_matches if _is_host_buffer_device(item[0])]
     if host_matches:
         host_buffers = [(f"{hname} {hkind}", float(hval)) for hname, hkind, hval in host_matches]
         result["host_buffers"] = [{"name": n, "mib": v} for n, v in host_buffers]

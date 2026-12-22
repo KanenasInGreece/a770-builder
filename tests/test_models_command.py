@@ -513,6 +513,230 @@ def test_unprofiled_weights_are_qualify_only(tmp_path):
     assert "no profile names this weight" in text
     assert "qualify start" in text
     assert str(weight) in text
+    assert "--engine llama.cpp" in text
+
+
+def test_unprofiled_skips_tokenizer_dirs_sidecars_and_duplicate_copies(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    tokenizer = models / "tokenizer-only"
+    tokenizer.mkdir()
+    (tokenizer / "config.json").write_text("{}\n", encoding="utf-8")
+    (tokenizer / "tokenizer.json").write_text("{}\n", encoding="utf-8")
+    config_only = models / "tokenizer-config-only"
+    config_only.mkdir()
+    (config_only / "config.json").write_text("{}\n", encoding="utf-8")
+    (config_only / "tokenizer_config.json").write_text("{}\n", encoding="utf-8")
+
+    nested = models / "weights-below"
+    (nested / "inner").mkdir(parents=True)
+    (nested / "config.json").write_text("{}\n", encoding="utf-8")
+    (nested / "tokenizer.json").write_text("{}\n", encoding="utf-8")
+    (nested / "inner" / "model.safetensors").write_bytes(b"w")
+
+    (models / "mmproj-vision.gguf").write_bytes(b"mm")
+    (models / "mtp-draft.gguf").write_bytes(b"mtp")
+    (models / "MTP-upper.gguf").write_bytes(b"MTP")
+
+    shared = "shared-weight.gguf"
+    (models / shared).write_bytes(b"work")
+    (store / shared).write_bytes(b"work")
+    (store / "store-only.gguf").write_bytes(b"only")
+
+    strata_file = models / "packed.strata.json"
+    strata_file.write_text("{}\n", encoding="utf-8")
+    strata_dir = models / "bundle.strata"
+    strata_dir.mkdir()
+    (strata_dir / "model.safetensors").write_bytes(b"s")
+    vllm = models / "hf-dir"
+    vllm.mkdir()
+    (vllm / "config.json").write_text("{}\n", encoding="utf-8")
+    (vllm / "model.safetensors").write_bytes(b"s")
+
+    rows, done = _rows(env)
+    names = [row["name"] for row in json.loads(done.stdout)["rows"]]
+    assert "tokenizer-only" not in names
+    assert "tokenizer-config-only" not in names
+    assert "mmproj-vision.gguf" not in names
+    assert "mtp-draft.gguf" not in names
+    assert "MTP-upper.gguf" not in names
+    assert names.count(shared) == 1
+    assert rows[shared]["path"] == str(models / shared)
+    assert rows["store-only.gguf"]["path"] == str(store / "store-only.gguf")
+    assert rows["weights-below"]["path"] == str(nested)
+    assert "--engine llama.cpp --model " + str(models / shared) in " ".join(rows[shared]["reasons"])
+    assert "--engine llama.cpp --model " + str(store / "store-only.gguf") in " ".join(rows["store-only.gguf"]["reasons"])
+    assert "--engine strata --model " + str(strata_file) in " ".join(rows["packed.strata.json"]["reasons"])
+    assert "--engine strata --model " + str(strata_dir) in " ".join(rows["bundle.strata"]["reasons"])
+    assert "--engine vllm --model " + str(vllm) in " ".join(rows["hf-dir"]["reasons"])
+    assert "--engine vllm --model " + str(nested) in " ".join(rows["weights-below"]["reasons"])
+
+
+def test_profiled_working_copy_hides_the_identical_store_copy(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    blob = b"profiled-weight"
+    (models / WEIGHT).write_bytes(blob)
+    (store / WEIGHT).write_bytes(blob)
+    _mapped, done = _rows(env)
+    body = json.loads(done.stdout)
+    assert all(row.get("path") != str(store / WEIGHT) for row in body["rows"])
+    qualify = [
+        row for row in body["rows"]
+        if row.get("name") == WEIGHT and row.get("state") == "qualify only"
+    ]
+    assert qualify == []
+
+
+def test_unprofiled_store_copy_is_listed_once_from_the_working_directory(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "plain-weight.gguf"
+    blob = b"same-bytes"
+    (models / name).write_bytes(blob)
+    (store / name).write_bytes(blob)
+    _mapped, done = _rows(env)
+    found = [row for row in json.loads(done.stdout)["rows"] if row["name"] == name]
+    assert len(found) == 1
+    assert found[0]["path"] == str(models / name)
+    assert found[0]["state"] == "qualify only"
+
+
+def test_two_same_sized_store_copies_both_stay_listed(tmp_path):
+    env, _models, store, _data = _layout(tmp_path)
+    org_a = store / "orgA"
+    org_b = store / "orgB"
+    org_a.mkdir()
+    org_b.mkdir()
+    (org_a / "model.gguf").write_bytes(b"same")
+    (org_b / "model.gguf").write_bytes(b"same")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(org_a / "model.gguf") in paths
+    assert str(org_b / "model.gguf") in paths
+
+
+def test_a_different_nested_weight_keeps_the_store_directory_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "nested-weight"
+    for root, blob in ((models, b"aaa"), (store, b"bbbb")):
+        directory = root / name
+        (directory / "inner").mkdir(parents=True)
+        (directory / "config.json").write_text("{}\n", encoding="utf-8")
+        (directory / "inner" / "model.safetensors").write_bytes(blob)
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / name) in paths
+    assert str(store / name) in paths
+
+
+def test_a_different_symlinked_weight_keeps_the_store_directory_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "linked-weight"
+    models_blob = tmp_path / "models-blob"
+    store_blob = tmp_path / "store-blob"
+    models_blob.write_bytes(b"aaa")
+    store_blob.write_bytes(b"bbbb")
+    for root, blob in ((models, models_blob), (store, store_blob)):
+        directory = root / name
+        directory.mkdir()
+        (directory / "config.json").write_text("{}\n", encoding="utf-8")
+        (directory / "model.safetensors").symlink_to(blob)
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / name) in paths
+    assert str(store / name) in paths
+
+
+def test_aliased_sibling_directory_symlinks_keep_both_directories_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "w"
+    shared = tmp_path / "shared"
+    empty_dir = tmp_path / "empty_dir"
+    shared.mkdir()
+    empty_dir.mkdir()
+    (shared / "model.safetensors").write_bytes(b"weights")
+    models_dir = models / name
+    store_dir = store / name
+    models_dir.mkdir()
+    store_dir.mkdir()
+    for directory in (models_dir, store_dir):
+        (directory / "config.json").write_text("{}\n", encoding="utf-8")
+    (models_dir / "a").symlink_to(shared)
+    (models_dir / "b").symlink_to(shared)
+    (store_dir / "a").symlink_to(shared)
+    (store_dir / "b").symlink_to(empty_dir)
+    import sys
+    sys.path.insert(0, str(ROOT / "harness"))
+    import model_list
+    assert model_list._path_signature(str(models_dir)) == (
+        "dir",
+        (("a/model.safetensors", 7), ("b/model.safetensors", 7), ("config.json", 3)),
+    )
+    assert model_list._path_signature(str(store_dir)) == (
+        "dir",
+        (("a/model.safetensors", 7), ("config.json", 3)),
+    )
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models_dir) in paths
+    assert str(store_dir) in paths
+
+
+def test_symlink_cycle_fails_open_and_keeps_store_directory_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    name = "w"
+    for root in (models, store):
+        directory = root / name
+        directory.mkdir()
+        (directory / "config.json").write_text("{}\n", encoding="utf-8")
+        (directory / "model.safetensors").write_bytes(b"weights")
+    (models / name / "loop").symlink_to("..")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / name) in paths
+    assert str(store / name) in paths
+
+
+def test_a_partial_shard_set_does_not_hide_the_complete_store_set(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    first = "weight-00001-of-00002.gguf"
+    second = "weight-00002-of-00002.gguf"
+    (models / first).write_bytes(b"one")
+    (store / first).write_bytes(b"one")
+    (store / second).write_bytes(b"two")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / first) in paths
+    assert str(store / first) in paths
+
+
+def test_a_matching_shard_set_in_storage_is_omitted(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    first = "weight-00001-of-00002.gguf"
+    second = "weight-00002-of-00002.gguf"
+    for root in (models, store):
+        (root / first).write_bytes(b"one")
+        (root / second).write_bytes(b"two")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(models / first) in paths
+    assert str(store / first) not in paths
+
+
+def test_distinct_weights_that_share_a_basename_both_stay_listed(tmp_path):
+    env, models, store, _data = _layout(tmp_path)
+    org_a = models / "orgA"
+    org_b = models / "orgB"
+    org_a.mkdir()
+    org_b.mkdir()
+    (org_a / "model.gguf").write_bytes(b"aaa")
+    (org_b / "model.gguf").write_bytes(b"bbbb")
+    (models / "sized.gguf").write_bytes(b"work-copy")
+    (store / "sized.gguf").write_bytes(b"store-copy-longer")
+    _mapped, done = _rows(env)
+    paths = {row.get("path") for row in json.loads(done.stdout)["rows"]}
+    assert str(org_a / "model.gguf") in paths
+    assert str(org_b / "model.gguf") in paths
+    assert str(models / "sized.gguf") in paths
+    assert str(store / "sized.gguf") in paths
 
 
 def test_a_private_registry_is_announced_by_base_name(tmp_path):
