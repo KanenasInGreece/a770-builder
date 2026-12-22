@@ -217,6 +217,40 @@ def test_shape_engine_arch_is_refused(config, arch):
         managed.prepare_config(config)
 
 
+def test_qwen4exp_q4_lite_allows_clean_config_with_mtp_disabled(config):
+    doc = json.loads(config.read_text())
+    doc["arch"] = "qwen4exp_q4_lite"
+    doc["mtp"] = False
+    config.write_text(json.dumps(doc))
+    prepared, _evidence = managed.prepare_config(config)
+    assert prepared["arch"] == "qwen4exp_q4_lite"
+    assert prepared["mtp"] is False
+
+
+@pytest.mark.parametrize("key,value,match", [
+    ("mtp", True, "leave mtp disabled"),
+    ("qwen4_mtp", "/tmp/mtp", "leave qwen4_mtp disabled"),
+    ("qwen4_mtp_mode", "on", "leave qwen4_mtp_mode disabled"),
+    ("qwen4_mtp_sidecar", "/tmp/sidecar", "leave qwen4_mtp_sidecar disabled"),
+    ("qwen4_mtp_spec", "auto", "leave qwen4_mtp_spec disabled"),
+    ("qwen4_draft_vocab", "/tmp/vocab.bin", "leave qwen4_draft_vocab disabled"),
+    ("qwen4_loop", {"passes": 2}, "leave qwen4_loop disabled"),
+    ("loop_direct_t1", True, "leave loop_direct_t1 disabled"),
+    ("args", ["--loop-adapter", "/tmp/loop.bin", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-adapter"),
+    ("args", ["--loop-passes", "2", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-passes"),
+    ("args", ["--loop-coda", "1", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-coda"),
+    ("args", ["--loop", "1", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop"),
+    ("args", ["--loop-file", "/tmp/loop.bin", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-file"),
+])
+def test_qwen4exp_q4_lite_refuses_sidecar_and_loop_keys(config, key, value, match):
+    doc = json.loads(config.read_text())
+    doc["arch"] = "qwen4exp_q4_lite"
+    doc[key] = value
+    config.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=match):
+        managed.prepare_config(config)
+
+
 def test_process_identity_rejects_stale_start_time():
     identity = managed.process_identity(os.getpid())
     assert identity
@@ -747,7 +781,11 @@ def test_an_unstated_card_flag_the_terminal_adds_fails_the_start(config, launch,
     assert not state_path.exists()
 
 
-@pytest.mark.parametrize("flag", ["--vram-reserve-mib", "--kv-resident"])
+@pytest.mark.parametrize("flag", [
+    "--vram-reserve-mib", "--kv-resident",
+    "--mtp", "--mtp-draft-vocab", "--draft-model", "--draft-conf",
+    "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file",
+])
 def test_the_check_refuses_either_unstated_card_flag(tmp_path, monkeypatch, flag):
     snapshot = tmp_path / "config.json"
     snapshot.write_text(json.dumps({"exe": "/engine/strata", "args": ["--kv", "int8"]}))

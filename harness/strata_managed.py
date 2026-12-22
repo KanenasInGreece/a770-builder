@@ -33,9 +33,13 @@ SERVER_EOF_S = 10
 SERVER_SIGNAL_S = 5
 ENGINE_SIGNAL_S = 3
 INTERRUPTS = (signal.SIGTERM, signal.SIGINT)
-# The terminal's card fit adds these on a short card (strata_control/vram_fit.py fit_start). Both decide how much of
-# the card the engine takes, so the engine may carry one only when the config states it.
-UNSTATED_REFUSED = ("--vram-reserve-mib", "--kv-resident")
+# The terminal's card fit adds the VRAM flags on a short card (strata_control/vram_fit.py fit_start), and
+# v0.2.38 qwen4_kind can inject draft/MTP/loop flags on the generic binary. None may run unless the config states it.
+UNSTATED_REFUSED = (
+    "--vram-reserve-mib", "--kv-resident",
+    "--mtp", "--mtp-draft-vocab", "--draft-model", "--draft-conf",
+    "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file",
+)
 SERVER_GATE = """
 import os
 import sys
@@ -90,9 +94,11 @@ def device_override(name):
 # except an element sitting in the value place of a bare flag. The terminal then reads the split list.
 _JOINED_ARG = re.compile(r"^(--[A-Za-z0-9][A-Za-z0-9-]*)(?:\s+|=)(\S.*)$")
 _BARE_FLAG = re.compile(r"^--[A-Za-z0-9][A-Za-z0-9-]*$")
-# Arch values that select a shape engine. hy4flash, inkling2_loop, ling32, nemochonk, and muse-glimmer are
-# the ARCH constants in serve/*_kind.py. inkling2 and inkling2_loop_text are the remaining inkling names serve
-# uses for that family (serve/server_parts/engines.py, http_api.py).
+# Arch values that select a separate-binary shape engine. hy4flash, inkling2_loop, ling32, nemochonk, and
+# muse-glimmer are the ARCH constants in serve/*_kind.py; inkling2 and inkling2_loop_text are the remaining
+# inkling names serve uses (serve/server_parts/engines.py, http_api.py). serve/qwen4_kind.py's
+# ARCH = "qwen4exp_q4_lite" runs on the generic strata binary and is not listed here; its sidecar/draft
+# injection keys are blocked in prepare_config and UNSTATED_REFUSED.
 SHAPE_ENGINE_ARCH = frozenset({
     "hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text",
     "ling32", "nemochonk", "muse-glimmer",
@@ -208,7 +214,9 @@ def prepare_config(path):
         raise ValueError("prepared model_name is not a plain model identifier")
     for field in ("gpu", "replicas", "layer_split", "split_serve", "fallback", "vision", "image", "images",
                   "mcp", "mcp_servers", "mcp_config", "before_load", "api_key", "api_keys", "telemetry_key",
-                  "telemetry_read_key", "lazy_load", "user_args", "idle_unload_s", "vram_elastic"):
+                  "telemetry_read_key", "lazy_load", "user_args", "idle_unload_s", "vram_elastic",
+                  "mtp", "qwen4_mtp", "qwen4_mtp_mode", "qwen4_mtp_sidecar", "qwen4_mtp_spec",
+                  "qwen4_draft_vocab", "qwen4_loop", "loop_direct_t1"):
         if doc.get(field) not in (None, "", [], {}, False):
             raise ValueError(f"prepared config must leave {field} disabled")
     if type(doc.get("parallel", 1)) is not int or doc.get("parallel", 1) != 1:
@@ -226,7 +234,8 @@ def prepare_config(path):
     drafts = {}
     for i, item in enumerate(split):
         flag, equal, inline = item.partition("=")
-        if flag in {"--batch", "--slots", "--gpu", "--layer-split", "--device", "--devices", "--serve"}:
+        if flag in {"--batch", "--slots", "--gpu", "--layer-split", "--device", "--devices", "--serve",
+                    "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file"}:
             raise ValueError(f"prepared config contains unsupported engine flag {flag}")
         value = inline if equal else split[i + 1] if i + 1 < len(split) else ""
         if flag in {"--spec", "--draft-model", "--draft-conf"}:
