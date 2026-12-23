@@ -134,7 +134,7 @@
       "engine": "strata",
       "backend": "strata",
       "default_channel": "tested",
-      "default_tested": "v0.2.23",
+      "default_tested": "v0.2.38",
       "estimated_size_gb": 1,
       "bring_your_own": true,
       "image_var": null,
@@ -143,12 +143,28 @@
       "pinned": true,
       "upstream": {
         "repo": "Niko1221/Strata",
-        "version": "v0.2.23",
-        "commit": "4560d03793482ef367294cfbd86a4df8d5679e72",
-        "engine_version": "0.1.69",
-        "engine_asset_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.22/strata-engine-0.1.69-linux-x86_64-sycl.tar.gz",
-        "engine_asset_sha256": "94f0a892515280310da23bd49b49f37940867f223f520b3d5d4d33a2c07f08c3",
-        "engine_sha256": "e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519"
+        "version": "v0.2.38",
+        "commit": "91eb3c22e7e3986030e2304a5d6c77d7672c3494",
+        "engine_version": "0.1.84",
+        "engine_asset_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.34/strata-q4-lite-0.1.84-linux-x86_64-sycl.tar.gz",
+        "engine_asset_sha256": "bcc6df60eae21ac7f2acbebb5873cd379b8cc938ae2d7501fb278d59c0e3beb4",
+        "engine_sha256": "33dc713f059bc32b7d2a37ffab1704a43423322d1a600bc4d65da06eb4d1afd3"
+      },
+      "tested_builds": {
+        "v0.2.38": {
+          "commit": "91eb3c22e7e3986030e2304a5d6c77d7672c3494",
+          "engine_version": "0.1.84",
+          "engine_asset_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.34/strata-q4-lite-0.1.84-linux-x86_64-sycl.tar.gz",
+          "engine_asset_sha256": "bcc6df60eae21ac7f2acbebb5873cd379b8cc938ae2d7501fb278d59c0e3beb4",
+          "engine_sha256": "33dc713f059bc32b7d2a37ffab1704a43423322d1a600bc4d65da06eb4d1afd3"
+        },
+        "v0.2.23": {
+          "commit": "4560d03793482ef367294cfbd86a4df8d5679e72",
+          "engine_version": "0.1.69",
+          "engine_asset_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.22/strata-engine-0.1.69-linux-x86_64-sycl.tar.gz",
+          "engine_asset_sha256": "94f0a892515280310da23bd49b49f37940867f223f520b3d5d4d33a2c07f08c3",
+          "engine_sha256": "e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519"
+        }
       },
       "host_requirements": [
         "Host Intel Level Zero runtime (libze1, libze-intel-gpu1)",

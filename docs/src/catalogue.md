@@ -89,11 +89,11 @@ A profile's `engine` is the process that loads the checkpoint; its `backend` sel
 
 ### Strata
 
-- **Offers:** a native SYCL engine for tiered device-and-host execution of large mixture-of-experts GGUFs: experts that do not fit on the card are mirrored in pinned host RAM. The harness runs it managed on the host, or attaches to an external loopback endpoint. `engine build strata` is the pinned host install ([running.html](running.html#engine-recipes)).
-- **Cards:** the measured profile is on the B70. An A770 16 GB has been tried and has no profile.
+- **Offers:** a native SYCL engine for tiered device-and-host execution of large mixture-of-experts GGUFs (experts mirrored in pinned host RAM) and native `.strata` Q4S checkpoints (experts mapped via the OS page cache). The harness runs it managed on the host, or attaches to an external loopback endpoint. `engine build strata` installs the default tested pin `v0.2.38`, while `v0.2.23` remains selectable in `tested_builds` ([running.html](running.html#engine-recipes)).
+- **Cards:** the measured profiles are on the B70. An A770 16 GB has been tried and has no profile.
 - **Watch for:**
   - One request at a time (`parallel` 1). Engine flags belong in the prepared JSON config, never in `extra`.
-  - The harness runs one pinned terminal version and refuses configs that leave the card or the engine choice to the terminal ([running.html](running.html#managed-native-strata-engine-strata)).
+  - The harness runs a pinned tested terminal version (`v0.2.38` by default, `v0.2.23` retained in `tested_builds`) and refuses configs that leave the card or the engine choice to the terminal ([running.html](running.html#managed-native-strata-engine-strata)).
   - The Level Zero selector must be the single indexed device matching the builder card; ambient Level Zero and SYCL filters must be cleared ([running.html](running.html#managed-native-strata-engine-strata)).
   - Strata's own Intel guide calls for `--spec 2` or higher with native IQ packs; a draft setting is part of the measured configuration.
   - Pinned host memory comes out of system RAM, so set the host `MemAvailable` floor and run under a memory scope with a hard limit.
@@ -204,6 +204,42 @@ This is the run config:
 ```
 
 Replace `level_zero:1` with the index verified for your host and set `A770B_ONEAPI_DEVICE_SELECTOR` to the same value. Set `A770B_VRAM_CAP_GIB=28.8` and `A770B_MIN_AVAIL_MB=10240`, the cap and host-memory floor of the measured run. `--spec 2` uses the native suffix drafts, with no external draft head. Place the prepared JSON where `A770B_MODELS` is searched; the file name `Qwen3.8-Flash-Next-IQ3_S.strata.json` is enough. Then run `local-build.sh serve qwen38-flash-next-iq3s-strata`.
+
+### Qwen4-35B-A3B Balanced on Strata, B70 (`qwen4-35b-a3b-balanced-strata`)
+
+Use the pinned [strata-engine/Qwen4-35B-A3B-Strata checkpoint](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/tree/7075570aadec5c33168c9295521d032bc2b83c48) (`Qwen4-35B-A3B-Balanced.strata`, `Qwen4-35B-A3B-PLE-Q4.gguf`, and the five files under `tokenizer/`). Place the downloaded files under `Qwen4-35B-A3B-Balanced/` on a local SSD. Prepare the 40x256 Q4S native pack offline with the Strata v0.2.38 tools (`qwen4_strata_to_gguf.py`, `iq_pack.py`, and `qwen4_strata_pack_fix.py`) using paths such as `/path/to/Qwen4-35B-A3B-Balanced` and `/path/to/pack`. The row was measured with terminal `v0.2.38` (commit `91eb3c22e7e3986030e2304a5d6c77d7672c3494`) and SYCL engine `strata-q4-lite` `0.1.84`, whose SHA-256, the value of `A770B_STRATA_ENGINE_SHA256`, is `33dc713f059bc32b7d2a37ffab1704a43423322d1a600bc4d65da06eb4d1afd3`.
+
+This row uses two tokenizer directories: the run config points Strata at `/path/to/pack/tokenizer`, while benchmarking and `qualify` take the Hugging Face `tokenizer/` directory (`/path/to/Qwen4-35B-A3B-Balanced/tokenizer`) via `--tokenizer`.
+
+This is the `.strata.json` run config:
+
+```json
+{
+  "engine": "strata",
+  "backend": "sycl",
+  "arch": "qwen4exp_q4_lite",
+  "exe": "/path/to/engine/strata",
+  "cwd": "/path/to/pack",
+  "tokenizer": "/path/to/pack/tokenizer",
+  "model_name": "Qwen4-35B-A3B-Balanced",
+  "parallel": 1,
+  "mtp": false,
+  "drafting": "off",
+  "args": [
+    "--pack", "/path/to/pack",
+    "--max-context", "122880",
+    "--kv", "int8",
+    "--vram-reserve-mib", "5120"
+  ],
+  "env": {
+    "SYCL_CACHE_PERSISTENT": "0",
+    "ZES_ENABLE_SYSMAN": "1",
+    "ONEAPI_DEVICE_SELECTOR": "level_zero:1"
+  }
+}
+```
+
+Replace `level_zero:1` with the index verified for your host and set `A770B_ONEAPI_DEVICE_SELECTOR` to the same value. The 970 MiB token embedding is placed in VRAM and the 21.08 GiB Q4S experts are mapped via the OS page cache (0.0 GiB pinned host RAM), so keep host RAM headroom available and do not run beside another memory-heavy job. Place the prepared JSON where `A770B_MODELS` is searched as `Qwen4-35B-A3B-Balanced.strata.json`, then run `local-build.sh serve qwen4-35b-a3b-balanced-strata`.
 
 ### Qwen3.8-27B UD-Q6_K on SYCL, B70 (`qwen38-27b-udq6k-sycl`)
 
