@@ -1693,3 +1693,62 @@ def test_unset_variables_of_one_file_are_one_line(tmp_path):
     assert "A770B_SGLANG_IMAGE" in lines[0]
     assert "A770B_DRM_CARD" in lines[0]
     assert lines[0].count("A770B_") >= 10
+
+
+def test_models_suggests_strata_for_raw_and_prepared_dirs_and_vllm_for_hf(tmp_path):
+    env, models, _store, _data = _layout(tmp_path)
+
+    raw = models / "Foo-Raw"
+    (raw / "tokenizer").mkdir(parents=True)
+    (raw / "Foo-Balanced.strata").write_bytes(b"strata")
+    (raw / "Foo-PLE-Q4.gguf").write_bytes(b"ple")
+    (raw / "tokenizer" / "tokenizer.json").write_text("{}\n", encoding="utf-8")
+
+    prepared = models / "Foo-Prepared"
+    (prepared / "pack").mkdir(parents=True)
+    (prepared / "Foo-main.gguf").write_bytes(b"main")
+    (prepared / "pack" / "native_experts.txt").write_text("0\n", encoding="utf-8")
+    (prepared / "profile.bin").write_bytes(b"prof")
+
+    hf = models / "Foo-HF"
+    hf.mkdir()
+    (hf / "config.json").write_text("{}\n", encoding="utf-8")
+    (hf / "model.safetensors").write_bytes(b"weights")
+
+    # An escaping pack symlink inside an HF dir must not misclassify it as strata.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_experts = outside / "native_experts.txt"
+    outside_experts.write_text("0\n", encoding="utf-8")
+    (hf / "pack").symlink_to(outside)
+
+    # An escaping top-level native_experts.txt symlink must not misclassify an HF dir either.
+    hf_linked = models / "Foo-HF-Linked"
+    hf_linked.mkdir()
+    (hf_linked / "config.json").write_text("{}\n", encoding="utf-8")
+    (hf_linked / "model.safetensors").write_bytes(b"weights")
+    (hf_linked / "native_experts.txt").symlink_to(outside_experts)
+
+    # An escaping or dangling .strata symlink inside an HF dir must not misclassify it as strata.
+    outside_strata = outside / "real.strata"
+    outside_strata.write_bytes(b"strata")
+    hf_strata_link = models / "Foo-HF-Strata-Link"
+    hf_strata_link.mkdir()
+    (hf_strata_link / "config.json").write_text("{}\n", encoding="utf-8")
+    (hf_strata_link / "model.safetensors").write_bytes(b"weights")
+    (hf_strata_link / "fake.strata").symlink_to(outside_strata)
+    (hf_strata_link / "dangling.strata").symlink_to(outside / "missing.strata")
+
+    rows, _done = _rows(env)
+    assert "Foo-PLE-Q4.gguf" not in rows
+    assert "Foo-main.gguf" not in rows
+    assert "Foo-Balanced.strata" not in rows
+
+    for name in ("Foo-Raw", "Foo-Prepared"):
+        joined = "\n".join(rows[name]["reasons"])
+        assert f"qualify start --engine strata --model {models / name}" in joined
+        assert "--engine vllm" not in joined
+
+    for hf_dir in (hf, hf_linked, hf_strata_link):
+        hf_joined = "\n".join(rows[hf_dir.name]["reasons"])
+        assert f"qualify start --engine vllm --model {hf_dir}" in hf_joined

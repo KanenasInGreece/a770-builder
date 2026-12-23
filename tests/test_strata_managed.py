@@ -12,11 +12,53 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
 import strata_managed as managed
 
 
-def test_managed_pin_is_only_the_v0223_terminal():
+def test_managed_pins_are_only_audited_terminals():
     source = (ROOT / "harness" / "strata_managed.py").read_text(encoding="utf-8")
     assert managed.PIN == "4560d03793482ef367294cfbd86a4df8d5679e72"
+    assert managed.V0238_PIN == "91eb3c22e7e3986030e2304a5d6c77d7672c3494"
+    assert managed.AUDITED_PINS == {managed.PIN: "v0.2.23", managed.V0238_PIN: "v0.2.38"}
     assert "v0.2.23" in source
+    assert "v0.2.38" in source
     assert "v0.2.17" not in source
+
+
+def test_source_inputs_accepts_only_audited_clean_checkouts(tmp_path, monkeypatch):
+    root = tmp_path / "strata-src"
+    server = root / "terminal" / "serve" / "server.py"
+    server.parent.mkdir(parents=True)
+    server.write_text("# server\n", encoding="utf-8")
+    python = tmp_path / "python"
+    python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    python.chmod(0o755)
+    monkeypatch.setenv("A770B_STRATA_ROOT", str(root))
+    monkeypatch.setenv("A770B_STRATA_PYTHON", str(python))
+
+    def fake_git(cmd, text=True):
+        if "rev-parse" in cmd:
+            return fake_git.commit + "\n"
+        return fake_git.status
+
+    monkeypatch.setattr(managed.subprocess, "check_output", fake_git)
+
+    for commit in (managed.PIN, managed.V0238_PIN):
+        fake_git.commit = commit
+        fake_git.status = ""
+        assert managed.source_inputs() == (root / "terminal", python)
+
+    fake_git.commit = "0" * 40
+    fake_git.status = ""
+    with pytest.raises(ValueError, match="audited release"):
+        managed.source_inputs()
+
+    fake_git.commit = managed.V0238_PIN
+    fake_git.status = " M terminal/serve/server.py\n"
+    with pytest.raises(ValueError, match="audited release"):
+        managed.source_inputs()
+
+    fake_git.status = ""
+    server.unlink()
+    with pytest.raises(ValueError, match="audited release"):
+        managed.source_inputs()
 
 
 @pytest.mark.parametrize("extra", [
@@ -33,6 +75,10 @@ def test_managed_pin_is_only_the_v0223_terminal():
     ["--native", "--engram"],
     ["--native", "--x", "--dspark", "/m/d.gguf"],
     ["--native", "dir\\hy4-flash-a.strata"],
+    ["--native", "/models/ling-3.2-air-foo.strata"],
+    ["--native", "/models/nemochonk-ultra.strata"],
+    ["--model", "/models/muse-glimmer-q4.gguf"],
+    ["--model", "/models/muse_glimmer.gguf"],
 ])
 def test_shape_model_is_refused_on_the_generic_engine(config, extra):
     doc = json.loads(config.read_text())
@@ -149,12 +195,64 @@ def test_measured_flash_next_args_are_accepted(config):
     }
 
 
-@pytest.mark.parametrize("arch", ["hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text"])
+@pytest.mark.parametrize("companion", [
+    "NemoChonk-Nano-95B-A7B-DMTP5.strata",
+    "NemoChonk-Nano-95B-A7B-Vision.strata",
+    "mtp-nemochonk.gguf",
+    "mmproj-nemochonk.gguf",
+])
+def test_nemochonk_companion_is_not_a_shape_model_swap(companion):
+    assert not managed.terminal_replaces_generic_engine("/engine/strata", ["--native", f"/models/{companion}"])
+
+
+@pytest.mark.parametrize("arch", [
+    "hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text",
+    "ling32", "nemochonk", "muse-glimmer",
+])
 def test_shape_engine_arch_is_refused(config, arch):
     doc = json.loads(config.read_text())
     doc["arch"] = arch
     config.write_text(json.dumps(doc))
     with pytest.raises(ValueError, match="shape engine"):
+        managed.prepare_config(config)
+
+
+def test_qwen4exp_q4_lite_allows_clean_config_with_mtp_disabled(config):
+    doc = json.loads(config.read_text())
+    doc["arch"] = "qwen4exp_q4_lite"
+    doc["mtp"] = False
+    doc["qwen4_mtp_mode"] = "off"
+    config.write_text(json.dumps(doc))
+    prepared, _evidence = managed.prepare_config(config)
+    assert prepared["arch"] == "qwen4exp_q4_lite"
+    assert prepared["mtp"] is False
+    assert prepared["qwen4_mtp_mode"] == "off"
+
+
+@pytest.mark.parametrize("key,value,match", [
+    ("mtp", True, "leave mtp disabled"),
+    ("qwen4_mtp", "/tmp/mtp", "leave qwen4_mtp disabled"),
+    ("qwen4_mtp_mode", "on", "leave qwen4_mtp_mode disabled"),
+    ("qwen4_mtp_sidecar", "/tmp/sidecar", "leave qwen4_mtp_sidecar disabled"),
+    ("qwen4_mtp_spec", "auto", "leave qwen4_mtp_spec disabled"),
+    ("qwen4_mtp_min_p", 0.5, "leave qwen4_mtp_min_p disabled"),
+    ("qwen4_mtp_q4", True, "leave qwen4_mtp_q4 disabled"),
+    ("qwen4_draft_vocab", "/tmp/vocab.bin", "leave qwen4_draft_vocab disabled"),
+    ("qwen4_loop", {"passes": 2}, "leave qwen4_loop disabled"),
+    ("loop_direct_t1", True, "leave loop_direct_t1 disabled"),
+    ("args", ["--loop-adapter", "/tmp/loop.bin", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-adapter"),
+    ("args", ["--loop-passes", "2", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-passes"),
+    ("args", ["--loop-coda", "1", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-coda"),
+    ("args", ["--loop", "1", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop"),
+    ("args", ["--loop-file", "/tmp/loop.bin", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-file"),
+    ("args", ["--loop-direct-t1", "--vram-reserve-mib", "2048"], "unsupported engine flag --loop-direct-t1"),
+])
+def test_qwen4exp_q4_lite_refuses_sidecar_and_loop_keys(config, key, value, match):
+    doc = json.loads(config.read_text())
+    doc["arch"] = "qwen4exp_q4_lite"
+    doc[key] = value
+    config.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=match):
         managed.prepare_config(config)
 
 
@@ -245,6 +343,188 @@ def test_other_pinned_lines_are_recorded_and_not_added_to_the_mirror(tmp_path):
     assert [row["reported_text"] for row in observed["other_pinned_lines"]] == [_KV_LINE, _COMPLEMENT_LINE]
     assert all(row["included_in_value_bytes"] is False for row in observed["other_pinned_lines"])
     assert observed["value_bytes"] != sum(row["value_bytes"] for row in observed["other_pinned_lines"])
+
+
+_ENGINE_START_LINE = "[strata] 2026-12-22 12:00:00 engine started: /engine/strata --serve"
+_VRAM_EMBED_PLACED_LINE = "strata: native embedding: placed directly in VRAM (970 MiB in VRAM)"
+_VRAM_EMBED_UNPINNED_LINE = "strata: native embedding: cannot pin, kept in VRAM instead (970 MiB in VRAM)"
+_MAPPED_MIB_LINE = (
+    "strata generate: native pack: /models/pack experts (largest blob 2.70 MB), "
+    "token embedding BF16 in mapped host memory (970 MiB, 0.4 s)"
+)
+_PAGE_CACHE_LINE = (
+    "strata generate: Q4S experts mapped from /models/foo.pack "
+    "(21.08 GiB, OS page cache; CPU pool for misses)"
+)
+_STREAM_EXPERTS_LINE = (
+    "strata generate: experts streamed from the GGUF on demand (--stream-experts): "
+    "no host arena; every expert must fit the VRAM cache"
+)
+_ARENA_NOTE_LINE = "strata generate: expert arena: resident 28.00 GiB"
+_ARENA_LOADED_LINE = "strata generate: loaded 28.00 GiB at 1.42 GiB/s"
+
+
+def test_observed_mapped_host_memory_and_page_cache_0184(tmp_path):
+    log = tmp_path / "engine.log"
+
+    # a. engine started: + VRAM line (placed directly in VRAM) + mapped line + Q4S page cache -> 0 bytes.
+    log.write_text(
+        "\n".join([_ENGINE_START_LINE, _VRAM_EMBED_PLACED_LINE, _MAPPED_MIB_LINE, _PAGE_CACHE_LINE]) + "\n",
+        encoding="utf-8",
+    )
+    vram_placed = managed.observed_pinned_host_memory(log)
+    assert vram_placed["value_bytes"] == 0
+    assert vram_placed["source"] == str(log)
+    assert vram_placed["reported_text"] == _VRAM_EMBED_PLACED_LINE
+    assert "vram" in vram_placed["note"].lower()
+    assert "page-cache" in vram_placed["note"].lower()
+    assert vram_placed["other_pinned_lines"] == [
+        {
+            "kind": "embedding_in_vram",
+            "value_bytes": 970 * 1024 ** 2,
+            "reported_text": _VRAM_EMBED_PLACED_LINE,
+            "included_in_value_bytes": False,
+        },
+        {
+            "kind": "q4s_page_cache",
+            "value_bytes": round(21.08 * 1024 ** 3),
+            "reported_text": _PAGE_CACHE_LINE,
+            "included_in_value_bytes": False,
+        },
+    ]
+
+    # b. Same with "cannot pin, kept in VRAM instead" -> 0 bytes, no mapped_host_memory.
+    log.write_text(
+        "\n".join([_ENGINE_START_LINE, _VRAM_EMBED_UNPINNED_LINE, _MAPPED_MIB_LINE, _PAGE_CACHE_LINE]) + "\n",
+        encoding="utf-8",
+    )
+    vram_unpinned = managed.observed_pinned_host_memory(log)
+    assert vram_unpinned["value_bytes"] == 0
+    assert vram_unpinned["reported_text"] == _VRAM_EMBED_UNPINNED_LINE
+    assert [row["kind"] for row in vram_unpinned["other_pinned_lines"]] == [
+        "embedding_in_vram", "q4s_page_cache",
+    ]
+
+    # c. Host mapped token embedding (no VRAM line) + Q4S OS page cache -> returns mapped bytes.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
+    observed = managed.observed_pinned_host_memory(log)
+    assert observed["value_bytes"] == round(970 * 1024 ** 2)
+    assert observed["source"] == str(log)
+    assert observed["reported_text"] == _MAPPED_MIB_LINE
+    assert "not added" in observed["note"]
+    assert observed["other_pinned_lines"] == [{
+        "kind": "q4s_page_cache",
+        "value_bytes": round(21.08 * 1024 ** 3),
+        "reported_text": _PAGE_CACHE_LINE,
+        "included_in_value_bytes": False,
+    }]
+
+    # d. Two engine starts each with host mapped line + Q4S -> only last start counts (no double count).
+    log.write_text(
+        "\n".join([
+            _ENGINE_START_LINE, _MAPPED_MIB_LINE, _PAGE_CACHE_LINE,
+            "[strata] 2026-12-22 12:01:00 engine started: /engine/strata --serve",
+            _MAPPED_MIB_LINE, _PAGE_CACHE_LINE,
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    restarted_mapped = managed.observed_pinned_host_memory(log)
+    assert restarted_mapped["value_bytes"] == round(970 * 1024 ** 2)
+    assert len(restarted_mapped["other_pinned_lines"]) == 1
+
+    # e. First start had arena line; second start is clean Q4S + VRAM embedding -> 0 bytes.
+    log.write_text(
+        "\n".join([
+            _ENGINE_START_LINE, _MAPPED_MIB_LINE, _ARENA_NOTE_LINE,
+            "[strata] 2026-12-22 12:01:00 engine started: /engine/strata --serve",
+            _VRAM_EMBED_PLACED_LINE, _MAPPED_MIB_LINE, _PAGE_CACHE_LINE,
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    restarted_clean = managed.observed_pinned_host_memory(log)
+    assert restarted_clean["value_bytes"] == 0
+    assert [row["kind"] for row in restarted_clean["other_pinned_lines"]] == [
+        "embedding_in_vram", "q4s_page_cache",
+    ]
+
+    # f. Mirror + in-VRAM mapped line -> mirror bytes, embedding_in_vram listed, no mapped_host_memory.
+    log.write_text(
+        "\n".join([_ENGINE_START_LINE, _VRAM_EMBED_PLACED_LINE, _MAPPED_MIB_LINE, _MIRROR_LINE]) + "\n",
+        encoding="utf-8",
+    )
+    mirrored_vram = managed.observed_pinned_host_memory(log)
+    assert mirrored_vram["value_bytes"] == round(27.70 * 1024 ** 3)
+    assert mirrored_vram["reported_text"] == _MIRROR_LINE
+    assert mirrored_vram["other_pinned_lines"] == [{
+        "kind": "embedding_in_vram",
+        "value_bytes": 970 * 1024 ** 2,
+        "reported_text": _VRAM_EMBED_PLACED_LINE,
+        "included_in_value_bytes": False,
+    }]
+
+    # 2. Mapped token embedding + experts streamed on demand -> returns mapped bytes.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _STREAM_EXPERTS_LINE + "\n", encoding="utf-8")
+    streamed = managed.observed_pinned_host_memory(log)
+    assert streamed["value_bytes"] == round(970 * 1024 ** 2)
+    assert streamed["reported_text"] == _MAPPED_MIB_LINE
+    assert streamed["other_pinned_lines"] == []
+
+    # 3. Mapped token embedding alone (placement not proven) -> None.
+    log.write_text(_MAPPED_MIB_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 4. Mapped + expert arena / loaded GiB -> None.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _ARENA_NOTE_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _ARENA_LOADED_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 5. Mapped + Q4S + KV streaming -> None.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n" + _KV_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 6. Mapped + FileExpertSource complement -> None.
+    log.write_text(_MAPPED_MIB_LINE + "\n" + _COMPLEMENT_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 7. Q4S + KV streaming (no mapped) -> None.
+    log.write_text(_PAGE_CACHE_LINE + "\n" + _KV_LINE + "\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
+
+    # 8. Q4S page cache alone -> value_bytes == 0.
+    log.write_text(_PAGE_CACHE_LINE + "\n", encoding="utf-8")
+    cache_only = managed.observed_pinned_host_memory(log)
+    assert cache_only["value_bytes"] == 0
+    assert cache_only["reported_text"] == _PAGE_CACHE_LINE
+    assert "page cache" in cache_only["note"].lower()
+    assert len(cache_only["other_pinned_lines"]) == 1
+    assert cache_only["other_pinned_lines"][0]["kind"] == "q4s_page_cache"
+    assert cache_only["other_pinned_lines"][0]["included_in_value_bytes"] is False
+
+    # MiB unit on q4s_page_cache is also parsed accurately.
+    mib_cache_line = (
+        "strata generate: Q4S experts mapped from /models/foo.pack "
+        "(512 MiB, OS page cache; CPU pool for misses)"
+    )
+    log.write_text(mib_cache_line + "\n", encoding="utf-8")
+    mib_cache = managed.observed_pinned_host_memory(log)
+    assert mib_cache["value_bytes"] == 0
+    assert mib_cache["other_pinned_lines"][0]["value_bytes"] == 512 * 1024 ** 2
+
+    # 9. Mirror + host mapped -> returns mirror bytes and records mapped_host_memory in other_pinned_lines.
+    log.write_text(_MIRROR_LINE + "\n" + _MAPPED_MIB_LINE + "\n" + _PAGE_CACHE_LINE + "\n", encoding="utf-8")
+    mirrored = managed.observed_pinned_host_memory(log)
+    assert mirrored["value_bytes"] == round(27.70 * 1024 ** 3)
+    assert mirrored["reported_text"] == _MIRROR_LINE
+    assert {row["kind"] for row in mirrored["other_pinned_lines"]} == {"q4s_page_cache", "mapped_host_memory"}
+    mapped_entry = next(row for row in mirrored["other_pinned_lines"] if row["kind"] == "mapped_host_memory")
+    assert mapped_entry["value_bytes"] == round(970 * 1024 ** 2)
+    assert mapped_entry["reported_text"] == _MAPPED_MIB_LINE
+    assert mapped_entry["included_in_value_bytes"] is False
+
+    # An unrelated log returns None.
+    log.write_text("unrelated startup output\n", encoding="utf-8")
+    assert managed.observed_pinned_host_memory(log) is None
 
 
 def test_observe_host_memory_persists_the_measurement_before_profile_rendering(tmp_path):
@@ -635,7 +915,12 @@ def test_an_unstated_card_flag_the_terminal_adds_fails_the_start(config, launch,
     assert not state_path.exists()
 
 
-@pytest.mark.parametrize("flag", ["--vram-reserve-mib", "--kv-resident"])
+@pytest.mark.parametrize("flag", [
+    "--vram-reserve-mib", "--kv-resident",
+    "--mtp", "--mtp-draft-vocab", "--draft-model", "--draft-conf",
+    "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file",
+    "--loop-direct-t1",
+])
 def test_the_check_refuses_either_unstated_card_flag(tmp_path, monkeypatch, flag):
     snapshot = tmp_path / "config.json"
     snapshot.write_text(json.dumps({"exe": "/engine/strata", "args": ["--kv", "int8"]}))
@@ -728,6 +1013,29 @@ def test_start_reuse_and_exact_stop_with_owned_fixture(config, launch, monkeypat
         assert managed.process_alive(state)
         managed.stop(state_path, state["id"])
         assert not managed.process_alive(state) and not state_path.exists()
+    finally:
+        managed.stop(state_path)
+
+
+def test_start_records_verified_commit_and_refuses_reuse_on_pin_switch(config, launch, monkeypatch):
+    terminal, state_path = launch
+    active_commit = managed.V0238_PIN
+    monkeypatch.setattr(managed, "source_inputs", managed._DEFAULT_SOURCE_INPUTS)
+    monkeypatch.setattr(
+        managed,
+        "_source_inputs_and_commit",
+        lambda: (terminal, Path(sys.executable), active_commit),
+    )
+    try:
+        state = managed.start(state_path, config, 32768, 5)
+        assert state["source_commit"] == managed.V0238_PIN
+        run_dir = Path(state["run"])
+        assert json.loads((run_dir / "launch.json").read_text())["source_commit"] == managed.V0238_PIN
+        assert json.loads((run_dir / "evidence.json").read_text())["source_commit"] == managed.V0238_PIN
+        assert managed.start(state_path, config, 32768, 5)["pid"] == state["pid"]
+        active_commit = managed.PIN
+        with pytest.raises(ValueError, match="different launch"):
+            managed.start(state_path, config, 32768, 5)
     finally:
         managed.stop(state_path)
 

@@ -352,6 +352,28 @@ def _engine_from_candidate(path: str) -> str:
     if base.endswith(".strata.json") or base.endswith(".strata"):
         return "strata"
     if os.path.isdir(path):
+        try:
+            names = os.listdir(path)
+        except OSError:
+            names = []
+        markers = [
+            os.path.join(path, name)
+            for name in names
+            if name.lower().endswith((".strata", ".strata.json"))
+        ]
+        if "native_experts.txt" in names:
+            markers.append(os.path.join(path, "native_experts.txt"))
+        if "pack" in names:
+            markers.append(os.path.join(path, "pack", "native_experts.txt"))
+        if markers:
+            # This helper receives no scan root, so bound marker checks within path_real.
+            path_real = os.path.realpath(path)
+            for marker in markers:
+                if (
+                    model_resolve._inside(path_real, os.path.realpath(marker))
+                    and os.path.isfile(marker)
+                ):
+                    return "strata"
         return "vllm"
     return "llama.cpp"
 

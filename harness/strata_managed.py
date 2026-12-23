@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch and identify one Linux-owned Strata v0.2.23 text server."""
+"""Launch and identify one Linux-owned Strata v0.2.23 / v0.2.38 text server."""
 import argparse
 import ctypes as c
 import hashlib
@@ -24,6 +24,8 @@ from strata_attach import Endpoint, attach_check, read_key
 
 
 PIN = "4560d03793482ef367294cfbd86a4df8d5679e72"
+V0238_PIN = "91eb3c22e7e3986030e2304a5d6c77d7672c3494"
+AUDITED_PINS = {PIN: "v0.2.23", V0238_PIN: "v0.2.38"}
 STOP_TIMEOUT = 48
 # The supervisor's waits for its server: after owner EOF, then after SIGTERM and SIGKILL.
 # With the engine waits they total under 30 s, inside STOP_TIMEOUT.
@@ -31,9 +33,14 @@ SERVER_EOF_S = 10
 SERVER_SIGNAL_S = 5
 ENGINE_SIGNAL_S = 3
 INTERRUPTS = (signal.SIGTERM, signal.SIGINT)
-# The terminal's card fit adds these on a short card (strata_control/vram_fit.py fit_start). Both decide how much of
-# the card the engine takes, so the engine may carry one only when the config states it.
-UNSTATED_REFUSED = ("--vram-reserve-mib", "--kv-resident")
+# The terminal's card fit adds the VRAM flags on a short card (strata_control/vram_fit.py fit_start), and
+# v0.2.38 qwen4_kind can inject draft/MTP/loop flags on the generic binary. None may run unless the config states it.
+UNSTATED_REFUSED = (
+    "--vram-reserve-mib", "--kv-resident",
+    "--mtp", "--mtp-draft-vocab", "--draft-model", "--draft-conf",
+    "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file",
+    "--loop-direct-t1",
+)
 SERVER_GATE = """
 import os
 import sys
@@ -88,14 +95,24 @@ def device_override(name):
 # except an element sitting in the value place of a bare flag. The terminal then reads the split list.
 _JOINED_ARG = re.compile(r"^(--[A-Za-z0-9][A-Za-z0-9-]*)(?:\s+|=)(\S.*)$")
 _BARE_FLAG = re.compile(r"^--[A-Za-z0-9][A-Za-z0-9-]*$")
-# Arch values that select a shape engine. hy4flash and inkling2_loop are the ARCH constants
-# (serve/hy4_kind.py, serve/inkling_kind.py, strata_control/inkling_family.py). The other two are the
-# remaining inkling names serve uses for that family (serve/server_parts/engines.py, http_api.py).
-SHAPE_ENGINE_ARCH = frozenset({"hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text"})
+# Arch values that select a separate-binary shape engine. hy4flash, inkling2_loop, ling32, nemochonk, and
+# muse-glimmer are the ARCH constants in serve/*_kind.py; inkling2 and inkling2_loop_text are the remaining
+# inkling names serve uses (serve/server_parts/engines.py, http_api.py). serve/qwen4_kind.py's
+# ARCH = "qwen4exp_q4_lite" runs on the generic strata binary and is not listed here; its sidecar/draft
+# injection keys are blocked in prepare_config and UNSTATED_REFUSED.
+SHAPE_ENGINE_ARCH = frozenset({
+    "hy4flash", "inkling2_loop", "inkling2", "inkling2_loop_text",
+    "ling32", "nemochonk", "muse-glimmer",
+})
+_NEMOCHONK_COMPANIONS = frozenset({
+    "nemochonk-nano-95b-a7b-dmtp5.strata",
+    "nemochonk-nano-95b-a7b-vision.strata",
+})
+_MUSE_MODEL_RE = re.compile(r"muse[-_]glimmer(?:[-_.].*)?\.gguf$")
 
 
 def split_joined_args(args):
-    """Split joined engine arguments the way v0.2.23 serve does, without changing the caller's list."""
+    """Split joined engine arguments the way v0.2.23 serve does (enforced for v0.2.23 / v0.2.38 checkouts), without changing the caller's list."""
     out = []
     for item in args:
         match = _JOINED_ARG.match(item) if isinstance(item, str) else None
@@ -109,7 +126,7 @@ def split_joined_args(args):
 
 
 def terminal_replaces_generic_engine(exe, args):
-    """True when v0.2.23 would replace a generic strata executable with a shape engine.
+    """True when audited terminals (v0.2.23 / v0.2.38) would replace a generic strata executable with a shape engine.
 
     The decision matches ``_autocorrect_shape_config``: arguments already split as ``split_joined_args``
     splits them, the first ``--native`` or ``--model`` (a value that starts with ``--`` still counts),
@@ -128,6 +145,16 @@ def terminal_replaces_generic_engine(exe, args):
         return False
     name = model.replace("\\", "/").rsplit("/", 1)[-1].lower()
     if (name.startswith("hy4-flash") and name.endswith(".strata")) or "--engram" in args:
+        return True
+    if name.startswith("ling-3.2-air") and name.endswith(".strata"):
+        return True
+    if (
+        "nemochonk" in name
+        and not name.startswith(("mtp-", "mmproj-"))
+        and name not in _NEMOCHONK_COMPANIONS
+    ):
+        return True
+    if _MUSE_MODEL_RE.fullmatch(name):
         return True
     return ("inkling" in name and name.endswith((".strata", ".gguf"))) or "--dspark" in args
 
@@ -188,7 +215,12 @@ def prepare_config(path):
         raise ValueError("prepared model_name is not a plain model identifier")
     for field in ("gpu", "replicas", "layer_split", "split_serve", "fallback", "vision", "image", "images",
                   "mcp", "mcp_servers", "mcp_config", "before_load", "api_key", "api_keys", "telemetry_key",
-                  "telemetry_read_key", "lazy_load", "user_args", "idle_unload_s", "vram_elastic"):
+                  "telemetry_read_key", "lazy_load", "user_args", "idle_unload_s", "vram_elastic",
+                  "mtp", "qwen4_mtp", "qwen4_mtp_mode", "qwen4_mtp_sidecar", "qwen4_mtp_spec",
+                  "qwen4_mtp_min_p", "qwen4_mtp_q4",
+                  "qwen4_draft_vocab", "qwen4_loop", "loop_direct_t1"):
+        if field == "qwen4_mtp_mode" and doc.get(field) == "off":
+            continue
         if doc.get(field) not in (None, "", [], {}, False):
             raise ValueError(f"prepared config must leave {field} disabled")
     if type(doc.get("parallel", 1)) is not int or doc.get("parallel", 1) != 1:
@@ -206,7 +238,9 @@ def prepare_config(path):
     drafts = {}
     for i, item in enumerate(split):
         flag, equal, inline = item.partition("=")
-        if flag in {"--batch", "--slots", "--gpu", "--layer-split", "--device", "--devices", "--serve"}:
+        if flag in {"--batch", "--slots", "--gpu", "--layer-split", "--device", "--devices", "--serve",
+                    "--loop-adapter", "--loop-passes", "--loop-coda", "--loop", "--loop-file",
+                    "--loop-direct-t1"}:
             raise ValueError(f"prepared config contains unsupported engine flag {flag}")
         value = inline if equal else split[i + 1] if i + 1 < len(split) else ""
         if flag in {"--spec", "--draft-model", "--draft-conf"}:
@@ -253,7 +287,7 @@ def prepare_config(path):
             "STRATA_RUNTIME_", "XDG_")) for k in env):
         raise ValueError("prepared config cannot override the isolated runtime or card selection")
     doc["env"] = {**env, "ONEAPI_DEVICE_SELECTOR": selector}
-    return doc, {"engine": "strata", "source_commit": PIN, "engine_sha256": engine_sha,
+    return doc, {"engine": "strata", "source_commit": None, "engine_sha256": engine_sha,
                  "config_sha256": hashlib.sha256(raw).hexdigest(), "tokenizer_sha256": file_digest(tok / "tokenizer.json"),
                  "model_id": doc["model_name"], "selector": selector, "config": str(path), "draft_sha256": drafts,
                  "host_memory_settings": host_memory_settings(env, args)}
@@ -352,7 +386,7 @@ def require_selected_card(selector):
         raise ValueError(f"{selector} does not select the configured card ({card['pci']})")
 
 
-def source_inputs():
+def _source_inputs_and_commit():
     root = Path(os.environ["A770B_STRATA_ROOT"])
     python = Path(os.environ["A770B_STRATA_PYTHON"])
     if not root.is_absolute() or not python.is_absolute() or not os.access(python, os.X_OK):
@@ -361,9 +395,18 @@ def source_inputs():
     commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
     changed = subprocess.check_output([*git, "status", "--porcelain", "--untracked-files=normal", "--", "terminal"],
                                       text=True).strip()
-    if commit != PIN or changed or not (root / "terminal/serve/server.py").is_file():
-        raise ValueError("Strata terminal source must be a clean v0.2.23 checkout")
-    return root / "terminal", python
+    if commit not in AUDITED_PINS or changed or not (root / "terminal/serve/server.py").is_file():
+        versions = ", ".join(AUDITED_PINS.values())
+        raise ValueError(f"Strata terminal source must be a clean checkout of an audited release ({versions})")
+    return root / "terminal", python, commit
+
+
+def source_inputs():
+    terminal, python, _commit = _source_inputs_and_commit()
+    return terminal, python
+
+
+_DEFAULT_SOURCE_INPUTS = source_inputs
 
 
 def read_state(path):
@@ -490,46 +533,138 @@ def end_engines(state, grace):
 # "resident %.2f GiB, pinned %.2f GiB" is FileExpertSource's complement pinned_bytes().
 _MIRROR_LINE = re.compile(
     r"mirrored in pinned host memory \((?P<amount>\d+(?:\.\d+)?) GiB, \d+(?:\.\d+)? s\)")
+_MAPPED_HOST_LINE = re.compile(
+    r"in mapped host memory \((?P<amount>\d+(?:\.\d+)?) (?P<unit>MiB|GiB), \d+(?:\.\d+)? s\)")
+_VRAM_EMBED_LINE = re.compile(
+    r"native embedding: (?:placed directly in VRAM|cannot pin, kept in VRAM instead) \((?P<amount>\d+) MiB in VRAM\)")
+_STREAM_EXPERTS_LINE = re.compile(r"experts streamed from the GGUF on demand")
+_EXPERT_ARENA_LINE = re.compile(
+    r"strata generate: expert arena:|strata generate: loaded \d+(?:\.\d+)? GiB at \d+(?:\.\d+)? GiB/s")
 _OTHER_PINNED_LINES = (
     ("kv_streaming", re.compile(r"the K/V in (?P<amount>\d+(?:\.\d+)?) GiB of pinned RAM")),
     ("file_expert_complement", re.compile(
         r"resident \d+(?:\.\d+)? GiB, pinned (?P<amount>\d+(?:\.\d+)?) GiB")),
+    ("q4s_page_cache", re.compile(
+        r"Q4S experts mapped from .+?\((?P<amount>\d+(?:\.\d+)?) (?P<unit>MiB|GiB), OS page cache")),
 )
 _PINNED_MIRROR_NOTE = (
     "The figure is the GGUF expert mirror only (mirrored_bytes). Those other lines are not added: "
     "a KV-streaming line reports qsa_kv_host_bytes, and a FileExpertSource complement line reports that complement's pinned_bytes."
 )
+_MAPPED_HOST_NOTE = (
+    "The figure is the sum of reported mapped host memory lines (e.g. Strata 0.1.84). "
+    "Expert placement is proven (Q4S OS page cache or on-demand GGUF streaming) with no uncounted "
+    "host arena, complement pinned RAM, or KV-streaming allocations; other lines are not added."
+)
+_PAGE_CACHE_ONLY_NOTE = (
+    "No pinned mirror or mapped host memory line was reported; Q4S experts are mapped via the OS page cache "
+    "and are not counted as pinned host memory (value_bytes is 0)."
+)
+_VRAM_EMBED_PAGE_CACHE_NOTE = (
+    "The token embedding was placed in VRAM and the Q4S experts are OS page-cache mappings, "
+    "so no pinned host memory was reported (value_bytes is 0)."
+)
+_VRAM_EMBED_STREAM_NOTE = (
+    "The token embedding was placed in VRAM and experts are streamed from the GGUF on demand, "
+    "so no pinned host memory was reported (value_bytes is 0)."
+)
+
+
+def _bytes_from_unit(amount, unit="GiB"):
+    if unit == "MiB":
+        return round(float(amount) * 1024 ** 2)
+    if unit == "GiB":
+        return round(float(amount) * 1024 ** 3)
+    raise ValueError(f"unsupported memory unit: {unit}")
 
 
 def _gib_line(amount):
-    return round(float(amount) * 1024 ** 3)
+    return _bytes_from_unit(amount, "GiB")
 
 
 def observed_pinned_host_memory(log_path):
-    """Read the engine's GGUF expert-mirror line. Other pinned-memory lines are kept beside it and not added in."""
+    """Read Strata's pinned or mapped host-memory lines from the last engine start. Other lines are kept beside it."""
     try:
         lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
+    last_start = None
+    for idx, raw in enumerate(lines):
+        if "engine started:" in raw:
+            last_start = idx
+    if last_start is not None:
+        lines = lines[last_start + 1:]
+    others = []
+    host_mapped = []
+    vram_entries = []
+    vram_embed_seen = False
+    for raw in lines:
+        for kind, pattern in _OTHER_PINNED_LINES:
+            found = pattern.search(raw)
+            if found:
+                unit = found.groupdict().get("unit") or "GiB"
+                others.append({"kind": kind, "value_bytes": _bytes_from_unit(found.group("amount"), unit),
+                               "reported_text": raw.strip()[-300:], "included_in_value_bytes": False})
+        vram_match = _VRAM_EMBED_LINE.search(raw)
+        if vram_match:
+            vram_embed_seen = True
+            entry = {
+                "kind": "embedding_in_vram",
+                "value_bytes": _bytes_from_unit(vram_match.group("amount"), "MiB"),
+                "reported_text": raw.strip()[-300:],
+                "included_in_value_bytes": False,
+            }
+            vram_entries.append(entry)
+            others.append(entry)
+        for found in _MAPPED_HOST_LINE.finditer(raw):
+            if not vram_embed_seen:
+                host_mapped.append((found, raw))
     mirror = None
     for line in reversed(lines):
         match = _MIRROR_LINE.search(line)
         if match:
             mirror = (match, line)
             break
-    if mirror is None:
+    if mirror is not None:
+        match, line = mirror
+        for found, raw in host_mapped:
+            others.append({
+                "kind": "mapped_host_memory",
+                "value_bytes": _bytes_from_unit(found.group("amount"), found.group("unit")),
+                "reported_text": raw.strip()[-300:],
+                "included_in_value_bytes": False,
+            })
+        return {"value_bytes": _gib_line(match.group("amount")), "source": str(log_path),
+                "reported_text": line.strip()[-300:], "note": _PINNED_MIRROR_NOTE,
+                "other_pinned_lines": others}
+    has_uncounted = (
+        any(row["kind"] in ("kv_streaming", "file_expert_complement") for row in others)
+        or any(_EXPERT_ARENA_LINE.search(raw) for raw in lines)
+    )
+    page_cache = [row for row in others if row["kind"] == "q4s_page_cache"]
+    streamed = any(_STREAM_EXPERTS_LINE.search(raw) for raw in lines)
+    placement_proven = bool(page_cache or streamed)
+    if has_uncounted or not placement_proven:
         return None
-    match, line = mirror
-    others = []
-    for raw in lines:
-        for kind, pattern in _OTHER_PINNED_LINES:
-            found = pattern.search(raw)
-            if found:
-                others.append({"kind": kind, "value_bytes": _gib_line(found.group("amount")),
-                               "reported_text": raw.strip()[-300:], "included_in_value_bytes": False})
-    return {"value_bytes": _gib_line(match.group("amount")), "source": str(log_path),
-            "reported_text": line.strip()[-300:], "note": _PINNED_MIRROR_NOTE,
-            "other_pinned_lines": others}
+    if host_mapped:
+        total_bytes = sum(
+            _bytes_from_unit(found.group("amount"), found.group("unit"))
+            for found, _raw in host_mapped
+        )
+        reported = "; ".join(raw.strip() for _m, raw in host_mapped)[-300:]
+        return {"value_bytes": total_bytes, "source": str(log_path),
+                "reported_text": reported, "note": _MAPPED_HOST_NOTE,
+                "other_pinned_lines": others}
+    if vram_entries:
+        note = _VRAM_EMBED_PAGE_CACHE_NOTE if page_cache else _VRAM_EMBED_STREAM_NOTE
+        return {"value_bytes": 0, "source": str(log_path),
+                "reported_text": vram_entries[-1]["reported_text"], "note": note,
+                "other_pinned_lines": others}
+    if page_cache:
+        return {"value_bytes": 0, "source": str(log_path),
+                "reported_text": page_cache[-1]["reported_text"], "note": _PAGE_CACHE_ONLY_NOTE,
+                "other_pinned_lines": others}
+    return None
 
 
 def observe_host_memory(evidence_path):
@@ -844,7 +979,12 @@ def write_wait_result(record, mine, state):
 
 def start(path, config, ctx, timeout):
     doc, evidence = prepare_config(config)
-    terminal, python = source_inputs()
+    if source_inputs is _DEFAULT_SOURCE_INPUTS:
+        terminal, python, source_commit = _source_inputs_and_commit()
+    else:
+        terminal, python = source_inputs()
+        source_commit = None
+    evidence["source_commit"] = source_commit
     require_selected_card(evidence["selector"])
     if os.environ.get("A770B_HOST") != "127.0.0.1" or ctx < 1:
         raise ValueError("managed Strata requires numeric loopback and a positive context")

@@ -224,7 +224,7 @@ MEASURED_TASK_KEYS = {"quality", "wall_s", "context_tokens", "thinking"}
 ENGINE_VALUES = {"llama.cpp", "vllm", "sglang", "strata"}
 # These print no host-buffer figure. See may_omit_ram_gb_extra.
 NO_HOST_BUFFER_ENGINES = {"vllm", "sglang"}
-CHECKPOINT_FORMATS = {"gguf", "gptq", "awq", "safetensors"}
+CHECKPOINT_FORMATS = {"gguf", "gptq", "awq", "safetensors", "strata"}
 CHECKPOINT_REQUIRED_KEYS = {"format", "weight_quant", "activation_quant"}
 CHECKPOINT_KEYS = CHECKPOINT_REQUIRED_KEYS | {"evidence"}
 ACTIVATION_QUANT_VALUES = {"none", "fp16", "bf16", "int8", "int4"}
@@ -1220,7 +1220,7 @@ def validate(data, *, engines_recipes: dict[str, dict] | None = None) -> list[st
 
                 fmt = checkpoint.get("format")
                 if "format" in checkpoint and (not isinstance(fmt, str) or fmt not in CHECKPOINT_FORMATS):
-                    errors.append(f"{name}: checkpoint.format must be one of gguf, gptq, awq, safetensors")
+                    errors.append(f"{name}: checkpoint.format must be one of gguf, gptq, awq, safetensors, strata")
 
                 wq = checkpoint.get("weight_quant")
                 if "weight_quant" in checkpoint and (not isinstance(wq, str) or not wq):
