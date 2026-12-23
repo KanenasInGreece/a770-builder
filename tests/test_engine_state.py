@@ -410,12 +410,17 @@ def test_engines_catalog_validates_and_pins_all_six_recipes():
 
     strata = recipes["strata"]
     assert strata["pinned"] is True
-    assert strata["default_tested"] == "v0.2.23"
-    assert strata["upstream"]["version"] == "v0.2.23"
-    assert strata["upstream"]["commit"] == "4560d03793482ef367294cfbd86a4df8d5679e72"
+    assert strata["default_tested"] == "v0.2.38"
+    assert strata["upstream"]["version"] == "v0.2.38"
+    assert strata["upstream"]["commit"] == "91eb3c22e7e3986030e2304a5d6c77d7672c3494"
     assert (
         strata["upstream"]["engine_sha256"]
-        == "e20e1c14895dd12ed6c5fb67eedb7128c606f2940dbc80486a6a66c690e0b519"
+        == "33dc713f059bc32b7d2a37ffab1704a43423322d1a600bc4d65da06eb4d1afd3"
+    )
+    assert set(strata["tested_builds"]) == {"v0.2.38", "v0.2.23"}
+    assert (
+        strata["tested_builds"]["v0.2.23"]["commit"]
+        == "4560d03793482ef367294cfbd86a4df8d5679e72"
     )
     assert recipes["vllm-exl3"]["default_tested"] == "0.26.0-b2-15ded2f"
     assert recipes["vllm-exl3"]["upstream"]["dockerfile"] == "docker/Dockerfile"
@@ -2150,13 +2155,82 @@ def test_engines_catalog_optional_metadata_validation():
     doc["recipes"]["vllm"]["default_tested"] = doc["recipes"]["vllm"]["upstream"]["tag"]
     assert engine_state.validate_engines_doc(doc) == []
 
-    # strata is host_checkout with no tested_builds: default_tested must equal version.
+    # strata is host_checkout with tested_builds: default_tested must be in
+    # tested_builds and equal upstream.version.
     doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["default_tested"] = "v9.9.9"
+    errs = engine_state.validate_engines_doc(doc)
+    assert any("not in tested_builds" in e for e in errs)
+    assert any("upstream.version" in e for e in errs)
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["default_tested"] = "v0.2.23"
+    assert any("upstream.version" in e for e in engine_state.validate_engines_doc(doc))
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["default_tested"] = "v0.2.38"
+    assert engine_state.validate_engines_doc(doc) == []
+
+    # tested_builds optional Strata fields are validated.
+    for field, bad_val in (
+        ("engine_version", "  "),
+        ("engine_asset_url", ""),
+        ("engine_asset_sha256", "abcd"),
+        ("engine_sha256", "A" * 64),
+    ):
+        doc = json.loads(json.dumps(base))
+        doc["recipes"]["strata"]["tested_builds"]["v0.2.38"][field] = bad_val
+        assert any(
+            f"tested_builds.v0.2.38.{field}" in e
+            for e in engine_state.validate_engines_doc(doc)
+        ), (field, bad_val)
+
+    # host_checkout tested_builds entries require all five pin fields and no null commit.
+    for missing_key in (
+        "commit",
+        "engine_version",
+        "engine_asset_url",
+        "engine_asset_sha256",
+        "engine_sha256",
+    ):
+        doc = json.loads(json.dumps(base))
+        doc["recipes"]["strata"]["tested_builds"]["v0.2.23"].pop(missing_key)
+        assert any(
+            f"tested_builds.v0.2.23: missing key {missing_key}" in e
+            for e in engine_state.validate_engines_doc(doc)
+        ), missing_key
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["tested_builds"]["v0.2.23"]["commit"] = None
+    assert any(
+        "tested_builds.v0.2.23.commit" in e
+        for e in engine_state.validate_engines_doc(doc)
+    )
+
+    # host_checkout tested_builds[upstream.version] must match upstream pins.
+    for drift_key, drift_val in (
+        ("commit", "0" * 40),
+        ("engine_version", "0.1.99"),
+        ("engine_asset_url", "https://example.invalid/other.tar.gz"),
+        ("engine_asset_sha256", "0" * 64),
+        ("engine_sha256", "1" * 64),
+    ):
+        doc = json.loads(json.dumps(base))
+        doc["recipes"]["strata"]["tested_builds"]["v0.2.38"][drift_key] = drift_val
+        assert any(
+            f"tested_builds.v0.2.38.{drift_key}: must equal upstream.{drift_key}" in e
+            for e in engine_state.validate_engines_doc(doc)
+        ), drift_key
+
+    # host_checkout without tested_builds still requires default_tested == upstream.version.
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"].pop("tested_builds")
     doc["recipes"]["strata"]["default_tested"] = "v9.9.9"
     assert any("upstream.version" in e for e in engine_state.validate_engines_doc(doc))
 
     doc = json.loads(json.dumps(base))
-    doc["recipes"]["strata"]["default_tested"] = "v0.2.23"
+    doc["recipes"]["strata"].pop("tested_builds")
+    doc["recipes"]["strata"]["default_tested"] = "v0.2.38"
     assert engine_state.validate_engines_doc(doc) == []
 
     doc = json.loads(json.dumps(base))

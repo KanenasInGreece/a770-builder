@@ -64,6 +64,11 @@ EXPECTED_ENGINE = {
         "recipe": "strata",
         "build": "v0.2.23",
     },
+    ("b70.inference.json", "qwen4-35b-a3b-balanced-strata"): {
+        "recipe": "strata",
+        "build": "v0.2.38",
+        "commit": "91eb3c22e7e3986030e2304a5d6c77d7672c3494",
+    },
     ("b70.inference.json", "qwen38-27b-udq6k-sycl"): {
         "recipe": "llama-sycl",
         "build": "b12815",
@@ -118,6 +123,7 @@ SHIPPED_ROWS = (
     ("b70.inference.json", "qwen38-27b-q6k-qkv8-mtp-sycl"),
     ("b70.inference.json", "qwen38-27b-udq6k-sycl"),
     ("b70.inference.json", "qwen38-flash-next-iq3s-strata"),
+    ("b70.inference.json", "qwen4-35b-a3b-balanced-strata"),
 )
 
 
@@ -160,10 +166,18 @@ def test_directory_artifacts_have_no_local_path_and_strata_names_shards():
     assert prepared["prepare"]["recipe"] == "strata-pack"
     for item in prepared["files"]:
         assert item["local_path"] == item["path"].rsplit("/", 1)[-1]
+    qwen4 = shipped[("b70.inference.json", "qwen4-35b-a3b-balanced-strata")]
+    qwen4_art = qwen4["artifact"]
+    qwen4_paths = [item["path"] for item in qwen4_art["files"]]
+    assert set(qwen4_art["prepare"]["inputs"]).issubset(qwen4_paths)
+    assert qwen4_art["prepare"]["outputs"] == [qwen4["model"]]
+    assert qwen4_art["prepare"]["recipe"] == "strata-pack"
+    for item in qwen4_art["files"]:
+        assert item["local_path"] == f"Qwen4-35B-A3B-Balanced/{item['path']}"
     for _fname, name, prof in _shipped():
         if "artifact" not in prof or prof["model"].endswith(".gguf"):
             continue
-        if name == "qwen38-flash-next-iq3s-strata":
+        if name in {"qwen38-flash-next-iq3s-strata", "qwen4-35b-a3b-balanced-strata"}:
             continue
         artifact = prof["artifact"]
         assert "prepare" not in artifact, name

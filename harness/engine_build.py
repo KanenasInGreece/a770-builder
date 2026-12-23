@@ -2406,16 +2406,55 @@ def _host_requirements_note(rec: Mapping[str, Any]) -> str:
     return "Host Intel Level Zero runtime (libze1, libze-intel-gpu1)"
 
 
-def _strata_target_allowed(
-    build_arg: str | None,
-    version: str,
-    commit: str,
-    default_tested: str,
-) -> bool:
-    """True for the pinned release only. `latest` and other commits are not."""
-    if build_arg is None or build_arg in ("tested", version, default_tested):
-        return True
-    return build_arg.lower() == commit.lower()
+def _resolve_strata_pin(
+    rec: Mapping[str, Any], build_arg: str | None
+) -> tuple[str, dict[str, Any]]:
+    """Resolve a requested Strata build against upstream and tested_builds."""
+    upstream = rec["upstream"]
+    up_ver = _need_str(upstream, "version", "upstream")
+    up_commit = _need_str(upstream, "commit", "upstream")
+    default_tested = _need_str(rec, "default_tested", "strata")
+    if build_arg in (None, "tested", default_tested, up_ver) or (
+        isinstance(build_arg, str) and build_arg.lower() == up_commit.lower()
+    ):
+        return up_ver, dict(upstream)
+    tested_builds = rec.get("tested_builds")
+    if isinstance(tested_builds, dict) and isinstance(build_arg, str) and build_arg:
+        for bid, bmeta in tested_builds.items():
+            if not isinstance(bmeta, dict):
+                continue
+            raw_commit = bmeta.get("commit")
+            if build_arg == bid or (
+                isinstance(raw_commit, str)
+                and raw_commit
+                and build_arg.lower() == raw_commit.lower()
+            ):
+                repo = _need_str(upstream, "repo", "upstream")
+                resolved = {"repo": repo, "version": bid, **bmeta}
+                for key in (
+                    "commit",
+                    "engine_version",
+                    "engine_asset_url",
+                    "engine_asset_sha256",
+                    "engine_sha256",
+                ):
+                    _need_str(resolved, key, f"tested_builds.{bid}")
+                return bid, resolved
+    if isinstance(tested_builds, dict) and any(k != up_ver for k in tested_builds):
+        allowed = ", ".join(
+            [up_ver, *(k for k in tested_builds if k != up_ver)]
+        )
+        pin_msg = (
+            f"Strata is pinned to {up_ver} ({up_commit}); "
+            f"allowed tested builds: {allowed}"
+        )
+    else:
+        pin_msg = f"Strata is pinned to {up_ver} ({up_commit})"
+    raise EngineBuildError(
+        f"{pin_msg}; refusing --build {build_arg!r}. Bring your own checkout with "
+        "A770B_STRATA_ROOT, A770B_STRATA_PYTHON, and "
+        "A770B_STRATA_ENGINE_SHA256."
+    )
 
 
 def _plan_strata(
@@ -2431,17 +2470,8 @@ def _plan_strata(
     Strata has no image, so the plan names the archive and install paths
     instead of a tag or a CA refresh.
     """
-    upstream = rec["upstream"]
-    version = _need_str(upstream, "version", "upstream")
+    version, upstream = _resolve_strata_pin(rec, build_arg)
     commit = _need_str(upstream, "commit", "upstream")
-    default_tested = _need_str(rec, "default_tested", recipe)
-    if not _strata_target_allowed(build_arg, version, commit, default_tested):
-        raise EngineBuildError(
-            f"Strata is pinned to {version} ({commit}) for this round; "
-            f"refusing --build {build_arg!r}. Bring your own checkout with "
-            "A770B_STRATA_ROOT, A770B_STRATA_PYTHON, and "
-            "A770B_STRATA_ENGINE_SHA256."
-        )
     install = data_dir / "engines" / "strata" / version
     action = "host checkout of pinned commit"
     if subcommand == "update":
@@ -3059,8 +3089,7 @@ def _build_strata(
     renames, removes the half-built tree and puts the previous directory
     back.
     """
-    upstream = rec["upstream"]
-    version = _need_str(upstream, "version", "upstream")
+    version, upstream = _resolve_strata_pin(rec, plan.requested_build_id)
     commit = _need_str(upstream, "commit", "upstream")
     asset_url = _need_str(upstream, "engine_asset_url", "upstream")
     asset_sha = _need_str(upstream, "engine_asset_sha256", "upstream")
@@ -3203,8 +3232,7 @@ def _update_strata(
     lock_doc: dict[str, Any] | None,
 ) -> int:
     """Keep the pinned install when its hashes still match; otherwise install."""
-    upstream = rec["upstream"]
-    version = _need_str(upstream, "version", "upstream")
+    version, upstream = _resolve_strata_pin(rec, plan.requested_build_id)
     if _strata_already_installed(
         lock_doc=lock_doc,
         recipe=plan.recipe,
@@ -4224,7 +4252,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Target: tested, latest, b<N>, or a commit. "
-            "Strata accepts only its pinned build."
+            "Strata accepts its tested builds (v0.2.38 by default, or v0.2.23) "
+            "and their commits."
         ),
     )
     build_p.add_argument("--yes", action="store_true", help="Confirm network/Docker mutations.")

@@ -2474,6 +2474,308 @@
           "--enable-per-request-metrics": true
         }
       }
+    },
+    "qwen4-35b-a3b-balanced-strata": {
+      "artifact": {
+        "repo": "strata-engine/Qwen4-35B-A3B-Strata",
+        "revision": "7075570aadec5c33168c9295521d032bc2b83c48",
+        "licence": "apache-2.0",
+        "files": [
+          {
+            "path": "Qwen4-35B-A3B-Balanced.strata",
+            "bytes": 22636199936,
+            "sha256": "8f2ee55fe78b42653909e2d21caa8a120e7e9cf055b4af30506b2beca1340be7",
+            "local_path": "Qwen4-35B-A3B-Balanced/Qwen4-35B-A3B-Balanced.strata"
+          },
+          {
+            "path": "Qwen4-35B-A3B-PLE-Q4.gguf",
+            "bytes": 11520226288,
+            "sha256": "2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60",
+            "local_path": "Qwen4-35B-A3B-Balanced/Qwen4-35B-A3B-PLE-Q4.gguf"
+          },
+          {
+            "path": "tokenizer/chat_template.jinja",
+            "bytes": 11897,
+            "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+            "local_path": "Qwen4-35B-A3B-Balanced/tokenizer/chat_template.jinja"
+          },
+          {
+            "path": "tokenizer/generation_config.json",
+            "bytes": 201,
+            "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc",
+            "local_path": "Qwen4-35B-A3B-Balanced/tokenizer/generation_config.json"
+          },
+          {
+            "path": "tokenizer/tiktoken.model",
+            "bytes": 4827458,
+            "sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+            "local_path": "Qwen4-35B-A3B-Balanced/tokenizer/tiktoken.model"
+          },
+          {
+            "path": "tokenizer/tokenizer.json",
+            "bytes": 13305274,
+            "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+            "local_path": "Qwen4-35B-A3B-Balanced/tokenizer/tokenizer.json"
+          },
+          {
+            "path": "tokenizer/tokenizer_config.json",
+            "bytes": 8645,
+            "sha256": "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9",
+            "local_path": "Qwen4-35B-A3B-Balanced/tokenizer/tokenizer_config.json"
+          }
+        ],
+        "prepare": {
+          "recipe": "strata-pack",
+          "inputs": [
+            "Qwen4-35B-A3B-Balanced.strata",
+            "Qwen4-35B-A3B-PLE-Q4.gguf"
+          ],
+          "outputs": [
+            "Qwen4-35B-A3B-Balanced.strata.json"
+          ]
+        }
+      },
+      "engine_tested": {
+        "recipe": "strata",
+        "build": "v0.2.38",
+        "commit": "91eb3c22e7e3986030e2304a5d6c77d7672c3494"
+      },
+      "model": "Qwen4-35B-A3B-Balanced.strata.json",
+      "ctx": 122880,
+      "useful_ctx": 122880,
+      "useful_ctx_rule": "prefill-absorb-v1",
+      "kv": "int8",
+      "kv_v": "int8",
+      "reasoning": "on",
+      "extra": "",
+      "timeout_s": 298,
+      "vram_gib_after_load": 22.469303131103516,
+      "ram_gb_extra": 0.0,
+      "speed": {
+        "decode_tps": {
+          "8k": 71.3285731329939,
+          "32k": 81.12489872549078,
+          "64k": 79.8502128068879,
+          "100k": 69.74395783974042
+        },
+        "prefill_tps": {
+          "8k": 1544.5246503477722,
+          "32k": 1712.379337700898,
+          "64k": 1707.8013101800252,
+          "100k": 1697.4902624167564
+        },
+        "delivered": {
+          "prefill_tps": 774.0,
+          "decode_tps": 86.1,
+          "source": "qwen4-35b-a3b-balanced-strata-suite-20261223-114855-62459.json"
+        },
+        "bench": {
+          "tool": "llama-benchy",
+          "prompt": 8192,
+          "gen": 128,
+          "flags": "--pp 8192 32768 65536 100000 --tg 128 --depth 0 --runs 3 --concurrency 1 --no-cache --skip-coherence --latency-mode generation --extra-body return_token_ids=false",
+          "at_depth": {
+            "8192": {
+              "pp": 1544.5246503477722,
+              "tg": 71.3285731329939
+            },
+            "32768": {
+              "pp": 1712.379337700898,
+              "tg": 81.12489872549078
+            },
+            "65536": {
+              "pp": 1707.8013101800252,
+              "tg": 79.8502128068879
+            },
+            "100000": {
+              "pp": 1697.4902624167564,
+              "tg": 69.74395783974042
+            }
+          },
+          "source": "speed-bench.mapped.json"
+        },
+        "far_end": {
+          "tokens": 99857,
+          "prefill_tps": 1803.0,
+          "decode_tps": 71.9,
+          "ttft_s": 55.4
+        },
+        "absorb_s": {
+          "8k": 5.0,
+          "far_end": 55.4
+        }
+      },
+      "task": "code-edit",
+      "measured_on": "Arc Pro B70 32 GB, Strata v0.2.38 with SYCL engine strata-q4-lite 0.1.84, 2026-12-23",
+      "use_for": "Text-only Qwen4-35B-A3B for code edits with one request at a time and experts mapped via the OS page cache rather than pinned host RAM. Served at 122,880 tokens with a 32,000-token output limit, which leaves a 90,880-token prompt window. The counted coding stages took 47 to 298 s each; the largest single request in a counted stage was 40,756 prompt tokens, so the 100,000-token depth rests on the depth probe and speed readings, not on a coding task. Because the 21.08 GiB Q4S experts are mapped through the OS page cache rather than locked in pinned memory, keep host RAM headroom available and do not run beside another memory-heavy job. The run config points Strata at pack/tokenizer, while benchmarking and qualify take the HF tokenizer/ directory via --tokenizer.",
+      "capability": {},
+      "source": "https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata/tree/7075570aadec5c33168c9295521d032bc2b83c48",
+      "family": "qwen4",
+      "architecture": "qwen4_moe",
+      "quant": "Balanced-Q4S",
+      "category": "moe",
+      "weight_class": "35b-a3b",
+      "params_b": {
+        "total": 35,
+        "active": 3
+      },
+      "checkpoint": {
+        "format": "strata",
+        "weight_quant": "Balanced-Q4S",
+        "activation_quant": "none",
+        "evidence": "Pinned strata-engine/Qwen4-35B-A3B-Strata Balanced.strata and PLE-Q4.gguf prepared with Strata v0.2.38 tools into a 40x256 Q4S native pack."
+      },
+      "capability_source": "The strata-engine/Qwen4-35B-A3B-Strata model card documents the Balanced Q4S and PLE-Q4 conversion. The local measurements use the pinned checkpoint and the B70 kit.",
+      "engine": "strata",
+      "backend": "strata",
+      "instrument": "SUITE-1@2",
+      "evidence": "SUITE-1@2 qualification passed 3 of 3 counted stages and 7 of 7 total (the design stage and all three reference exercises also passed), with 0 length stops. The 100,000-token depth probe scored 3/3 at 99,759 tokens. The far-end reading at 99,857 tokens was 71.9 tok/s decode, 1,803 tok/s prefill and 55.4 s to first token, with 0 resets. llama-benchy at 8,192, 32,768, 65,536 and 100,000 prompt tokens read 71.3, 81.1, 79.9 and 69.7 tok/s decode and 1,544.5, 1,712.4, 1,707.8 and 1,697.5 tok/s prefill; delivered during the suite was 86.1 tok/s decode and 774.0 tok/s prefill. GPU memory was 22.47 GiB after load and 23.43 GiB at peak under a 28.8 GiB cap. Pinned host RAM was 0.0 GiB, with the 970 MiB token embedding placed in VRAM and 21.08 GiB of Q4S experts mapped via the OS page cache.",
+      "card": "b70",
+      "mode": "inference",
+      "requests": {
+        "max_prompt_tokens": 40756,
+        "max_completion_tokens": 15089,
+        "length_stops": 0,
+        "prefill_tps": null,
+        "decode_tps": null,
+        "source": "qwen4-35b-a3b-balanced-strata-suite-20261223-114855-62459.json"
+      },
+      "profiling": {
+        "contract": 1,
+        "engine": "strata",
+        "flags": [],
+        "confirmed": {}
+      },
+      "depth_probe_100k": "pass (3/3)",
+      "suite": {
+        "briefs": 3,
+        "runs": 3,
+        "passed": 3,
+        "source": "qualification",
+        "timeouts": 0,
+        "mean_wall_s": 198.7,
+        "instrument": "SUITE-1@2",
+        "stages": [
+          {
+            "id": "s0-design",
+            "working": true,
+            "conformance": null,
+            "lines": 37,
+            "budget_lines": 60,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 94,
+            "axes": [
+              "maintainable",
+              "usable"
+            ],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "s1-frontend",
+            "working": true,
+            "conformance": null,
+            "lines": 40,
+            "budget_lines": 180,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 251,
+            "axes": [
+              "maintainable",
+              "usable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "s2-backend",
+            "working": true,
+            "conformance": null,
+            "lines": 55,
+            "budget_lines": 120,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 47,
+            "axes": [
+              "maintainable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "s3-optimise",
+            "working": true,
+            "conformance": null,
+            "lines": 66,
+            "budget_lines": 150,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 298,
+            "axes": [
+              "maintainable"
+            ],
+            "counts_toward_pass": true
+          },
+          {
+            "id": "ref-cpp-binary-search-tree",
+            "working": true,
+            "conformance": null,
+            "lines": 73,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 233,
+            "axes": [],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "ref-javascript-forth",
+            "working": true,
+            "conformance": null,
+            "lines": 112,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 289,
+            "axes": [],
+            "counts_toward_pass": false
+          },
+          {
+            "id": "ref-python-pov",
+            "working": true,
+            "conformance": null,
+            "lines": 2,
+            "budget_lines": null,
+            "maintainable": null,
+            "usable": null,
+            "wall_s": 172,
+            "axes": [],
+            "counts_toward_pass": false
+          }
+        ]
+      },
+      "fit": {
+        "code": "SUITE-1: 3/3 stages passed, mean wall 198.7s (this qualification)",
+        "write": "not measured"
+      },
+      "measured_tasks": {
+        "s1-frontend": {
+          "quality": "pass",
+          "wall_s": 251,
+          "context_tokens": 231562,
+          "thinking": "on"
+        },
+        "s2-backend": {
+          "quality": "pass",
+          "wall_s": 47,
+          "context_tokens": 80223,
+          "thinking": "on"
+        },
+        "s3-optimise": {
+          "quality": "pass",
+          "wall_s": 298,
+          "context_tokens": 614062,
+          "thinking": "on"
+        }
+      }
     }
   }
 }

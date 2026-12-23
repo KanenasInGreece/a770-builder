@@ -2389,21 +2389,25 @@ def test_strata_refuses_symlink_before_clone(tmp_path: Path):
     bin_dir.mkdir()
     env = _clean_env(tmp_path, bin_dir)
     real = tmp_path / "real-data"
-    existing = real / "engines" / "strata" / "v0.2.23"
+    existing = real / "engines" / "strata" / "v0.2.38"
     existing.mkdir(parents=True)
     (existing / "keep").write_text("stay\n", encoding="utf-8")
     link = tmp_path / "link-data"
     link.symlink_to(real)
     env["A770B_DATA"] = str(link)
-    engines = _write_catalog(
-        tmp_path,
-        lambda cat: cat["recipes"]["strata"]["upstream"].update(
+    def _mutate_symlink_catalog(cat: dict) -> None:
+        strata = cat["recipes"]["strata"]
+        strata["upstream"].update(
             {
                 "repo": "file:///missing-strata-repo.git",
                 "engine_asset_url": "https://127.0.0.1/not-downloaded.tar.gz",
             }
-        ),
-    )
+        )
+        strata["tested_builds"]["v0.2.38"][
+            "engine_asset_url"
+        ] = "https://127.0.0.1/not-downloaded.tar.gz"
+
+    engines = _write_catalog(tmp_path, _mutate_symlink_catalog)
     env["A770B_ENGINES_FILE"] = str(engines)
     res = _run_engine(env, "build", "strata", "--yes")
     assert res.returncode == 2, res.stdout + res.stderr
@@ -2415,14 +2419,14 @@ def test_strata_refuses_symlink_before_clone(tmp_path: Path):
     data = tmp_path / "plain-data"
     data.mkdir()
     outside = tmp_path / "outside-strata"
-    (outside / "strata" / "v0.2.23").mkdir(parents=True)
-    (outside / "strata" / "v0.2.23" / "keep").write_text("stay\n", encoding="utf-8")
+    (outside / "strata" / "v0.2.38").mkdir(parents=True)
+    (outside / "strata" / "v0.2.38" / "keep").write_text("stay\n", encoding="utf-8")
     (data / "engines").symlink_to(outside)
     env["A770B_DATA"] = str(data)
     linked_engines = _run_engine(env, "build", "strata", "--yes")
     assert linked_engines.returncode == 2, linked_engines.stdout + linked_engines.stderr
     assert "symlinked" in linked_engines.stderr
-    assert (outside / "strata" / "v0.2.23" / "keep").read_text(encoding="utf-8") == "stay\n"
+    assert (outside / "strata" / "v0.2.38" / "keep").read_text(encoding="utf-8") == "stay\n"
     assert not (data / "engines.lock.json").exists()
 
 
@@ -2436,7 +2440,7 @@ def test_publish_symlink_above_data_dir_is_allowed(tmp_path: Path):
     target = data / "engines" / "sglang" / "build-id"
     engine_build._refuse_symlink_chain(target, data, "overlay directory")
     engine_build._refuse_symlink_chain(
-        data / "engines" / "strata" / "v0.2.23", data, "strata install directory"
+        data / "engines" / "strata" / "v0.2.38", data, "strata install directory"
     )
 
 
@@ -2897,22 +2901,22 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
         data = Path(env["A770B_DATA"])
 
         def _catalog(path: str, asset_sha: str, binary_sha: str) -> None:
-            engines = _write_catalog(
-                tmp_path,
-                lambda cat: cat["recipes"]["strata"]["upstream"].update(
-                    {
-                        "repo": f"file://{bare}",
-                        "commit": commit,
-                        "engine_asset_url": f"{base}{path}",
-                        "engine_asset_sha256": asset_sha,
-                        "engine_sha256": binary_sha,
-                    }
-                ),
-            )
+            def _mutate_host_catalog(cat: dict) -> None:
+                strata = cat["recipes"]["strata"]
+                pins = {
+                    "commit": commit,
+                    "engine_asset_url": f"{base}{path}",
+                    "engine_asset_sha256": asset_sha,
+                    "engine_sha256": binary_sha,
+                }
+                strata["upstream"].update({"repo": f"file://{bare}", **pins})
+                strata["tested_builds"]["v0.2.38"].update(pins)
+
+            engines = _write_catalog(tmp_path, _mutate_host_catalog)
             env["A770B_ENGINES_FILE"] = str(engines)
 
         _catalog("/good.tar.gz", _sha256(good), engine_sha)
-        install = data / "engines" / "strata" / "v0.2.23"
+        install = data / "engines" / "strata" / "v0.2.38"
         planned = _run_engine(env, "build", "strata", "--plan")
         assert planned.returncode == 0, planned.stderr
         for needle in (
@@ -2942,7 +2946,7 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
         for bad in ("latest", "a" * 40):
             rejected = _run_engine(env, "build", "strata", "--build", bad, "--yes")
             assert rejected.returncode == 2, rejected.stdout + rejected.stderr
-            assert "pinned to v0.2.23" in rejected.stderr
+            assert "pinned to v0.2.38" in rejected.stderr
             assert commit in rejected.stderr
             assert "A770B_STRATA_ROOT" in rejected.stderr
             assert "A770B_STRATA_PYTHON" in rejected.stderr
@@ -3031,12 +3035,12 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
         lock = engine_state.read_lock(data, recipes=recipes)
         assert lock is not None
         entry = lock["recipes"]["strata"]
-        assert entry["active_build"] == "v0.2.23"
-        meta = entry["builds"]["v0.2.23"]
+        assert entry["active_build"] == "v0.2.38"
+        meta = entry["builds"]["v0.2.38"]
         assert meta["channel"] == "tested"
         assert meta["ca_refreshed"] is False
         assert meta["commit"] == commit
-        assert meta["engine_version"] == "0.1.69"
+        assert meta["engine_version"] == "0.1.84"
         assert meta["engine_asset_sha256"] == _sha256(good)
         assert meta["engine_sha256"] == engine_sha
         assert meta["checkout_dir"] == str(checkout)
@@ -3063,7 +3067,7 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
         assert hits["n"] == hits_after
         lock = engine_state.read_lock(data, recipes=recipes)
         assert lock is not None
-        assert lock["recipes"]["strata"]["builds"]["v0.2.23"]["built_at"] == built_at
+        assert lock["recipes"]["strata"]["builds"]["v0.2.38"]["built_at"] == built_at
 
         lock_bytes = (data / "engines.lock.json").read_bytes()
         marker = install / "KEEP"
@@ -3182,7 +3186,7 @@ def test_strata_interrupt_after_promote_restores_the_previous_tree(
     plan = engine_build._plan_strata(
         "strata", rec, build_arg=None, data_dir=data, subcommand="build"
     )
-    final = data / "engines" / "strata" / "v0.2.23"
+    final = data / "engines" / "strata" / "v0.2.38"
     final.mkdir(parents=True)
     (final / "KEEP").write_text("old\n", encoding="utf-8")
     _stub_strata_steps(monkeypatch, engine_bytes)
@@ -3216,7 +3220,7 @@ def test_strata_interrupt_after_lock_replace_keeps_the_recorded_tree(
     plan = engine_build._plan_strata(
         "strata", rec, build_arg=None, data_dir=data, subcommand="build"
     )
-    final = data / "engines" / "strata" / "v0.2.23"
+    final = data / "engines" / "strata" / "v0.2.38"
     final.mkdir(parents=True)
     (final / "KEEP").write_text("old\n", encoding="utf-8")
     _stub_strata_steps(monkeypatch, engine_bytes)
@@ -3251,7 +3255,7 @@ def test_strata_interrupt_after_lock_replace_keeps_the_recorded_tree(
     assert list(data.rglob(".old-*")) == []
     lock = engine_state.read_lock(data, recipes=recipes)
     assert lock is not None
-    assert lock["recipes"]["strata"]["builds"]["v0.2.23"]["checkout_dir"] == str(
+    assert lock["recipes"]["strata"]["builds"]["v0.2.38"]["checkout_dir"] == str(
         final / "src"
     )
 
@@ -3268,13 +3272,13 @@ def _seed_strata_lock(
         rec = doc.setdefault("recipes", {}).setdefault(
             "strata", {"active_build": None, "builds": {}}
         )
-        rec["active_build"] = "v0.2.23"
-        rec.setdefault("builds", {})["v0.2.23"] = {
+        rec["active_build"] = "v0.2.38"
+        rec.setdefault("builds", {})["v0.2.38"] = {
             "channel": "tested",
             "built_at": built_at,
             "ca_refreshed": False,
             "commit": "a" * 40,
-            "engine_version": "0.1.69",
+            "engine_version": "0.1.84",
             "engine_asset_sha256": "ab" * 32,
             "engine_sha256": engine_sha256,
             "checkout_dir": str(final / "src"),
@@ -3295,7 +3299,7 @@ def test_strata_failure_keeps_the_tree_when_another_recipe_rewrites_the_lock(
     plan = engine_build._plan_strata(
         "strata", rec, build_arg=None, data_dir=data, subcommand="build"
     )
-    final = data / "engines" / "strata" / "v0.2.23"
+    final = data / "engines" / "strata" / "v0.2.38"
     final.mkdir(parents=True)
     (final / "KEEP").write_text("working\n", encoding="utf-8")
     _seed_strata_lock(data, recipes, final)
@@ -3327,7 +3331,7 @@ def test_strata_failure_keeps_the_tree_when_another_recipe_rewrites_the_lock(
     lock = engine_state.read_lock(data, recipes=recipes)
     assert lock is not None
     assert lock["checks"]["other"]["checked_at"] == "2024-06-01T00:00:00Z"
-    assert lock["recipes"]["strata"]["builds"]["v0.2.23"]["built_at"] == (
+    assert lock["recipes"]["strata"]["builds"]["v0.2.38"]["built_at"] == (
         "2020-01-01T00:00:00Z"
     )
 
@@ -3341,7 +3345,7 @@ def test_strata_failure_keeps_the_tree_when_another_run_rewrites_the_entry(
     plan = engine_build._plan_strata(
         "strata", rec, build_arg=None, data_dir=data, subcommand="build"
     )
-    final = data / "engines" / "strata" / "v0.2.23"
+    final = data / "engines" / "strata" / "v0.2.38"
     final.mkdir(parents=True)
     (final / "KEEP").write_text("working\n", encoding="utf-8")
     _seed_strata_lock(data, recipes, final)
@@ -3349,7 +3353,7 @@ def test_strata_failure_keeps_the_tree_when_another_run_rewrites_the_entry(
 
     def _install(_checkout, _venv, _env):
         def _rewrite(doc: dict) -> dict:
-            entry = doc["recipes"]["strata"]["builds"]["v0.2.23"]
+            entry = doc["recipes"]["strata"]["builds"]["v0.2.38"]
             entry["built_at"] = "2099-01-01T00:00:00Z"
             entry["engine_sha256"] = "ee" * 32
             return doc
@@ -3371,7 +3375,7 @@ def test_strata_failure_keeps_the_tree_when_another_run_rewrites_the_entry(
     assert list(data.rglob(".old-*")) == []
     lock = engine_state.read_lock(data, recipes=recipes)
     assert lock is not None
-    saved = lock["recipes"]["strata"]["builds"]["v0.2.23"]
+    saved = lock["recipes"]["strata"]["builds"]["v0.2.38"]
     assert saved["built_at"] == "2099-01-01T00:00:00Z"
     assert saved["engine_sha256"] == "ee" * 32
     assert saved["checkout_dir"] == str(final / "src")
@@ -3386,7 +3390,7 @@ def test_strata_failure_before_promotion_ignores_a_leftover_old_dir(
     plan = engine_build._plan_strata(
         "strata", rec, build_arg=None, data_dir=data, subcommand="build"
     )
-    final = data / "engines" / "strata" / "v0.2.23"
+    final = data / "engines" / "strata" / "v0.2.38"
     final.mkdir(parents=True)
     (final / "KEEP").write_text("working\n", encoding="utf-8")
     leftover = final.parent / f".old-{os.getpid()}-{final.name}"
@@ -3419,7 +3423,7 @@ def test_strata_failure_does_not_follow_a_symlinked_old_dir(
     plan = engine_build._plan_strata(
         "strata", rec, build_arg=None, data_dir=data, subcommand="build"
     )
-    final = data / "engines" / "strata" / "v0.2.23"
+    final = data / "engines" / "strata" / "v0.2.38"
     final.mkdir(parents=True)
     (final / "KEEP").write_text("working\n", encoding="utf-8")
     outside = tmp_path / "outside"
@@ -3444,6 +3448,133 @@ def test_strata_failure_does_not_follow_a_symlinked_old_dir(
     assert (final / "KEEP").read_text(encoding="utf-8") == "working\n"
     assert link.is_symlink()
     assert (outside / "KEEP").read_text(encoding="utf-8") == "linked\n"
+
+
+def test_strata_tested_builds_plan_resolves_v0223_by_version_and_commit(tmp_path: Path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = _clean_env(tmp_path, bin_dir)
+    for build_arg in ("v0.2.23", "4560d03793482ef367294cfbd86a4df8d5679e72"):
+        planned = _run_engine(env, "build", "strata", "--build", build_arg, "--plan")
+        assert planned.returncode == 0, planned.stdout + planned.stderr
+        assert "target:          v0.2.23" in planned.stdout
+        assert "commit:          4560d03793482ef367294cfbd86a4df8d5679e72" in planned.stdout
+        assert "strata-engine-0.1.69-linux-x86_64-sycl.tar.gz" in planned.stdout
+        assert (
+            "94f0a892515280310da23bd49b49f37940867f223f520b3d5d4d33a2c07f08c3"
+            in planned.stdout
+        )
+
+
+def test_strata_resolve_refuses_null_commit_and_partial_tested_build():
+    catalog = engine_state.load_engines(ROOT / "config" / "engines.json")
+    rec = json.loads(json.dumps(catalog["recipes"]["strata"]))
+    rec["tested_builds"]["v0.2.23"]["commit"] = None
+    with pytest.raises(engine_build.EngineBuildError, match="refusing --build 'none'"):
+        engine_build._resolve_strata_pin(rec, "none")
+
+    partial = json.loads(json.dumps(catalog["recipes"]["strata"]))
+    partial["tested_builds"]["v0.2.23"].pop("engine_sha256")
+    with pytest.raises(engine_build.EngineBuildError, match="engine_sha256"):
+        engine_build._resolve_strata_pin(partial, "v0.2.23")
+
+
+def test_strata_build_non_default_tested_build_v0223(tmp_path: Path):
+    """Build the non-default v0.2.23 pin from tested_builds without Docker."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl CLI required for local TLS ThreadingHTTPServer test")
+
+    bare, commit = _create_bare_repo(
+        tmp_path,
+        "strata-v0223-src",
+        {
+            "terminal/serve/server.py": "print('ok')\n",
+            "terminal/requirements.txt": "# offline fixture\n",
+        },
+    )
+    engine_bytes = b"strata-engine-v0223\n"
+    good = _gz_tar([("rel-prefix/strata", "file", engine_bytes)])
+    asset_sha = _sha256(good)
+    engine_sha = _sha256(engine_bytes)
+    cert_file = tmp_path / "cert.pem"
+    key_file = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key_file), "-out", str(cert_file), "-days", "1",
+            "-subj", "/CN=127.0.0.1",
+            "-addext", "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):  # noqa: N802
+            if self.path != "/v0223.tar.gz":
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(good)))
+            self.end_headers()
+            self.wfile.write(good)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"https://127.0.0.1:{port}"
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        _write_exec(bin_dir / "uv", "#!/bin/sh\nexit 0\n")
+        env = _clean_env(tmp_path, bin_dir)
+        env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+        env["A770B_DOCKER"] = str(tmp_path / "missing-docker")
+        env["SSL_CERT_FILE"] = str(cert_file)
+        data = Path(env["A770B_DATA"])
+
+        def _mutate_catalog(cat: dict) -> None:
+            strata = cat["recipes"]["strata"]
+            strata["upstream"]["repo"] = f"file://{bare}"
+            strata["tested_builds"]["v0.2.23"].update(
+                {
+                    "commit": commit,
+                    "engine_version": "0.1.69",
+                    "engine_asset_url": f"{base}/v0223.tar.gz",
+                    "engine_asset_sha256": asset_sha,
+                    "engine_sha256": engine_sha,
+                }
+            )
+
+        env["A770B_ENGINES_FILE"] = str(_write_catalog(tmp_path, _mutate_catalog))
+        built = _run_engine(env, "build", "strata", "--build", "v0.2.23", "--yes")
+        assert built.returncode == 0, built.stdout + built.stderr
+        install = data / "engines" / "strata" / "v0.2.23"
+        assert (install / "src" / "terminal" / "serve" / "server.py").is_file()
+        assert not (data / "engines" / "strata" / "v0.2.38").exists()
+        recipes = engine_state.known_recipes(env["A770B_ENGINES_FILE"])
+        lock = engine_state.read_lock(data, recipes=recipes)
+        assert lock is not None
+        entry = lock["recipes"]["strata"]
+        assert entry["active_build"] == "v0.2.23"
+        meta = entry["builds"]["v0.2.23"]
+        assert meta["commit"] == commit
+        assert meta["engine_version"] == "0.1.69"
+        assert meta["engine_asset_sha256"] == asset_sha
+        assert meta["engine_sha256"] == engine_sha
+        assert meta["checkout_dir"] == str(install / "src")
+        assert meta["engine_bin"] == str(install / "engine" / "rel-prefix" / "strata")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_sglang_lock_failure_restores_the_previous_overlay(
