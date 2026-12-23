@@ -2185,6 +2185,43 @@ def test_engines_catalog_optional_metadata_validation():
             for e in engine_state.validate_engines_doc(doc)
         ), (field, bad_val)
 
+    # host_checkout tested_builds entries require all five pin fields and no null commit.
+    for missing_key in (
+        "commit",
+        "engine_version",
+        "engine_asset_url",
+        "engine_asset_sha256",
+        "engine_sha256",
+    ):
+        doc = json.loads(json.dumps(base))
+        doc["recipes"]["strata"]["tested_builds"]["v0.2.23"].pop(missing_key)
+        assert any(
+            f"tested_builds.v0.2.23: missing key {missing_key}" in e
+            for e in engine_state.validate_engines_doc(doc)
+        ), missing_key
+
+    doc = json.loads(json.dumps(base))
+    doc["recipes"]["strata"]["tested_builds"]["v0.2.23"]["commit"] = None
+    assert any(
+        "tested_builds.v0.2.23.commit" in e
+        for e in engine_state.validate_engines_doc(doc)
+    )
+
+    # host_checkout tested_builds[upstream.version] must match upstream pins.
+    for drift_key, drift_val in (
+        ("commit", "0" * 40),
+        ("engine_version", "0.1.99"),
+        ("engine_asset_url", "https://example.invalid/other.tar.gz"),
+        ("engine_asset_sha256", "0" * 64),
+        ("engine_sha256", "1" * 64),
+    ):
+        doc = json.loads(json.dumps(base))
+        doc["recipes"]["strata"]["tested_builds"]["v0.2.38"][drift_key] = drift_val
+        assert any(
+            f"tested_builds.v0.2.38.{drift_key}: must equal upstream.{drift_key}" in e
+            for e in engine_state.validate_engines_doc(doc)
+        ), drift_key
+
     # host_checkout without tested_builds still requires default_tested == upstream.version.
     doc = json.loads(json.dumps(base))
     doc["recipes"]["strata"].pop("tested_builds")

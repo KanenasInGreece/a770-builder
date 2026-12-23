@@ -2395,15 +2395,19 @@ def test_strata_refuses_symlink_before_clone(tmp_path: Path):
     link = tmp_path / "link-data"
     link.symlink_to(real)
     env["A770B_DATA"] = str(link)
-    engines = _write_catalog(
-        tmp_path,
-        lambda cat: cat["recipes"]["strata"]["upstream"].update(
+    def _mutate_symlink_catalog(cat: dict) -> None:
+        strata = cat["recipes"]["strata"]
+        strata["upstream"].update(
             {
                 "repo": "file:///missing-strata-repo.git",
                 "engine_asset_url": "https://127.0.0.1/not-downloaded.tar.gz",
             }
-        ),
-    )
+        )
+        strata["tested_builds"]["v0.2.38"][
+            "engine_asset_url"
+        ] = "https://127.0.0.1/not-downloaded.tar.gz"
+
+    engines = _write_catalog(tmp_path, _mutate_symlink_catalog)
     env["A770B_ENGINES_FILE"] = str(engines)
     res = _run_engine(env, "build", "strata", "--yes")
     assert res.returncode == 2, res.stdout + res.stderr
@@ -2897,18 +2901,18 @@ def test_strata_pinned_host_install_without_docker(tmp_path: Path):
         data = Path(env["A770B_DATA"])
 
         def _catalog(path: str, asset_sha: str, binary_sha: str) -> None:
-            engines = _write_catalog(
-                tmp_path,
-                lambda cat: cat["recipes"]["strata"]["upstream"].update(
-                    {
-                        "repo": f"file://{bare}",
-                        "commit": commit,
-                        "engine_asset_url": f"{base}{path}",
-                        "engine_asset_sha256": asset_sha,
-                        "engine_sha256": binary_sha,
-                    }
-                ),
-            )
+            def _mutate_host_catalog(cat: dict) -> None:
+                strata = cat["recipes"]["strata"]
+                pins = {
+                    "commit": commit,
+                    "engine_asset_url": f"{base}{path}",
+                    "engine_asset_sha256": asset_sha,
+                    "engine_sha256": binary_sha,
+                }
+                strata["upstream"].update({"repo": f"file://{bare}", **pins})
+                strata["tested_builds"]["v0.2.38"].update(pins)
+
+            engines = _write_catalog(tmp_path, _mutate_host_catalog)
             env["A770B_ENGINES_FILE"] = str(engines)
 
         _catalog("/good.tar.gz", _sha256(good), engine_sha)
@@ -3460,6 +3464,117 @@ def test_strata_tested_builds_plan_resolves_v0223_by_version_and_commit(tmp_path
             "94f0a892515280310da23bd49b49f37940867f223f520b3d5d4d33a2c07f08c3"
             in planned.stdout
         )
+
+
+def test_strata_resolve_refuses_null_commit_and_partial_tested_build():
+    catalog = engine_state.load_engines(ROOT / "config" / "engines.json")
+    rec = json.loads(json.dumps(catalog["recipes"]["strata"]))
+    rec["tested_builds"]["v0.2.23"]["commit"] = None
+    with pytest.raises(engine_build.EngineBuildError, match="refusing --build 'none'"):
+        engine_build._resolve_strata_pin(rec, "none")
+
+    partial = json.loads(json.dumps(catalog["recipes"]["strata"]))
+    partial["tested_builds"]["v0.2.23"].pop("engine_sha256")
+    with pytest.raises(engine_build.EngineBuildError, match="engine_sha256"):
+        engine_build._resolve_strata_pin(partial, "v0.2.23")
+
+
+def test_strata_build_non_default_tested_build_v0223(tmp_path: Path):
+    """Build the non-default v0.2.23 pin from tested_builds without Docker."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl CLI required for local TLS ThreadingHTTPServer test")
+
+    bare, commit = _create_bare_repo(
+        tmp_path,
+        "strata-v0223-src",
+        {
+            "terminal/serve/server.py": "print('ok')\n",
+            "terminal/requirements.txt": "# offline fixture\n",
+        },
+    )
+    engine_bytes = b"strata-engine-v0223\n"
+    good = _gz_tar([("rel-prefix/strata", "file", engine_bytes)])
+    asset_sha = _sha256(good)
+    engine_sha = _sha256(engine_bytes)
+    cert_file = tmp_path / "cert.pem"
+    key_file = tmp_path / "key.pem"
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key_file), "-out", str(cert_file), "-days", "1",
+            "-subj", "/CN=127.0.0.1",
+            "-addext", "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_GET(self):  # noqa: N802
+            if self.path != "/v0223.tar.gz":
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(good)))
+            self.end_headers()
+            self.wfile.write(good)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"https://127.0.0.1:{port}"
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        _write_exec(bin_dir / "uv", "#!/bin/sh\nexit 0\n")
+        env = _clean_env(tmp_path, bin_dir)
+        env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+        env["A770B_DOCKER"] = str(tmp_path / "missing-docker")
+        env["SSL_CERT_FILE"] = str(cert_file)
+        data = Path(env["A770B_DATA"])
+
+        def _mutate_catalog(cat: dict) -> None:
+            strata = cat["recipes"]["strata"]
+            strata["upstream"]["repo"] = f"file://{bare}"
+            strata["tested_builds"]["v0.2.23"].update(
+                {
+                    "commit": commit,
+                    "engine_version": "0.1.69",
+                    "engine_asset_url": f"{base}/v0223.tar.gz",
+                    "engine_asset_sha256": asset_sha,
+                    "engine_sha256": engine_sha,
+                }
+            )
+
+        env["A770B_ENGINES_FILE"] = str(_write_catalog(tmp_path, _mutate_catalog))
+        built = _run_engine(env, "build", "strata", "--build", "v0.2.23", "--yes")
+        assert built.returncode == 0, built.stdout + built.stderr
+        install = data / "engines" / "strata" / "v0.2.23"
+        assert (install / "src" / "terminal" / "serve" / "server.py").is_file()
+        assert not (data / "engines" / "strata" / "v0.2.38").exists()
+        recipes = engine_state.known_recipes(env["A770B_ENGINES_FILE"])
+        lock = engine_state.read_lock(data, recipes=recipes)
+        assert lock is not None
+        entry = lock["recipes"]["strata"]
+        assert entry["active_build"] == "v0.2.23"
+        meta = entry["builds"]["v0.2.23"]
+        assert meta["commit"] == commit
+        assert meta["engine_version"] == "0.1.69"
+        assert meta["engine_asset_sha256"] == asset_sha
+        assert meta["engine_sha256"] == engine_sha
+        assert meta["checkout_dir"] == str(install / "src")
+        assert meta["engine_bin"] == str(install / "engine" / "rel-prefix" / "strata")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_sglang_lock_failure_restores_the_previous_overlay(

@@ -2423,11 +2423,23 @@ def _resolve_strata_pin(
         for bid, bmeta in tested_builds.items():
             if not isinstance(bmeta, dict):
                 continue
-            b_commit = str(bmeta.get("commit", ""))
+            raw_commit = bmeta.get("commit")
             if build_arg == bid or (
-                b_commit and build_arg.lower() == b_commit.lower()
+                isinstance(raw_commit, str)
+                and raw_commit
+                and build_arg.lower() == raw_commit.lower()
             ):
-                return bid, {**upstream, **bmeta, "version": bid}
+                repo = _need_str(upstream, "repo", "upstream")
+                resolved = {"repo": repo, "version": bid, **bmeta}
+                for key in (
+                    "commit",
+                    "engine_version",
+                    "engine_asset_url",
+                    "engine_asset_sha256",
+                    "engine_sha256",
+                ):
+                    _need_str(resolved, key, f"tested_builds.{bid}")
+                return bid, resolved
     if isinstance(tested_builds, dict) and any(k != up_ver for k in tested_builds):
         allowed = ", ".join(
             [up_ver, *(k for k in tested_builds if k != up_ver)]
@@ -4240,7 +4252,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Target: tested, latest, b<N>, or a commit. "
-            "Strata accepts only its pinned build."
+            "Strata accepts its tested builds (v0.2.38 by default, or v0.2.23) "
+            "and their commits."
         ),
     )
     build_p.add_argument("--yes", action="store_true", help="Confirm network/Docker mutations.")

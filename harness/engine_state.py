@@ -303,6 +303,15 @@ def validate_engines_doc(doc: Any) -> list[str]:
                 )
         if "tested_builds" in rec:
             tb = rec["tested_builds"]
+            mode = rec.get("build_mode")
+            upstream = rec.get("upstream") if isinstance(rec.get("upstream"), dict) else {}
+            host_pin_keys = (
+                "commit",
+                "engine_version",
+                "engine_asset_url",
+                "engine_asset_sha256",
+                "engine_sha256",
+            )
             if not isinstance(tb, dict):
                 errors.append(f"{where}.tested_builds: must be an object")
             else:
@@ -315,6 +324,10 @@ def validate_engines_doc(doc: Any) -> list[str]:
                     if not isinstance(bmeta, dict):
                         errors.append(f"{b_where}: must be an object")
                         continue
+                    if mode == "host_checkout":
+                        for pin_key in host_pin_keys:
+                            if pin_key not in bmeta:
+                                errors.append(f"{b_where}: missing key {pin_key}")
                     if "commit" in bmeta:
                         cm = bmeta["commit"]
                         if not isinstance(cm, str) or not COMMIT_RE.fullmatch(cm):
@@ -345,6 +358,20 @@ def validate_engines_doc(doc: Any) -> list[str]:
                                 errors.append(
                                     f"{b_where}.{hex_key}: must match {HEX64_RE.pattern}"
                                 )
+                up_ver = upstream.get("version")
+                if (
+                    mode == "host_checkout"
+                    and isinstance(up_ver, str)
+                    and up_ver in tb
+                    and isinstance(tb[up_ver], dict)
+                ):
+                    default_meta = tb[up_ver]
+                    for pin_key in host_pin_keys:
+                        if default_meta.get(pin_key) != upstream.get(pin_key):
+                            errors.append(
+                                f"{where}.tested_builds.{up_ver}.{pin_key}: "
+                                f"must equal upstream.{pin_key}"
+                            )
         if "default_tested" in rec:
             dt = rec["default_tested"]
             upstream = rec.get("upstream") if isinstance(rec.get("upstream"), dict) else {}

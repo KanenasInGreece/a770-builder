@@ -422,7 +422,7 @@ What is fixed before the command runs, and what the command then fetches:
 
 The `vllm-exl3` and `sglang` recipes have not had a full build from public sources.
 
-The `strata` recipe has, once, on one host, from the a770-builder 0.6.12 code. The host was Fedora, with system Python 3.14, uv 0.13.5, and an Arc Pro B70. `engine build strata --yes` into an empty data directory succeeded. It checked out the stored commit. The catalog's engine archive hash and binary hash matched. The virtualenv requirements installed. The install was about 984 MB on disk.
+The `strata` recipe has, once, on one host, from the a770-builder 0.6.12 code, built Strata `v0.2.23` (`0.1.69`; now selected with `--build v0.2.23`, since `v0.2.38` is the default). The host was Fedora, with system Python 3.14, uv 0.13.5, and an Arc Pro B70. `engine build strata --yes` into an empty data directory succeeded. It checked out the `v0.2.23` commit. That build's engine archive hash and binary hash matched. The virtualenv requirements installed. The install was about 984 MB on disk. An `engine build strata` run of the `v0.2.38` / `strata-q4-lite` `0.1.84` recipe has not yet been run end-to-end (the `v0.2.38` profile run used a staged checkout and verified component archive).
 
 The shipped `qwen38-flash-next-iq3s-strata` profile was then served from that install. The three variables the command prints were exported. The run config was written by hand. The pack was already prepared. VRAM after load was 26.97 GiB, read from `local-build.sh status` while serving. The row says 26.98. A small file-writing brief ran, and `verify` passed.
 
