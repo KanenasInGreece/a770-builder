@@ -2430,7 +2430,7 @@ def _resolve_strata_pin(
                 and build_arg.lower() == raw_commit.lower()
             ):
                 repo = _need_str(upstream, "repo", "upstream")
-                resolved = {"repo": repo, "version": bid, **bmeta}
+                resolved = {**bmeta, "repo": repo, "version": bid}
                 for key in (
                     "commit",
                     "engine_version",
@@ -4231,6 +4231,24 @@ def run_update(
     return 0
 
 
+def _strata_build_help() -> str:
+    base = "Target: tested, latest, b<N>, or a commit."
+    try:
+        catalog = json.loads((_project_root() / "config" / "engines.json").read_text(encoding="utf-8"))
+        strata = catalog["recipes"]["strata"]
+        default_tested = strata.get("default_tested")
+        tested_builds = strata.get("tested_builds")
+        if isinstance(tested_builds, dict) and tested_builds:
+            if isinstance(default_tested, str) and default_tested in tested_builds:
+                ordered = [f"{default_tested} by default", *(k for k in tested_builds if k != default_tested)]
+            else:
+                ordered = list(tested_builds)
+            return f"{base} Strata accepts its tested builds ({', '.join(ordered)}) and their commits."
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return f"{base} Strata accepts its tested builds and their commits."
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="local-build.sh engine",
@@ -4250,11 +4268,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--build",
         dest="build_target",
         default=None,
-        help=(
-            "Target: tested, latest, b<N>, or a commit. "
-            "Strata accepts its tested builds (v0.2.38 by default, or v0.2.23) "
-            "and their commits."
-        ),
+        help=_strata_build_help(),
     )
     build_p.add_argument("--yes", action="store_true", help="Confirm network/Docker mutations.")
     build_p.add_argument("--plan", action="store_true", help="Print plan offline and exit 0.")

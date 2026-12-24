@@ -404,3 +404,43 @@ def test_help_and_a_bad_argument(host):
     got = host.run("--help")
     assert got.returncode == 0 and "--json" in got.stdout and "starts" in got.stdout
     assert host.run("--nope").returncode == 2
+
+
+def test_strata_config_accepts_config_selector_and_surfaces_card_mismatch(tmp_path, monkeypatch):
+    import sys
+    sys.path.insert(0, str(ROOT / "harness"))
+    import report as report_mod
+    import strata_managed
+
+    exe = tmp_path / "strata"
+    exe.write_text("#!/bin/sh\nexit 0\n")
+    exe.chmod(0o755)
+    for name in ("tokenizer.json", "vocab.json"):
+        (tmp_path / name).write_text("{}")
+    cfg = tmp_path / "sample.strata.json"
+    cfg.write_text(json.dumps({
+        "exe": str(exe), "cwd": str(tmp_path), "tokenizer": str(tmp_path),
+        "backend": "sycl", "model_name": "m",
+        "env": {"ONEAPI_DEVICE_SELECTOR": "level_zero:1"},
+        "args": ["--vram-reserve-mib", "2048"],
+    }))
+    monkeypatch.setenv("A770B_STRATA_ENGINE_SHA256", strata_managed.file_digest(exe))
+    monkeypatch.setenv("A770B_ONEAPI_DEVICE_SELECTOR", "level_zero:gpu")
+    monkeypatch.delenv("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", raising=False)
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_GPU_MATCH", "DG2")
+
+    def missing_ze(_selector):
+        raise OSError("libze_loader.so.1 not found")
+
+    monkeypatch.setattr(strata_managed, "require_selected_card", missing_ze)
+    _assets, _used, refused = report_mod.strata_config(str(cfg))
+    assert refused == ""
+
+    def bad_card(_selector):
+        raise ValueError("level_zero:1 does not select the configured card")
+
+    monkeypatch.setattr(strata_managed, "require_selected_card", bad_card)
+    _assets, _used, refused = report_mod.strata_config(str(cfg))
+    assert refused.startswith("prepared config refused: ")
+    assert "does not select the configured card" in refused

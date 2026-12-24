@@ -1984,6 +1984,8 @@ def _served_vram_cell(vram, ctx) -> str:
     No served context is labelled as not recorded, never a bare GiB figure."""
     if vram is None:
         return "—"
+    if isinstance(vram, (int, float)) and not isinstance(vram, bool):
+        vram = round(float(vram), 2)
     if ctx:
         return f"{vram} GiB at {ctx:,} served"
     return f"{vram} GiB (served context not recorded)"

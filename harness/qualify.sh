@@ -1086,9 +1086,13 @@ resolve_tokenizer() {
     printf '%s\n' "$tok"
     return 0
   fi
+  if [ -n "${A770B_TOKENIZER_DIR:-}" ]; then
+    printf '%s\n' "$A770B_TOKENIZER_DIR"
+    return 0
+  fi
   if [ "$engine" = strata ]; then
     cfg=$(model_path "$(pget artifact)")
-    tok=$(bash "$here/serve_strata.sh" tokenizer "$cfg" 2>/dev/null || true)
+    tok=$(bash "$here/serve_strata.sh" eval-tokenizer "$cfg" 2>/dev/null || true)
     if [ -n "$tok" ]; then
       printf '%s\n' "$tok"
       return 0

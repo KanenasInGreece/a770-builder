@@ -1752,3 +1752,31 @@ def test_models_suggests_strata_for_raw_and_prepared_dirs_and_vllm_for_hf(tmp_pa
     for hf_dir in (hf, hf_linked, hf_strata_link):
         hf_joined = "\n".join(rows[hf_dir.name]["reasons"])
         assert f"qualify start --engine vllm --model {hf_dir}" in hf_joined
+
+
+def test_engine_from_candidate_respects_root_real_boundary(tmp_path):
+    import sys
+    sys.path.insert(0, str(ROOT / "harness"))
+    import model_list
+
+    root = tmp_path / "models"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "real.strata").write_bytes(b"s")
+    sibling = root / "sibling"
+    sibling.mkdir()
+    (sibling / "sib.strata").write_bytes(b"s")
+
+    cand = root / "CandDir"
+    cand.mkdir()
+    (cand / "config.json").write_text("{}\n", encoding="utf-8")
+    (cand / "link.strata").symlink_to(sibling / "sib.strata")
+    assert model_list._engine_from_candidate(str(cand)) == "vllm"
+    assert model_list._engine_from_candidate(str(cand), root_real=os.path.realpath(root)) == "strata"
+
+    escaped = root / "EscapedDir"
+    escaped.mkdir()
+    (escaped / "config.json").write_text("{}\n", encoding="utf-8")
+    (escaped / "link.strata").symlink_to(outside / "real.strata")
+    assert model_list._engine_from_candidate(str(escaped), root_real=os.path.realpath(root)) == "vllm"

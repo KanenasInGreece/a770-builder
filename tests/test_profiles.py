@@ -3428,7 +3428,7 @@ def _catalogue_label_gaps(mod, rows: list[dict], table: list[str]) -> list[str]:
         if not isinstance(ctx, int) or isinstance(ctx, bool):
             gaps.append(f"{name}: vram {vram!r}")
         else:
-            expected = f"{prof['vram_gib_after_load']} GiB at {ctx:,} served"
+            expected = f"{round(float(prof['vram_gib_after_load']), 2)} GiB at {ctx:,} served"
             if vram != expected:
                 gaps.append(f"{name}: vram {vram!r}")
         speed = prof.get("speed") if isinstance(prof.get("speed"), dict) else {}
@@ -3537,6 +3537,7 @@ def test_served_vram_cell_never_drops_the_context():
     assert mod._served_vram_cell(1.5, None) == "1.5 GiB (served context not recorded)"
     assert mod._served_vram_cell(None, 8192) == "—"
     assert mod._served_vram_cell(1.5, None) != "1.5 GiB"
+    assert mod._served_vram_cell(22.469, 122880) == "22.47 GiB at 122,880 served"
 
 
 def test_catalogue_page_shows_the_catalogue_columns():

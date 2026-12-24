@@ -287,7 +287,7 @@ def test_t23_launch_floor_ends_before_smoke(tmp_path):
     assert (job / "FAILED").is_file()
     assert not (job / "phases" / "smoke.log").exists()
     assert not (job / "evidence" / "smoke.json").exists()
-    assert (job / "status.json").read_text(encoding="utf-8").find(str(os.getpid())) == -1
+    assert status.get("pid") != os.getpid()
     result = json.loads((job / "result.json").read_text(encoding="utf-8"))
     counted = next(item for item in result["checks"] if item["name"] == "counted-stages-pass")
     assert counted["result"] == "unknown"
@@ -759,3 +759,33 @@ def test_t24_gate_preflight_names_gate_and_alias_stays_the_model(tmp_path):
     resolved = subprocess.run(["bash", "-c", wrapped], env=alias_env, capture_output=True, text=True, timeout=60)
     assert resolved.returncode == 0, resolved.stderr
     assert resolved.stdout.strip() == "alias-model"
+
+
+def test_strata_plan_tokenizer_refuses_stub_and_uses_eval_tokenizer(tmp_path, monkeypatch):
+    import sys
+    sys.path.insert(0, os.path.join(PROJECT, "harness"))
+    import qualify_lib
+
+    stub_dir = tmp_path / "pack" / "tokenizer"
+    stub_dir.mkdir(parents=True)
+    (stub_dir / "vocab.json").write_text("{}", encoding="utf-8")
+    (stub_dir / "tokenizer.json").write_text(
+        json.dumps({"model": "gpt2", "pre": "qwen4", "ignore_merges": True}),
+        encoding="utf-8",
+    )
+    hf_dir = tmp_path / "hf_tokenizer"
+    hf_dir.mkdir()
+    (hf_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}), encoding="utf-8")
+    cfg = tmp_path / "sample.strata.json"
+    cfg.write_text(json.dumps({"tokenizer": str(stub_dir)}), encoding="utf-8")
+    monkeypatch.delenv("A770B_TOKENIZER_DIR", raising=False)
+    monkeypatch.setenv("A770B_MODELS", str(tmp_path))
+
+    with pytest.raises(qualify_lib.QualifyError, match="Strata pack stub"):
+        qualify_lib._resolve_plan_tokenizer(None, "strata", {"model": str(cfg)})
+
+    cfg.write_text(json.dumps({"tokenizer": str(stub_dir), "eval_tokenizer": str(hf_dir)}), encoding="utf-8")
+    assert qualify_lib._resolve_plan_tokenizer(None, "strata", {"model": str(cfg)}) == str(hf_dir)
+
+    with pytest.raises(qualify_lib.QualifyError, match="Strata pack stub"):
+        qualify_lib._resolve_plan_tokenizer(str(stub_dir), "strata", {"model": str(cfg)})
