@@ -8,9 +8,9 @@
 - `models` skips a directory that only holds a tokenizer, and it skips mmproj and mtp GGUF sidecars.
 - An identical storage copy is omitted when the working directory already holds that weight name and file sizes. Distinct same-named weights stay listed.
 - The qualify hint names vllm, strata, or llama.cpp from the weight itself.
-- Managed Strata accepts `A770B_STRATA_ONEAPI_DEVICE_SELECTOR` (or falls back to `env.ONEAPI_DEVICE_SELECTOR` in the prepared config when `A770B_ONEAPI_DEVICE_SELECTOR` is unset or `level_zero:gpu`), keeping containerized SYCL on `level_zero:gpu`; `report` checks the selected PCI card when `A770B_CARD` and `A770B_GPU_MATCH` are set and Level Zero is present.
+- Managed Strata accepts `A770B_STRATA_ONEAPI_DEVICE_SELECTOR`. It falls back to `env.ONEAPI_DEVICE_SELECTOR` when `A770B_ONEAPI_DEVICE_SELECTOR` is unset or `level_zero:gpu`, keeping containerized SYCL on `level_zero:gpu`. `report` checks the selected PCI card when `A770B_CARD`, `A770B_GPU_MATCH`, and Level Zero are present.
 - `serve_strata.sh gate [<config>]` accepts `A770B_STRATA_CONFIG` when `<config>` is omitted, and reports a usage hint when neither is set.
-- Prepared Strata configs support an optional `eval_tokenizer` Hugging Face tokenizer directory; `serve_strata.sh eval-tokenizer`, `qualify`, and `bench` refuse Strata pack stub `tokenizer.json` files instead of falling back to them.
+- Prepared Strata configs support an optional `eval_tokenizer` Hugging Face tokenizer directory. `serve_strata.sh eval-tokenizer`, `qualify`, and `bench` refuse Strata pack stub `tokenizer.json` files instead of falling back to them.
 - `engine_build.py` keeps catalog `repo` and `version` authoritative in `_resolve_strata_pin`, and derives the Strata `--build` help text from `config/engines.json`.
 - Catalogue VRAM cells round numeric `vram_gib_after_load` values to at most two decimal places for display without changing registry JSON files.
 - `model_list.py` bounds candidate marker checks against the matching configured root real path when available, falling back to the candidate's real path otherwise.
