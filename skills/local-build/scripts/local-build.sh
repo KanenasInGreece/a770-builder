@@ -850,6 +850,7 @@ bench_profile(){
   if [ ! -f "$tok_dir/tokenizer.json" ] && [ ! -f "$tok_dir/tokenizer_config.json" ]; then
     die "bench refused: $gguf has no tokenizer.json or tokenizer_config.json"
   fi
+  python3 "$A770B_PROJECT/harness/strata_managed.py" check-tokenizer "$tok_dir" || return $?
   if [ "$dry" != 1 ]; then
     run_lock
     serve "$p" || return $?

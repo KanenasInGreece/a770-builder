@@ -1080,26 +1080,33 @@ resolve_alias() {
 }
 
 resolve_tokenizer() {
-  local tok cfg dir
+  local tok cfg dir rc=0
   tok=$(pget tokenizer)
   if [ -n "$tok" ]; then
+    python3 "$here/strata_managed.py" check-tokenizer "$tok" || return 2
     printf '%s\n' "$tok"
     return 0
   fi
   if [ -n "${A770B_TOKENIZER_DIR:-}" ]; then
+    python3 "$here/strata_managed.py" check-tokenizer "$A770B_TOKENIZER_DIR" || return 2
     printf '%s\n' "$A770B_TOKENIZER_DIR"
     return 0
   fi
   if [ "$engine" = strata ]; then
     cfg=$(model_path "$(pget artifact)")
-    tok=$(bash "$here/serve_strata.sh" eval-tokenizer "$cfg" 2>/dev/null || true)
+    tok=$(bash "$here/serve_strata.sh" eval-tokenizer "$cfg") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      return "$rc"
+    fi
     if [ -n "$tok" ]; then
+      python3 "$here/strata_managed.py" check-tokenizer "$tok" || return 2
       printf '%s\n' "$tok"
       return 0
     fi
   fi
   dir=$(model_path "$(pget artifact)")
   if [ -d "$dir" ] && { [ -f "$dir/tokenizer.json" ] || [ -f "$dir/tokenizer_config.json" ]; }; then
+    python3 "$here/strata_managed.py" check-tokenizer "$dir" || return 2
     printf '%s\n' "$dir"
     return 0
   fi
@@ -1125,9 +1132,12 @@ sample_idle() {
 }
 
 measure_speed() {
-  local tok alias
+  local tok alias rc=0
   local -a sizes=()
-  tok=$(resolve_tokenizer || true)
+  tok=$(resolve_tokenizer) || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    return "$rc"
+  fi
   alias=${A770B_ALIAS:-local-builder}
   if [ -z "$tok" ]; then
     record_unmeasured speed "no tokenizer, speed was not measured"
@@ -1148,8 +1158,11 @@ measure_speed() {
 }
 
 measure_window() {
-  local tok alias
-  tok=$(resolve_tokenizer || true)
+  local tok alias rc=0
+  tok=$(resolve_tokenizer) || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    return "$rc"
+  fi
   alias=${A770B_ALIAS:-local-builder}
   if [ -z "$tok" ]; then
     record_unmeasured window "no tokenizer, the sweep was not measured"
@@ -1162,8 +1175,11 @@ measure_window() {
 }
 
 measure_depth() {
-  local tok alias
-  tok=$(resolve_tokenizer || true)
+  local tok alias rc=0
+  tok=$(resolve_tokenizer) || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    return "$rc"
+  fi
   alias=${A770B_ALIAS:-local-builder}
   if [ -z "$tok" ]; then
     record_unmeasured depth "no tokenizer, the probe was not measured"

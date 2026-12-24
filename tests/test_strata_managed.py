@@ -275,6 +275,7 @@ def config(tmp_path, monkeypatch):
                                  "backend": "intel", "model_name": "flash-next", "drafting": "auto",
                                  "env": {"STRATA_MIRROR_MIB": "0"},
                                  "args": ["--spec", "2", "--vram-reserve-mib", "2048"]}))
+    monkeypatch.delenv("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", raising=False)
     monkeypatch.setenv("A770B_ONEAPI_DEVICE_SELECTOR", "level_zero:1")
     monkeypatch.setenv("A770B_STRATA_ENGINE_SHA256", managed.file_digest(exe))
     return model
@@ -1361,3 +1362,101 @@ def test_gate_uses_env_config_and_reports_missing_usage(config, monkeypatch):
     )
     assert got.returncode == 2
     assert "gate needs" not in got.stderr
+
+    empty = subprocess.run(
+        [sys.executable, str(script), "gate", ""],
+        env=env_cfg, capture_output=True, text=True, check=False,
+    )
+    assert empty.returncode == 2
+    assert "gate needs" in empty.stderr
+
+
+def test_check_tokenizer_and_missing_arg_and_symlink_eval_tokenizer(config, tmp_path):
+    import subprocess
+
+    script = Path(managed.__file__)
+    stub_tok = tmp_path / "stub_tok_r2"
+    stub_tok.mkdir()
+    (stub_tok / "vocab.json").write_text("{}")
+    (stub_tok / "tokenizer.json").write_text(
+        json.dumps({"model": "gpt2", "pre": "qwen4", "ignore_merges": True})
+    )
+    hf_tok = tmp_path / "hf_tok_r2"
+    hf_tok.mkdir()
+    (hf_tok / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+    empty_tok = tmp_path / "empty_tok_r2"
+    empty_tok.mkdir()
+    (empty_tok / "tokenizer.json").write_text("{}")
+
+    refused = subprocess.run(
+        [sys.executable, str(script), "check-tokenizer", str(stub_tok)],
+        capture_output=True, text=True, check=False,
+    )
+    assert refused.returncode == 2
+    assert "Strata pack stub" in refused.stderr
+
+    for good in (hf_tok, empty_tok):
+        ok = subprocess.run(
+            [sys.executable, str(script), "check-tokenizer", str(good)],
+            capture_output=True, text=True, check=False,
+        )
+        assert ok.returncode == 0, ok.stderr
+
+    no_arg = subprocess.run(
+        [sys.executable, str(script), "eval-tokenizer"],
+        capture_output=True, text=True, check=False,
+    )
+    assert no_arg.returncode == 2
+    assert "eval-tokenizer needs" in no_arg.stderr
+
+    sym_tok = tmp_path / "hf_tok_symlink"
+    sym_tok.symlink_to(hf_tok)
+    doc = json.loads(config.read_text())
+    doc["eval_tokenizer"] = str(sym_tok)
+    config.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="eval_tokenizer"):
+        managed.prepare_config(config)
+
+
+def test_stop_keeps_stale_observed_when_log_missing_or_unreadable(tmp_path, monkeypatch):
+    state_path = tmp_path / "instance.json"
+    evidence_path = tmp_path / "evidence.json"
+    managed.write_state(state_path, {
+        "id": "fixture", "pid": -1, "start": None, "run": str(tmp_path),
+        "server_pid": -1, "server_start": None,
+    })
+    managed.write_state(evidence_path, {
+        "engine": "strata", "observed_pinned_host_memory": {"value_bytes": 123},
+    })
+    monkeypatch.setattr(managed, "occupied", lambda _s: False)
+
+    # Missing engine.log -> keep stale observation.
+    managed.stop(state_path, "fixture")
+    assert json.loads(evidence_path.read_text(encoding="utf-8"))["observed_pinned_host_memory"] == {"value_bytes": 123}
+
+    # Unreadable engine.log -> keep stale observation.
+    log = tmp_path / "engine.log"
+    log.write_text("no placement markers\n", encoding="utf-8")
+    managed.write_state(state_path, {
+        "id": "fixture", "pid": -1, "start": None, "run": str(tmp_path),
+        "server_pid": -1, "server_start": None,
+    })
+    orig_read_text = Path.read_text
+
+    def fail_log(self, *args, **kwargs):
+        if self == log:
+            raise OSError("unreadable")
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_log)
+    managed.stop(state_path, "fixture")
+    assert json.loads(evidence_path.read_text(encoding="utf-8"))["observed_pinned_host_memory"] == {"value_bytes": 123}
+
+    # Readable engine.log with no proven placement -> clear stale observation.
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+    managed.write_state(state_path, {
+        "id": "fixture", "pid": -1, "start": None, "run": str(tmp_path),
+        "server_pid": -1, "server_start": None,
+    })
+    managed.stop(state_path, "fixture")
+    assert "observed_pinned_host_memory" not in json.loads(evidence_path.read_text(encoding="utf-8"))

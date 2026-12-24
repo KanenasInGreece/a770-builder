@@ -73,7 +73,12 @@ tokenizer_dir() {
   local model dir
   model="$1"
   if [ "${ENGINE:-}" = strata ]; then
-    bash "$here/serve_strata.sh" tokenizer "$model"
+    if [ -n "${A770B_TOKENIZER_DIR:-}" ]; then
+      python3 "$here/strata_managed.py" check-tokenizer "$A770B_TOKENIZER_DIR" || return $?
+      printf '%s\n' "$A770B_TOKENIZER_DIR"
+      return 0
+    fi
+    bash "$here/serve_strata.sh" eval-tokenizer "$model"
     return $?
   fi
   if [ -n "${A770B_TOKENIZER_DIR:-}" ]; then
@@ -84,6 +89,7 @@ tokenizer_dir() {
     dir=$(dirname -- "$model")
   fi
   if [ -f "$dir/tokenizer.json" ] || [ -f "$dir/tokenizer_config.json" ]; then
+    python3 "$here/strata_managed.py" check-tokenizer "$dir" || return $?
     printf '%s\n' "$dir"
     return 0
   fi

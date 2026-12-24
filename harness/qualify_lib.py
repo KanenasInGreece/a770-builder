@@ -646,12 +646,11 @@ def _directory_tokenizer(path: str) -> str | None:
 def _resolve_plan_tokenizer(explicit: str | None, engine: str, row: dict | None) -> str | None:
     """Same order as qualify.sh resolve_tokenizer, at plan time."""
     chosen: str | None = None
-    if explicit:
-        chosen = explicit
+    explicit_clean = explicit.strip() if isinstance(explicit, str) else ""
+    if explicit_clean:
+        chosen = explicit_clean
     elif os.environ.get("A770B_TOKENIZER_DIR", "").strip():
         chosen = os.environ.get("A770B_TOKENIZER_DIR", "").strip()
-    elif isinstance(row, dict) and isinstance(row.get("eval_tokenizer"), str) and row["eval_tokenizer"].strip():
-        chosen = row["eval_tokenizer"].strip()
     else:
         model = ""
         if isinstance(row, dict) and isinstance(row.get("model"), str):

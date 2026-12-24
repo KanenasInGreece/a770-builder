@@ -203,7 +203,7 @@ This is the run config:
 }
 ```
 
-Replace `level_zero:1` with the index verified for your host and set `A770B_ONEAPI_DEVICE_SELECTOR` to the same value. Set `A770B_VRAM_CAP_GIB=28.8` and `A770B_MIN_AVAIL_MB=10240`, the cap and host-memory floor of the measured run. `--spec 2` uses the native suffix drafts, with no external draft head. Place the prepared JSON where `A770B_MODELS` is searched; the file name `Qwen3.8-Flash-Next-IQ3_S.strata.json` is enough. Then run `local-build.sh serve qwen38-flash-next-iq3s-strata`.
+Replace `level_zero:1` with the index verified for your host and set `A770B_STRATA_ONEAPI_DEVICE_SELECTOR` to the same value (leaving `A770B_ONEAPI_DEVICE_SELECTOR` at `level_zero:gpu` so it does not collide with containerized SYCL). Set `A770B_VRAM_CAP_GIB=28.8` and `A770B_MIN_AVAIL_MB=10240`, the cap and host-memory floor of the measured run. `--spec 2` uses the native suffix drafts, with no external draft head. Place the prepared JSON where `A770B_MODELS` is searched; the file name `Qwen3.8-Flash-Next-IQ3_S.strata.json` is enough. Then run `local-build.sh serve qwen38-flash-next-iq3s-strata`.
 
 ### Qwen4-35B-A3B Balanced on Strata, B70 (`qwen4-35b-a3b-balanced-strata`)
 

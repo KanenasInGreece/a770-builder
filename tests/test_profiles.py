@@ -3538,6 +3538,7 @@ def test_served_vram_cell_never_drops_the_context():
     assert mod._served_vram_cell(None, 8192) == "—"
     assert mod._served_vram_cell(1.5, None) != "1.5 GiB"
     assert mod._served_vram_cell(22.469, 122880) == "22.47 GiB at 122,880 served"
+    assert mod._served_vram_cell(22, 122880) == "22 GiB at 122,880 served"
 
 
 def test_catalogue_page_shows_the_catalogue_columns():

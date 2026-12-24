@@ -328,6 +328,7 @@ def strata_config(path):
             try:
                 strata_managed.require_selected_card(evidence["selector"])
             except OSError:
+                # Only an absent libze_loader.so.1 is tolerated in read-only reports; serve_strata.sh gate/start enforce it.
                 pass
     except (OSError, ValueError) as exc:
         return assets, used, f"prepared config refused: {exc}"
