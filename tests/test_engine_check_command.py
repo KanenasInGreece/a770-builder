@@ -1715,3 +1715,42 @@ def test_run_names_override_when_the_server_is_already_up(tmp_path):
         assert not (tmp_path / "opencode-home").exists()
     finally:
         box["server"].close()
+
+
+def test_strata_tokenizer_args_prefers_env_then_eval_tokenizer_and_refuses_stub(tmp_path):
+    import pytest
+    sys.path.insert(0, str(ROOT / "harness"))
+    import engine_check
+
+    stub = tmp_path / "stub_tok"
+    stub.mkdir()
+    (stub / "vocab.json").write_text("{}", encoding="utf-8")
+    (stub / "tokenizer.json").write_text(
+        json.dumps({"model": "gpt2", "pre": "qwen4", "ignore_merges": True}),
+        encoding="utf-8",
+    )
+    hf = tmp_path / "hf_tok"
+    hf.mkdir()
+    (hf / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}), encoding="utf-8")
+    env_hf = tmp_path / "env_hf_tok"
+    env_hf.mkdir()
+    (env_hf / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}), encoding="utf-8")
+
+    cfg = tmp_path / "sample.strata.json"
+    cfg.write_text(json.dumps({"tokenizer": str(stub)}), encoding="utf-8")
+    row = {"engine": "strata", "model": str(cfg)}
+
+    with pytest.raises(engine_check.StepFail, match="engine stub"):
+        engine_check._tokenizer_args(row, {})
+
+    assert engine_check._tokenizer_args(row, {"A770B_TOKENIZER_DIR": str(env_hf)}) == [
+        "--tokenize", "openai", "--tokenizer", str(env_hf),
+    ]
+
+    cfg.write_text(json.dumps({"tokenizer": str(stub), "eval_tokenizer": str(hf)}), encoding="utf-8")
+    assert engine_check._tokenizer_args(row, {}) == [
+        "--tokenize", "openai", "--tokenizer", str(hf),
+    ]
+    assert engine_check._tokenizer_args(row, {"A770B_TOKENIZER_DIR": str(env_hf)}) == [
+        "--tokenize", "openai", "--tokenizer", str(env_hf),
+    ]

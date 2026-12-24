@@ -239,7 +239,7 @@ This is the `.strata.json` run config:
 }
 ```
 
-Replace `level_zero:1` with the index verified for your host and set `A770B_ONEAPI_DEVICE_SELECTOR` to the same value. Set `A770B_VRAM_CAP_GIB=28.8` and `A770B_MIN_AVAIL_MB=20000`, the cap and host-memory floor of the measured run. The 970 MiB token embedding is placed in VRAM and the 21.08 GiB Q4S experts are mapped via the OS page cache (0.0 GiB pinned host RAM), so keep host RAM headroom available and do not run beside another memory-heavy job. Place the prepared JSON where `A770B_MODELS` is searched as `Qwen4-35B-A3B-Balanced.strata.json`, then run `local-build.sh serve qwen4-35b-a3b-balanced-strata`.
+Replace `level_zero:1` with the index verified for your host and set `A770B_STRATA_ONEAPI_DEVICE_SELECTOR` to the same value (or leave it unset to use `env.ONEAPI_DEVICE_SELECTOR` in `.strata.json`), keeping `A770B_ONEAPI_DEVICE_SELECTOR` at `level_zero:gpu` so it does not collide with containerized SYCL. Set `A770B_VRAM_CAP_GIB=28.8` and `A770B_MIN_AVAIL_MB=20000`, the cap and host-memory floor of the measured run. The 970 MiB token embedding is placed in VRAM and the 21.08 GiB Q4S experts are mapped via the OS page cache (0.0 GiB pinned host RAM), so keep host RAM headroom available and do not run beside another memory-heavy job. Place the prepared JSON where `A770B_MODELS` is searched as `Qwen4-35B-A3B-Balanced.strata.json`, then run `local-build.sh serve qwen4-35b-a3b-balanced-strata`.
 
 ### Qwen3.8-27B UD-Q6_K on SYCL, B70 (`qwen38-27b-udq6k-sycl`)
 

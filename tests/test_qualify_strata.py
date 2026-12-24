@@ -899,3 +899,33 @@ def test_shell_tokenizer_guards_refuse_strata_stub(tmp_path):
     l_ok = subprocess.run(["bash", "-c", l_script], env=l_env, capture_output=True, text=True, timeout=20)
     assert l_ok.returncode == 0, l_ok.stderr
     assert l_ok.stdout.strip() == str(hf_dir)
+
+
+def test_measure_speed_records_unmeasured_on_refusal_and_ladder_err_msg(tmp_path):
+    here = os.path.join(PROJECT, "harness")
+    marker = tmp_path / "unmeasured.txt"
+    ms_script = "\n".join([
+        "set -u",
+        'resolve_tokenizer() { echo "stub refused" >&2; return 2; }',
+        f'record_unmeasured() {{ printf "%s|%s\\n" "$1" "$2" > "{marker}"; }}',
+        _fn(os.path.join(here, "qualify.sh"), "measure_speed"),
+        "measure_speed",
+    ])
+    got = subprocess.run(["bash", "-c", ms_script], capture_output=True, text=True, timeout=20)
+    assert got.returncode == 2
+    assert marker.read_text(encoding="utf-8").strip() == (
+        "speed|tokenizer refused (Strata pack stub or invalid tokenizer)"
+    )
+
+    msg_fn = _fn(os.path.join(here, "ladder.sh"), "tokenizer_err_msg")
+    refused = subprocess.run(
+        ["bash", "-c", f'{msg_fn}\ntokenizer_err_msg 2 /models/foo.strata.json'],
+        capture_output=True, text=True, timeout=20,
+    )
+    missing = subprocess.run(
+        ["bash", "-c", f'{msg_fn}\ntokenizer_err_msg 1 /models/foo.gguf'],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert refused.returncode == 0 and "tokenizer refused for /models/foo.strata.json" in refused.stdout
+    assert "Strata pack stub" in refused.stdout
+    assert missing.returncode == 0 and missing.stdout.strip() == "no tokenizer.json or tokenizer_config.json for /models/foo.gguf"

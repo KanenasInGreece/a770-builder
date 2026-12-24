@@ -1136,6 +1136,7 @@ measure_speed() {
   local -a sizes=()
   tok=$(resolve_tokenizer) || rc=$?
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    record_unmeasured speed "tokenizer refused (Strata pack stub or invalid tokenizer)"
     return "$rc"
   fi
   alias=${A770B_ALIAS:-local-builder}
@@ -1161,6 +1162,7 @@ measure_window() {
   local tok alias rc=0
   tok=$(resolve_tokenizer) || rc=$?
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    record_unmeasured window "tokenizer refused (Strata pack stub or invalid tokenizer)"
     return "$rc"
   fi
   alias=${A770B_ALIAS:-local-builder}
@@ -1178,6 +1180,7 @@ measure_depth() {
   local tok alias rc=0
   tok=$(resolve_tokenizer) || rc=$?
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    record_unmeasured depth "tokenizer refused (Strata pack stub or invalid tokenizer)"
     return "$rc"
   fi
   alias=${A770B_ALIAS:-local-builder}

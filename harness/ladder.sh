@@ -96,6 +96,14 @@ tokenizer_dir() {
   return 1
 }
 
+tokenizer_err_msg() {
+  if [ "$1" = 2 ]; then
+    printf 'tokenizer refused for %s (Strata pack stub; set A770B_TOKENIZER_DIR or eval_tokenizer)\n' "$2"
+  else
+    printf 'no tokenizer.json or tokenizer_config.json for %s\n' "$2"
+  fi
+}
+
 [ $# -ge 1 ] || die "usage: ladder.sh <profile-or-gguf> [--ctx N] [--kv f16|q8_0|q4_0] [--kv-v f16|q8_0|q4_0] [--extra \"<flags>\"] [--reasoning on|off] [--reasoning-budget N] [--timeout S] [--seat <path>] [--suite <suite.json>] [--reviewer <profile>] [--fresh] [--dry-run]"
 SPEC="$1"; shift
 CTX_ARG=""; KV_ARG=""; KV_V_ARG=""; EXTRA_ARG=""; TIMEOUT_ARG=""; SEAT=""; SUITE=""; REVIEWER=""; REASONING_ARG=""; BUDGET_ARG=""; FRESH=0; DRYRUN=0
@@ -263,11 +271,14 @@ if [ "$DRYRUN" = 1 ]; then
     _pp=$(initial_pp || true)
     if [ -z "$_pp" ]; then
       echo "[dry-run] rung 2/6: STOPPED — no standard prompt size fits the served window ($CTX, far end $FAR_END)"
-    elif tok=$(tokenizer_dir "$GGUF"); then
-      echo "[dry-run] rung 2/6: one llama-benchy call through harness/$SPEED at prompt size $_pp"
-      bash "$here/$SPEED" --dry-run --base-url "http://$A770B_HOST:$A770B_PORT" --served-model-name "$A770B_ALIAS" --tokenizer "$tok" --pp "$_pp"
     else
-      echo "[dry-run] rung 2/6: STOPPED — $GGUF has no tokenizer.json or tokenizer_config.json"
+      tok_rc=0; tok=$(tokenizer_dir "$GGUF") || tok_rc=$?
+      if [ "$tok_rc" = 0 ]; then
+        echo "[dry-run] rung 2/6: one llama-benchy call through harness/$SPEED at prompt size $_pp"
+        bash "$here/$SPEED" --dry-run --base-url "http://$A770B_HOST:$A770B_PORT" --served-model-name "$A770B_ALIAS" --tokenizer "$tok" --pp "$_pp"
+      else
+        echo "[dry-run] rung 2/6: STOPPED — $(tokenizer_err_msg "$tok_rc" "$GGUF")"
+      fi
     fi
   fi
   if [ "$ENGINE" = strata ]; then
@@ -281,13 +292,17 @@ if [ "$DRYRUN" = 1 ]; then
     echo "rung 3/6: not run — bring is attach and no server is attached"
   elif [ "${#SPEED_SIZES[@]}" -eq 0 ]; then
     echo "[dry-run] rung 3/6: STOPPED — no standard prompt sizes fit the served window ($CTX, far end $FAR_END)"
-  elif tok=$(tokenizer_dir "$GGUF"); then
-    echo "[dry-run] rung 3/6: leave the server up; bash harness/$SPEED"
-    bash "$here/$SPEED" --dry-run --base-url "http://$A770B_HOST:$A770B_PORT" --served-model-name "$A770B_ALIAS" --tokenizer "$tok" --pp "${SPEED_SIZES[@]}"
   else
-    echo "[dry-run] rung 3/6: STOPPED — $GGUF has no tokenizer.json or tokenizer_config.json"
+    tok_rc=0; tok=$(tokenizer_dir "$GGUF") || tok_rc=$?
+    if [ "$tok_rc" = 0 ]; then
+      echo "[dry-run] rung 3/6: leave the server up; bash harness/$SPEED"
+      bash "$here/$SPEED" --dry-run --base-url "http://$A770B_HOST:$A770B_PORT" --served-model-name "$A770B_ALIAS" --tokenizer "$tok" --pp "${SPEED_SIZES[@]}"
+    else
+      echo "[dry-run] rung 3/6: STOPPED — $(tokenizer_err_msg "$tok_rc" "$GGUF")"
+    fi
   fi
-  if tok=$(tokenizer_dir "$GGUF"); then
+  tok_rc=0; tok=$(tokenizer_dir "$GGUF") || tok_rc=$?
+  if [ "$tok_rc" = 0 ]; then
     case "$ENGINE" in
       vllm|sglang|strata)
         echo "[dry-run] rung 4/6: A770B_SWEEP_STREAM=1 bash harness/ctx_sweep.sh --tokenize openai --model $A770B_ALIAS --tokenizer $tok 8000 $FAR_END"
@@ -301,8 +316,9 @@ if [ "$DRYRUN" = 1 ]; then
     fi
     echo "[dry-run] rung 5/6: bash harness/depth_probe.sh $FAR_END --tokenize openai --model $A770B_ALIAS --tokenizer $tok --gen $GEN  (graded: PASS/FAIL per question, exit 0 iff >=2/3, exit 3 iff the server never answered)"
   else
-    echo "[dry-run] rung 4/6: STOPPED — $GGUF has no tokenizer.json or tokenizer_config.json"
-    echo "[dry-run] rung 5/6: STOPPED — $GGUF has no tokenizer.json or tokenizer_config.json"
+    _tok_err=$(tokenizer_err_msg "$tok_rc" "$GGUF")
+    echo "[dry-run] rung 4/6: STOPPED — $_tok_err"
+    echo "[dry-run] rung 5/6: STOPPED — $_tok_err"
   fi
   if [ -n "$PROFILE_NAME" ]; then
     echo "[dry-run] rung 6/6: bash harness/$KIT $PROFILE_NAME $SEAT${SUITE:+ --suite $SUITE}${REVIEWER:+ --reviewer $REVIEWER}$FRESH_FLAG"
@@ -494,13 +510,16 @@ PY
       FAIL_RUNG="initial-speed"; FAIL_MSG="bring is attach and no server is attached"
     elif [ -z "$_pp" ]; then
       FAIL_RUNG="initial-speed"; FAIL_MSG="no standard prompt size fits the served window ($CTX, far end $FAR_END)"
-    elif tok=$(tokenizer_dir "$GGUF"); then
-      echo "▶ rung 2/6 — one llama-benchy call (harness/$SPEED) at prompt size $_pp"
-      if ! bash "$here/$SPEED" --base-url "http://$A770B_HOST:$A770B_PORT" --served-model-name "$A770B_ALIAS" --tokenizer "$tok" --pp "$_pp"; then
-        FAIL_RUNG="initial-speed"; FAIL_MSG="$SPEED failed"
-      fi
     else
-      FAIL_RUNG="initial-speed"; FAIL_MSG="no tokenizer.json or tokenizer_config.json for $GGUF"
+      tok_rc=0; tok=$(tokenizer_dir "$GGUF") || tok_rc=$?
+      if [ "$tok_rc" = 0 ]; then
+        echo "▶ rung 2/6 — one llama-benchy call (harness/$SPEED) at prompt size $_pp"
+        if ! bash "$here/$SPEED" --base-url "http://$A770B_HOST:$A770B_PORT" --served-model-name "$A770B_ALIAS" --tokenizer "$tok" --pp "$_pp"; then
+          FAIL_RUNG="initial-speed"; FAIL_MSG="$SPEED failed"
+        fi
+      else
+        FAIL_RUNG="initial-speed"; FAIL_MSG=$(tokenizer_err_msg "$tok_rc" "$GGUF")
+      fi
     fi
   fi
 fi
@@ -545,19 +564,22 @@ if [ -z "$FAIL_RUNG" ]; then
     FAIL_RUNG="speed"; FAIL_MSG="bring is attach and no server is attached"
   elif [ "${#SPEED_SIZES[@]}" -eq 0 ]; then
     FAIL_RUNG="speed"; FAIL_MSG="no standard prompt sizes fit the served window ($CTX, far end $FAR_END)"
-  elif tok=$(tokenizer_dir "$GGUF"); then
-    echo "▶ rung 3/6 — standard speed ($SPEED, server left up)"
-    SPEED_LOG="$LOGDIR/ladder-bench-http-$$.log"
-    HTTP_OUT="$A770B_DATA/results/${NAME}-http-$(date +%Y%m%d-%H%M%S).json"
-    mapped="${HTTP_OUT%.json}.mapped.json"
-    if bash "$here/$SPEED" --base-url "http://$A770B_HOST:$A770B_PORT" --served-model-name "$A770B_ALIAS" --tokenizer "$tok" --save-result "$HTTP_OUT" --pp "${SPEED_SIZES[@]}" 2>&1 | tee "$SPEED_LOG"; then
-      [ -f "$mapped" ] && BENCH_SPEED_JSON="$mapped"
-    else
-      [ -f "$mapped" ] && BENCH_SPEED_JSON="$mapped"
-      FAIL_RUNG="speed"; FAIL_MSG="$SPEED failed — see $SPEED_LOG"
-    fi
   else
-    FAIL_RUNG="speed"; FAIL_MSG="no tokenizer.json or tokenizer_config.json for $GGUF"
+    tok_rc=0; tok=$(tokenizer_dir "$GGUF") || tok_rc=$?
+    if [ "$tok_rc" = 0 ]; then
+      echo "▶ rung 3/6 — standard speed ($SPEED, server left up)"
+      SPEED_LOG="$LOGDIR/ladder-bench-http-$$.log"
+      HTTP_OUT="$A770B_DATA/results/${NAME}-http-$(date +%Y%m%d-%H%M%S).json"
+      mapped="${HTTP_OUT%.json}.mapped.json"
+      if bash "$here/$SPEED" --base-url "http://$A770B_HOST:$A770B_PORT" --served-model-name "$A770B_ALIAS" --tokenizer "$tok" --save-result "$HTTP_OUT" --pp "${SPEED_SIZES[@]}" 2>&1 | tee "$SPEED_LOG"; then
+        [ -f "$mapped" ] && BENCH_SPEED_JSON="$mapped"
+      else
+        [ -f "$mapped" ] && BENCH_SPEED_JSON="$mapped"
+        FAIL_RUNG="speed"; FAIL_MSG="$SPEED failed — see $SPEED_LOG"
+      fi
+    else
+      FAIL_RUNG="speed"; FAIL_MSG=$(tokenizer_err_msg "$tok_rc" "$GGUF")
+    fi
   fi
 fi
 
@@ -566,7 +588,8 @@ fi
 CTX_SWEEP_LOG=""
 if [ -z "$FAIL_RUNG" ]; then
   echo "▶ rung 4/6 — window (ctx_sweep.sh at 8000 and $FAR_END)"
-  if tok=$(tokenizer_dir "$GGUF"); then
+  tok_rc=0; tok=$(tokenizer_dir "$GGUF") || tok_rc=$?
+  if [ "$tok_rc" = 0 ]; then
     CTX_SWEEP_LOG="$LOGDIR/ladder-ctx-sweep-$$.log"
     SWEEP_ARGS=(--tokenize openai --model "$A770B_ALIAS" --tokenizer "$tok")
     # Those streamed rates are a client clock, not llama.cpp timings.
@@ -574,7 +597,7 @@ if [ -z "$FAIL_RUNG" ]; then
       bash "$here/ctx_sweep.sh" "${SWEEP_ARGS[@]}" 8000 "$FAR_END" 2>&1 | tee "$CTX_SWEEP_LOG" ); rc=${PIPESTATUS[0]:-$?}
     [ "$rc" = 0 ] || { FAIL_RUNG="window"; FAIL_MSG="ctx_sweep.sh failed (exit $rc) — see $CTX_SWEEP_LOG"; }
   else
-    FAIL_RUNG="window"; FAIL_MSG="no tokenizer.json or tokenizer_config.json for $GGUF"
+    FAIL_RUNG="window"; FAIL_MSG=$(tokenizer_err_msg "$tok_rc" "$GGUF")
   fi
 fi
 
@@ -585,10 +608,11 @@ if [ -z "$FAIL_RUNG" ]; then
   DEPTH_LOG="$LOGDIR/ladder-depth-probe-$$.log"
   PROBE_ARGS=(--gen "$GEN")
   run_probe=1
-  if tok=$(tokenizer_dir "$GGUF"); then
+  tok_rc=0; tok=$(tokenizer_dir "$GGUF") || tok_rc=$?
+  if [ "$tok_rc" = 0 ]; then
     PROBE_ARGS+=(--tokenize openai --model "$A770B_ALIAS" --tokenizer "$tok")
   else
-    FAIL_RUNG="depth-setup"; FAIL_MSG="no tokenizer.json or tokenizer_config.json for $GGUF"
+    FAIL_RUNG="depth-setup"; FAIL_MSG=$(tokenizer_err_msg "$tok_rc" "$GGUF")
     run_probe=0
   fi
   if [ "$run_probe" = 1 ]; then

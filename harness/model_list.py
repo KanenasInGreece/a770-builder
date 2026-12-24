@@ -952,7 +952,11 @@ def _unprofiled(rows: dict, env: dict) -> list[dict]:
         if not in_working and identity is not None and identity in working_identities:
             continue
         path_real = os.path.realpath(path)
-        root_real = next((r for r in all_roots if model_resolve._inside(r, path_real)), None)
+        root_real = max(
+            (r for r in all_roots if model_resolve._inside(r, path_real)),
+            key=len,
+            default=None,
+        )
         name = os.path.basename(path.rstrip(os.sep))
         row = _row(
             name,
