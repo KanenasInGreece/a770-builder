@@ -566,7 +566,7 @@ def test_unprofiled_skips_tokenizer_dirs_sidecars_and_duplicate_copies(tmp_path)
     assert "--engine llama.cpp --model " + str(models / shared) in " ".join(rows[shared]["reasons"])
     assert "--engine llama.cpp --model " + str(store / "store-only.gguf") in " ".join(rows["store-only.gguf"]["reasons"])
     assert "--engine strata --model " + str(strata_file) in " ".join(rows["packed.strata.json"]["reasons"])
-    assert "--engine strata --model " + str(strata_dir) in " ".join(rows["bundle.strata"]["reasons"])
+    assert "qualify start --candidate <candidate.json>" in " ".join(rows["bundle.strata"]["reasons"])
     assert "--engine vllm --model " + str(vllm) in " ".join(rows["hf-dir"]["reasons"])
     assert "--engine vllm --model " + str(nested) in " ".join(rows["weights-below"]["reasons"])
 
@@ -1746,12 +1746,48 @@ def test_models_suggests_strata_for_raw_and_prepared_dirs_and_vllm_for_hf(tmp_pa
 
     for name in ("Foo-Raw", "Foo-Prepared"):
         joined = "\n".join(rows[name]["reasons"])
-        assert f"qualify start --engine strata --model {models / name}" in joined
+        assert "prepare a .strata.json config and candidate manifest" in joined
+        assert "qualify start --candidate <candidate.json>" in joined
         assert "--engine vllm" not in joined
 
     for hf_dir in (hf, hf_linked, hf_strata_link):
         hf_joined = "\n".join(rows[hf_dir.name]["reasons"])
-        assert f"qualify start --engine vllm --model {hf_dir}" in hf_joined
+        assert f"qualify start --engine vllm --model {hf_dir} --ctx <ctx>" in hf_joined
+
+
+def test_models_next_commands_for_strata_json_and_gguf(tmp_path):
+    env, models, _store, _data = _layout(tmp_path)
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}), encoding="utf-8")
+
+    stub_dir = tmp_path / "stub-tok"
+    stub_dir.mkdir()
+    (stub_dir / "tokenizer.json").write_text(json.dumps({"model": "gpt2"}), encoding="utf-8")
+
+    with_tok = models / "WithTok.strata.json"
+    with_tok.write_text(
+        json.dumps({"eval_tokenizer": str(tok_dir), "args": ["--max-context", "65536"]}),
+        encoding="utf-8",
+    )
+    no_tok = models / "StubTok.strata.json"
+    no_tok.write_text(
+        json.dumps({"tokenizer": str(stub_dir), "args": ["--max-context=49152"]}),
+        encoding="utf-8",
+    )
+    gguf = models / "Bare.gguf"
+    gguf.write_bytes(b"GGUF")
+
+    rows, _done = _rows(env)
+    wt_joined = "\n".join(rows["WithTok.strata.json"]["reasons"])
+    assert f"qualify start --engine strata --model {with_tok} --ctx 65536" in wt_joined
+    assert "--tokenizer" not in wt_joined
+
+    nt_joined = "\n".join(rows["StubTok.strata.json"]["reasons"])
+    assert f"qualify start --engine strata --model {no_tok} --ctx 49152 --tokenizer <hf-tokenizer-dir>" in nt_joined
+
+    g_joined = "\n".join(rows["Bare.gguf"]["reasons"])
+    assert f"qualify start --engine llama.cpp --model {gguf} --ctx <ctx> --backend <vulkan|sycl> --tokenizer <hf-tokenizer-dir>" in g_joined
 
 
 def test_engine_from_candidate_respects_root_real_boundary(tmp_path):

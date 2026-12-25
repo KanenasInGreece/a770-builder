@@ -385,9 +385,14 @@ def launch_evidence_matches(old, current):
     """Compare launch identity while allowing older state files to lack reporting-only metadata.
 
     The complete prepared config digest remains part of the identity, so changes to Strata memory knobs still
-    require a restart. ``host_memory_settings`` is a derived explanation of that already-hashed config.
+    require a restart. ``host_memory_settings`` is a derived explanation of that already-hashed config, and
+    ``build`` is derived from ``source_commit`` via ``AUDITED_PINS``.
     """
-    return all(old.get(key) == value for key, value in current.items() if key != "host_memory_settings")
+    return all(
+        old.get(key) == value
+        for key, value in current.items()
+        if key != "host_memory_settings" and not (key == "build" and key not in old)
+    )
 
 
 def level_zero_pci_ids():
@@ -1064,6 +1069,8 @@ def start(path, config, ctx, timeout):
         terminal, python = source_inputs()
         source_commit = None
     evidence["source_commit"] = source_commit
+    if source_commit in AUDITED_PINS:
+        evidence["build"] = AUDITED_PINS[source_commit]
     require_selected_card(evidence["selector"])
     if os.environ.get("A770B_HOST") != "127.0.0.1" or ctx < 1:
         raise ValueError("managed Strata requires numeric loopback and a positive context")

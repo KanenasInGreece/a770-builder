@@ -377,6 +377,50 @@ def _engine_from_candidate(path: str, root_real: str | None = None) -> str:
     return "llama.cpp"
 
 
+def _strata_config_hint(path: str) -> tuple[int, bool]:
+    """Read (ctx, has_non_stub_tokenizer) from a prepared .strata.json config."""
+    ctx = 32768
+    has_tok = False
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return ctx, has_tok
+    if not isinstance(doc, dict):
+        return ctx, has_tok
+    args = doc.get("args")
+    if isinstance(args, list):
+        i = 0
+        while i < len(args):
+            item = args[i]
+            if not isinstance(item, str):
+                i += 1
+                continue
+            val = None
+            if item == "--max-context" and i + 1 < len(args) and isinstance(args[i + 1], str):
+                val = args[i + 1]
+                i += 2
+            elif item.startswith("--max-context="):
+                val = item.split("=", 1)[1]
+                i += 1
+            else:
+                i += 1
+                continue
+            if val and val.isdigit() and int(val) > 0:
+                ctx = int(val)
+                break
+    tok = doc.get("eval_tokenizer")
+    if not (isinstance(tok, str) and tok.strip()):
+        tok = doc.get("tokenizer")
+    if isinstance(tok, str) and tok.strip():
+        try:
+            import strata_managed
+
+            has_tok = not strata_managed.is_strata_tokenizer_stub(tok.strip())
+        except Exception:
+            has_tok = False
+    return ctx, has_tok
+
+
 def _next_command(state: str, name: str, prof: dict, recipe: str, model: str, sit=None,
                   blocked: list[str] | None = None, resolved: dict | None = None,
                   profiles_file: str = "", root_real: str | None = None) -> str:
@@ -414,9 +458,32 @@ def _next_command(state: str, name: str, prof: dict, recipe: str, model: str, si
         return f"Next: local-build.sh fetch {name}"
     if state == "not downloadable":
         return f"Next: set {_model_var(name)} to a readable file"
-    if state in ("not eligible", "qualify only"):
+    if state == "not eligible":
+        return f"Next: local-build.sh qualify start --engine {engine} --model {name}"
+    if state == "qualify only":
+        if prof:
+            cmd = f"Next: local-build.sh qualify start --engine {engine} --model {name}"
+            if profiles_file:
+                cmd += f" --profiles-file {profiles_file}"
+            return cmd
         shown = model or name
-        return f"Next: local-build.sh qualify start --engine {engine} --model {shown}"
+        if shown.lower().endswith(".strata.json") and os.path.isfile(shown):
+            ctx, has_tok = _strata_config_hint(shown)
+            cmd = f"Next: local-build.sh qualify start --engine strata --model {shown} --ctx {ctx}"
+            if not has_tok:
+                cmd += " --tokenizer <hf-tokenizer-dir>"
+            return cmd
+        if engine == "strata":
+            return (
+                "Next: prepare a .strata.json config and candidate manifest, "
+                "then run local-build.sh qualify start --candidate <candidate.json>"
+            )
+        if engine == "llama.cpp":
+            return (
+                f"Next: local-build.sh qualify start --engine llama.cpp --model {shown} "
+                "--ctx <ctx> --backend <vulkan|sycl> --tokenizer <hf-tokenizer-dir>"
+            )
+        return f"Next: local-build.sh qualify start --engine {engine} --model {shown} --ctx <ctx>"
     if state == "does not fit":
         # The estimate reports the limit. No command changes it, and serve is not one.
         return "Next: none applies. The recorded use is over this mode's limit."
@@ -743,7 +810,7 @@ def _suggestions(env: dict, already: set[str]) -> list[dict]:
                 "no shipped row for this card; the profile is not measured here",
             ]
             reasons.extend(item for item in fit_reasons if item.startswith("fit not estimated"))
-            reasons.append(_next_command("qualify only", name, prof, "", model))
+            reasons.append(_next_command("qualify only", name, prof, "", model, profiles_file=str(path)))
             row = _row(name, "qualify only", reasons, ["qualify"], "")
             row["source_card"] = source
             row["path"] = model

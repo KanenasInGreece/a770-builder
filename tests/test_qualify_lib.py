@@ -424,7 +424,7 @@ def test_i15_i16_and_verdict(kit_env, tmp_path):
     for item in result["checks"]:
         if item["result"] in ("pass", "fail"):
             assert item.get("evidence")
-        assert item["result"] in ("pass", "fail", "unknown")
+        assert item["result"] in ("pass", "fail", "unknown", "skipped")
 
 
 def test_i10_fields_stay_separate(kit_env, tmp_path):
@@ -2303,3 +2303,257 @@ def test_token_counts_child_script_prepares_tokenizers_1(monkeypatch):
     assert "else: loaded.padding = None" in script
     assert "if hasattr(loaded, 'compile') and not hasattr(loaded, 'encode'): loaded = loaded.compile()" in script
     assert seen["argv"][:4] == ["uv", "run", "--with", "tokenizers"]
+
+
+def _all_pass_collected(stats=None):
+    return {
+        "load_ok": True,
+        "vram_after_load": 4.0,
+        "vram_cap": 15.3,
+        "smoke": {"tool": True},
+        "window_resets": 0,
+        "depth_pass": True,
+        "suite": {
+            "completed": True,
+            "instrument": "SUITE-1@1",
+            "stages": [
+                {
+                    "id": "s1-frontend",
+                    "working": True,
+                    "wall_s": 10,
+                    "counts_toward_pass": True,
+                    "compaction_lines": 0,
+                    "requests": 4,
+                    "conformance_exit": 0,
+                }
+            ],
+            "references": {"attempts": 1, "passed": 1},
+        },
+        "hooks": {"pre_started": False},
+        "card_free": {"containers": 0, "vram_gib": 0.4, "idle_gib": 0.4},
+        "statistics": stats if stats is not None else _stats(),
+    }
+
+
+def _write_pass_receipt(job, engine="llama.cpp"):
+    receipt = pc.receipt(engine, {key: True for key in pc.TABLE[engine]["confirm"]})
+    pc.write_receipt(str(job / "evidence" / "profiling-start.json"), receipt)
+
+
+def test_dynamic_verdict_pass_and_needs_review(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    plan = ql.build_plan(_gguf_args(["--ctx", "32768"]))
+    (tmp_path / "pass-job").mkdir()
+    job = _job(tmp_path / "pass-job", plan)
+    _write_pass_receipt(job, "llama.cpp")
+    (job / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected()))
+    result = ql.summarise(str(job))
+    post = next(item for item in result["checks"] if item["name"] == "post-hook-ok")
+    assert post["result"] == "skipped"
+    assert post["reason"] == "not-run"
+    assert result["verdict"] == "pass", result["checks"]
+    report = (job / "report.md").read_text()
+    assert report.splitlines()[0] == "verdict: pass"
+    assert "Merging is a deliberate act. This runner does not add the profile." in report
+
+    # Flagged omissions stay needs-review.
+    for idx, flag in enumerate(("--fit-only", "--no-suite", "--skip-window")):
+        p = ql.build_plan(_gguf_args(["--ctx", "32768", flag]))
+        (tmp_path / f"flag-{idx}").mkdir()
+        j = _job(tmp_path / f"flag-{idx}", p)
+        _write_pass_receipt(j, "llama.cpp")
+        (j / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected()))
+        assert ql.summarise(str(j))["verdict"] == "needs-review"
+
+    # Missing statistic stays needs-review.
+    incomplete_stats = _stats()
+    incomplete_stats["useful_ctx"] = "unknown"
+    (tmp_path / "miss").mkdir()
+    j_miss = _job(tmp_path / "miss", plan)
+    _write_pass_receipt(j_miss, "llama.cpp")
+    (j_miss / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected(incomplete_stats)))
+    assert ql.summarise(str(j_miss))["verdict"] == "needs-review"
+
+    # Any failing check stays needs-review.
+    bad = _all_pass_collected()
+    bad["smoke"] = {"tool": False}
+    (tmp_path / "fail").mkdir()
+    j_fail = _job(tmp_path / "fail", plan)
+    _write_pass_receipt(j_fail, "llama.cpp")
+    (j_fail / "evidence" / "collected.json").write_text(json.dumps(bad))
+    assert ql.summarise(str(j_fail))["verdict"] == "needs-review"
+
+
+def test_candidate_manifest_plan_validation_and_ephemeral_doc(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+
+    cand_path = tmp_path / "cand.json"
+    cand_doc = {
+        "name": "demo-cand",
+        "engine": "strata",
+        "model": "demo.strata.json",
+        "ctx": 32768,
+        "extra": "",
+        "eval_tokenizer": str(tok_dir),
+        "params_b": {"total": 35, "active": 3},
+        "quant": "IQ3_S",
+        "family": "demo",
+        "capability": {},
+    }
+    cand_path.write_text(json.dumps(cand_doc))
+    plan = ql.build_plan(["--candidate", str(cand_path)])
+    assert plan["engine"] == "strata"
+    assert plan["profile"] == "demo-cand"
+    assert plan["profiles_file"] is None
+    assert plan["candidate_file"] == str(cand_path)
+    assert plan["tokenizer"] == str(tok_dir)
+    assert plan["extra"] == []
+    ephem = plan["ephemeral_profiles_doc"]
+    assert ephem["schema"] == 1
+    row = ephem["profiles"]["demo-cand"]
+    assert row["instrument"] == "seat: candidate"
+    assert "flash_attention" not in row
+    assert "eval_tokenizer" not in row
+
+    ephem_file = tmp_path / "ephem.json"
+    ephem_file.write_text(json.dumps(ephem))
+    ql._check_profiles_file(str(ephem_file))
+
+    # Candidate extra list normalization works on llama.cpp / vLLM.
+    v_cand = tmp_path / "v-cand.json"
+    v_cand.write_text(json.dumps({
+        "name": "vllm-cand",
+        "engine": "vllm",
+        "model": "demo-hf",
+        "ctx": 32768,
+        "extra": ["--max-num-seqs", "2"],
+        "eval_tokenizer": str(tok_dir),
+    }))
+    v_plan = ql.build_plan(["--candidate", str(v_cand)])
+    assert v_plan["extra"] == ["--max-num-seqs", "2"]
+    assert v_plan["ephemeral_profiles_doc"]["profiles"]["vllm-cand"]["extra"] == "--max-num-seqs 2"
+
+    # Matching CLI flags succeed; conflicting flags fail.
+    ql.build_plan(["--candidate", str(cand_path), "--engine", "strata", "--ctx", "32768"])
+    with pytest.raises(ql.QualifyError):
+        ql.build_plan(["--candidate", str(cand_path), "--ctx", "65536"])
+    with pytest.raises(ql.QualifyError):
+        ql.build_plan(["--candidate", str(cand_path), "--profiles-file", str(ephem_file)])
+
+    # Symlink refusal.
+    link_path = tmp_path / "link.json"
+    link_path.symlink_to(cand_path)
+    with pytest.raises(ql.QualifyError, match="symlink"):
+        ql.build_plan(["--candidate", str(link_path)])
+
+    # Reject unknown / pre-measured keys.
+    for bad_key in ("vram_gib_after_load", "timeout_s", "useful_ctx", "speed", "suite", "evidence", "bogus"):
+        bad = dict(cand_doc)
+        bad[bad_key] = 1
+        bad_path = tmp_path / f"bad-{bad_key}.json"
+        bad_path.write_text(json.dumps(bad))
+        with pytest.raises(ql.QualifyError, match="unknown candidate key"):
+            ql.build_plan(["--candidate", str(bad_path)])
+
+    # Reject Strata pack stub tokenizer.
+    stub_dir = tmp_path / "stub-tok"
+    stub_dir.mkdir()
+    (stub_dir / "tokenizer.json").write_text(json.dumps({"model": "gpt2"}))
+    stub_cand = dict(cand_doc)
+    stub_cand["eval_tokenizer"] = str(stub_dir)
+    stub_path = tmp_path / "stub-cand.json"
+    stub_path.write_text(json.dumps(stub_cand))
+    with pytest.raises(ql.QualifyError, match="stub"):
+        ql.build_plan(["--candidate", str(stub_path)])
+
+
+def test_direct_non_gguf_cli_and_missing_row_refusal(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+
+    cfg = models / "sample.strata.json"
+    cfg.write_text(json.dumps({"eval_tokenizer": str(tok_dir), "args": []}))
+    s_plan = ql.build_plan(["--engine", "strata", "--model", "sample.strata.json", "--ctx", "32768"])
+    assert s_plan["profile"] == "sample-strata-json"
+    assert s_plan["ephemeral_profiles_doc"]["profiles"]["sample-strata-json"]["engine"] == "strata"
+
+    hf = models / "demo-hf"
+    hf.mkdir()
+    (hf / "config.json").write_text("{}\n")
+    (hf / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+    v_plan = ql.build_plan(["--engine", "vllm", "--model", "demo-hf", "--ctx", "32768"])
+    assert v_plan["ephemeral_profiles_doc"]["profiles"]["demo-hf"]["engine"] == "vllm"
+
+    with pytest.raises(ql.QualifyError, match="no kit path"):
+        ql.build_plan(["--engine", "sglang", "--model", "missing-row"])
+
+
+def test_export_metadata_preservation_and_conformance_exit(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    cand = tmp_path / "meta.json"
+    cand.write_text(json.dumps({
+        "engine": "strata",
+        "model": "meta.strata.json",
+        "ctx": 32768,
+        "params_b": {"total": 35, "active": 3},
+        "source": "example/model",
+        "family": "demo",
+        "quant": "IQ3_S",
+        "capability": {},
+    }))
+    plan = ql.build_plan(["--candidate", str(cand)])
+    plan["row_fields"]["fit"] = {"code": "old", "think": "good", "write": "__TODO__"}
+    (tmp_path / "meta-job").mkdir()
+    job = _job(tmp_path / "meta-job", plan)
+    collected = _all_pass_collected()
+    collected["suite"]["stages"] = [
+        {"id": "s1-frontend", "label": "l1", "working": True, "wall_s": 12, "conformance_exit": 0, "counts_toward_pass": True},
+        {"id": "s2-backend", "label": "l2", "working": False, "wall_s": 15, "conformance_exit": 1, "counts_toward_pass": True},
+        {"id": "s3-data", "label": "l3", "working": True, "wall_s": 9, "counts_toward_pass": True},
+    ]
+    (job / "evidence" / "collected.json").write_text(json.dumps(collected))
+    ql.summarise(str(job))
+    out = tmp_path / "exported.json"
+    ql.export_job(str(job), str(out), True)
+    row = json.loads(out.read_text())
+    todo = json.loads(out.with_name(out.name + ".todo.json").read_text())
+    assert row["params_b"] == {"total": 35, "active": 3}
+    assert row["source"] == "example/model"
+    assert row["capability"] == {}
+    assert row["fit"]["think"] == "good"
+    assert "write" not in row["fit"]
+    assert row["fit"]["code"].startswith("SUITE-1: 2/3 stages passed")
+    assert "params_b" not in todo["fields"]
+    assert "source" not in todo["fields"]
+    assert "fit.think" not in todo["fields"]
+    assert "architecture" in todo["fields"]
+    by_id = {s["id"]: s for s in row["suite"]["stages"]}
+    assert by_id["s1-frontend"]["conformance"] is True
+    assert by_id["s2-backend"]["conformance"] is False
+    assert by_id["s3-data"]["conformance"] is None
+
+
+def test_strata_engine_tested_source_commit_fallback():
+    ev_pin = {"engine": "strata", "source_commit": ql.AUDITED_PINS and next(iter(ql.AUDITED_PINS))}
+    pin_commit = ev_pin["source_commit"]
+    pin_ver = ql.AUDITED_PINS[pin_commit]
+    assert ql._evidence_matches_engine(ev_pin, {"build": pin_ver, "commit": pin_commit[:12]})
+    assert not ql._evidence_matches_engine(ev_pin, {"build": pin_ver, "commit": "000000000000"})
+    assert not ql._evidence_matches_engine(
+        {"engine": "strata", "build": pin_ver},
+        {"build": pin_ver, "commit": pin_commit[:12]},
+    )

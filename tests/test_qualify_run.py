@@ -709,7 +709,7 @@ def test_i4_post_hook_and_term_during_suite_sleep(box, tmp_path):
     assert plain.returncode == 0, plain.stderr
     result = json.loads((_one(box) / "result.json").read_text())
     post = next(item for item in result["checks"] if item["name"] == "post-hook-ok")
-    assert post["result"] == "unknown"
+    assert post["result"] == "skipped"
     assert post["reason"] == "not-run"
 
     pre = tmp_path / "pre.sh"
@@ -1558,3 +1558,34 @@ def test_stop_tree_kills_child_whose_comm_is_not_utf8(tmp_path):
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
+
+
+def test_candidate_end_to_end_writes_ephemeral_profiles(box, tmp_path):
+    cand = tmp_path / "candidate.json"
+    cand.write_text(
+        json.dumps(
+            {
+                "name": "e2e-cand",
+                "engine": "sglang",
+                "model": "demo-sglang",
+                "ctx": 32768,
+                "eval_tokenizer": box["A770B_TOKENIZER_DIR"],
+                "quant": "BF16",
+            }
+        )
+    )
+    done = _run(box, ["start", "--foreground", "--candidate", str(cand)])
+    assert done.returncode == 0, done.stderr
+    job = _one(box)
+    assert (job / "DONE").is_file()
+    ephem = job / "scratch" / "profiles.json"
+    assert ephem.is_file()
+    doc = json.loads(ephem.read_text())
+    assert doc["schema"] == 1
+    assert "e2e-cand" in doc["profiles"]
+    assert doc["profiles"]["e2e-cand"]["engine"] == "sglang"
+    assert doc["profiles"]["e2e-cand"]["instrument"] == "seat: candidate"
+    suite_line = next(
+        line for line in (job / "evidence" / "argv.log").read_text().splitlines() if line.startswith("profiles-file:")
+    )
+    assert str(ephem) in suite_line

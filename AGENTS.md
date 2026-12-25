@@ -36,7 +36,7 @@ differs, even when the kernel is the same.
 
 ## The ladder
 
-The default profiling step for llama.cpp, vLLM, and SGLang is `local-build.sh qualify start`, then `qualify result` and `qualify export`. A result holds the required statistics, the measurement switches for that engine, and whether each switch was confirmed. The runner returns facts and the verdict `needs-review`. It does not add a profile. `harness/ladder.sh` runs the same rungs and is how to debug one rung. It is not the default.
+The default profiling step for llama.cpp, vLLM, and SGLang is `local-build.sh qualify start`, then `qualify result` and `qualify export`. A result holds the required statistics, the measurement switches for that engine, and whether each switch was confirmed. The runner returns facts and a verdict of `pass` when every non-skipped check passes with no missing statistics, otherwise `needs-review`. It does not add a profile. `harness/ladder.sh` runs the same rungs and is how to debug one rung. It is not the default.
 
 `ladder.sh` runs six rungs in order and stops at the first failure:
 

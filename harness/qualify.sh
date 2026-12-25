@@ -55,7 +55,7 @@ plain_trunc() {
 }
 
 usage() {
-  printf '%s\n' "usage: qualify.sh start --engine <llama|llama.cpp|vllm|sglang|strata> --model <name> [--profiles-file <file>] [--ctx N] [--backend vulkan|sycl] [--tokenizer <dir>] [--kv T] [--kv-v T] [--extra <flags>] [--reasoning on|off] [--reasoning-budget N] [--stages a,b] [--refs-repeat N] [--absorb-max-s N] [--skip-window] [--no-suite] [--fit-only] [--dry-run] [--foreground] | status [job] | wait <job> [--timeout S] | result <job> [--json] | export <job> [--out <file>] [--allow-incomplete] | stop <job> | list" >&2
+  printf '%s\n' "usage: qualify.sh start [--engine <llama|llama.cpp|vllm|sglang|strata> --model <name> | --candidate <manifest.json>] [--profiles-file <file>] [--ctx N] [--backend vulkan|sycl] [--tokenizer <dir>] [--kv T] [--kv-v T] [--extra <flags>] [--reasoning on|off] [--reasoning-budget N] [--stages a,b] [--refs-repeat N] [--absorb-max-s N] [--skip-window] [--no-suite] [--fit-only] [--dry-run] [--foreground] | status [job] | wait <job> [--timeout S] | result <job> [--json] | export <job> [--out <file>] [--allow-incomplete] | stop <job> | list" >&2
   exit 2
 }
 
@@ -581,7 +581,28 @@ run_tool() { _run_tool 0 "$@"; }
 run_tool_locked() { _run_tool 1 "$@"; }
 
 copy_profiles() {
-  local src="" dest="$job/scratch/profiles.json" card mode candidate
+  local src="" dest="$job/scratch/profiles.json" card mode candidate has_ephemeral=0
+  if [ -f "$job/plan.json" ] && [ ! -L "$job/plan.json" ]; then
+    has_ephemeral=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")).get("ephemeral_profiles_doc"); print(1 if isinstance(d, dict) else 0)' "$job/plan.json" 2>/dev/null || echo 0)
+  fi
+  if [ "$has_ephemeral" = 1 ]; then
+    refuse_link "$dest" || return 1
+    python3 -c '
+import json, os, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))["ephemeral_profiles_doc"]
+fd = os.open(sys.argv[2], os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+try:
+    os.write(fd, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+finally:
+    os.close(fd)
+' "$job/plan.json" "$dest" || return 1
+    chmod 600 "$dest" || return 1
+    export A770B_PROFILES_FILE=$dest
+    unset A770B_PROFILES
+    A770B_PROFILES=$(python3 -c 'import json,sys; data=json.load(open(sys.argv[1], encoding="utf-8")); profiles=data.get("profiles") if isinstance(data, dict) else None; print(" ".join(str(k) for k in profiles) if isinstance(profiles, dict) else "")' "$dest")
+    export A770B_PROFILES
+    return 0
+  fi
   if [ -n "${PROFILE_FILE:-}" ] && [ -f "$PROFILE_FILE" ] && [ ! -L "$PROFILE_FILE" ]; then
     src=$PROFILE_FILE
   elif [ -n "${A770B_PROFILES_FILE:-}" ] && [ -f "$A770B_PROFILES_FILE" ] && [ ! -L "$A770B_PROFILES_FILE" ]; then
@@ -860,6 +881,12 @@ write_engine_evidence() {
         bash "$here/serve_strata.sh" observe "$target" >/dev/null 2>&1 || true
       fi
       cp -- "$target" "$dest" || true
+      model=$(model_path "$(pget artifact)" 2>/dev/null || true)
+      if [ -n "$model" ]; then
+        python3 "$here/engine_evidence.py" attach-weights --evidence "$dest" --plan "$job/plan.json" --model "$model" --hash-cache "$A770B_DATA/model-hashes.json" >/dev/null 2>&1 || true
+      else
+        python3 "$here/engine_evidence.py" attach-weights --evidence "$dest" --plan "$job/plan.json" --hash-cache "$A770B_DATA/model-hashes.json" >/dev/null 2>&1 || true
+      fi
       return 0
     fi
   fi
