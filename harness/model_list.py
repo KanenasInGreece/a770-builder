@@ -343,7 +343,7 @@ def _engine_next(reasons: list[str], recipe: str, has_build: bool, _backend: str
     return "Next: local-build.sh report"
 
 
-def _engine_from_candidate(path: str) -> str:
+def _engine_from_candidate(path: str, root_real: str | None = None) -> str:
     """Engine for a weight no profile names. A strata file or directory is strata.
     Any other directory is vllm. A GGUF file is llama.cpp."""
     if not path:
@@ -366,11 +366,10 @@ def _engine_from_candidate(path: str) -> str:
         if "pack" in names:
             markers.append(os.path.join(path, "pack", "native_experts.txt"))
         if markers:
-            # This helper receives no scan root, so bound marker checks within path_real.
-            path_real = os.path.realpath(path)
+            bound = root_real if root_real else os.path.realpath(path)
             for marker in markers:
                 if (
-                    model_resolve._inside(path_real, os.path.realpath(marker))
+                    model_resolve._inside(bound, os.path.realpath(marker))
                     and os.path.isfile(marker)
                 ):
                     return "strata"
@@ -380,9 +379,13 @@ def _engine_from_candidate(path: str) -> str:
 
 def _next_command(state: str, name: str, prof: dict, recipe: str, model: str, sit=None,
                   blocked: list[str] | None = None, resolved: dict | None = None,
-                  profiles_file: str = "") -> str:
+                  profiles_file: str = "", root_real: str | None = None) -> str:
     """The command that moves this state. Every state names one."""
-    engine = engine_check._engine_of(prof) if prof else _engine_from_candidate(model)
+    engine = (
+        engine_check._engine_of(prof)
+        if prof
+        else _engine_from_candidate(model, root_real=root_real)
+    )
     if engine not in LISTED_ENGINES:
         engine = "llama.cpp"
     if state == "needs engine":
@@ -930,8 +933,14 @@ def _unprofiled(rows: dict, env: dict) -> list[dict]:
         identity = _weight_identity(used_path)
         if identity is not None:
             working_identities.add(identity)
+    store = env.get("A770B_MODEL_STORE")
+    all_roots = [
+        root_real
+        for _index, _kind, _raw, root_real in model_resolve.iter_roots(models, store)
+        if root_real
+    ]
     listed = []
-    for path in model_resolve.scan_configured(models, env.get("A770B_MODEL_STORE")):
+    for path in model_resolve.scan_configured(models, store):
         in_working = _under_working(path, roots)
         identity = _weight_identity(path)
         if in_working and identity is not None:
@@ -942,13 +951,19 @@ def _unprofiled(rows: dict, env: dict) -> list[dict]:
             continue
         if not in_working and identity is not None and identity in working_identities:
             continue
+        path_real = os.path.realpath(path)
+        root_real = max(
+            (r for r in all_roots if model_resolve._inside(r, path_real)),
+            key=len,
+            default=None,
+        )
         name = os.path.basename(path.rstrip(os.sep))
         row = _row(
             name,
             "qualify only",
             [
                 "no profile names this weight",
-                _next_command("qualify only", name, {}, "", path),
+                _next_command("qualify only", name, {}, "", path, root_real=root_real),
             ],
             ["qualify"],
             "",

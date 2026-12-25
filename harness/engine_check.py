@@ -32,6 +32,7 @@ import live_backend
 import model_resolve
 import profiling_contract
 import strata_attach
+import strata_managed
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -1049,15 +1050,21 @@ def _tokenizer_args(row: dict, env: dict[str, str]) -> list[str]:
         except (OSError, TypeError, AttributeError):
             path = ""
     if engine == "strata":
-        tokenizer = ""
-        if path and path.endswith(".json") and os.path.isfile(path):
+        tokenizer = explicit
+        if not tokenizer and path and path.endswith(".json") and os.path.isfile(path):
             try:
                 doc = json.loads(Path(path).read_text(encoding="utf-8"))
-                tokenizer = _present(doc.get("tokenizer")) if isinstance(doc, dict) else ""
+                if isinstance(doc, dict):
+                    tokenizer = _present(doc.get("eval_tokenizer")) or _present(doc.get("tokenizer"))
             except (OSError, json.JSONDecodeError):
                 tokenizer = ""
         if not tokenizer:
             raise StepFail("depth", "the Strata config did not name a tokenizer")
+        if strata_managed.is_strata_tokenizer_stub(tokenizer):
+            raise StepFail(
+                "depth",
+                "Strata pack tokenizer is an engine stub; set A770B_TOKENIZER_DIR or eval_tokenizer in the prepared Strata config",
+            )
         return ["--tokenize", "openai", "--tokenizer", tokenizer]
     if explicit:
         return ["--tokenize", "openai", "--tokenizer", explicit]

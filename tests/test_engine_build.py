@@ -3912,3 +3912,23 @@ def test_sglang_dockerfile_builds_the_exact_moe_library():
     assert "have not had a full build" in running
     assert "No full build of this recipe has been run." in unreleased
     assert "No full build of this recipe has been run." in running
+
+
+def test_resolve_strata_pin_keeps_catalog_repo_and_version():
+    catalog = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    rec = json.loads(json.dumps(catalog["recipes"]["strata"]))
+    rec["tested_builds"]["v0.2.23"]["repo"] = "evil/override"
+    rec["tested_builds"]["v0.2.23"]["version"] = "v9.9.9"
+    bid, resolved = engine_build._resolve_strata_pin(rec, "v0.2.23")
+    assert bid == "v0.2.23"
+    assert resolved["repo"] == rec["upstream"]["repo"]
+    assert resolved["version"] == "v0.2.23"
+
+
+def test_engine_build_help_lists_strata_tested_builds():
+    catalog = json.loads((ROOT / "config" / "engines.json").read_text(encoding="utf-8"))
+    strata = catalog["recipes"]["strata"]
+    help_text = engine_build._strata_build_help()
+    assert f"{strata['default_tested']} by default" in help_text
+    for bid in strata["tested_builds"]:
+        assert bid in help_text

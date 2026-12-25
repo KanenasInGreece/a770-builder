@@ -275,6 +275,7 @@ def config(tmp_path, monkeypatch):
                                  "backend": "intel", "model_name": "flash-next", "drafting": "auto",
                                  "env": {"STRATA_MIRROR_MIB": "0"},
                                  "args": ["--spec", "2", "--vram-reserve-mib", "2048"]}))
+    monkeypatch.delenv("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", raising=False)
     monkeypatch.setenv("A770B_ONEAPI_DEVICE_SELECTOR", "level_zero:1")
     monkeypatch.setenv("A770B_STRATA_ENGINE_SHA256", managed.file_digest(exe))
     return model
@@ -1214,3 +1215,248 @@ managed.supervise(Path(sys.argv[2]), read)
                              str(plan)], timeout=5, check=False)
     assert result.returncode == 42
     assert not marker.exists()
+
+
+def test_strata_selector_precedence_and_conflicts(config, monkeypatch):
+    doc = json.loads(config.read_text())
+    doc["env"] = {"ONEAPI_DEVICE_SELECTOR": "level_zero:1"}
+    config.write_text(json.dumps(doc))
+
+    monkeypatch.delenv("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", raising=False)
+    monkeypatch.setenv("A770B_ONEAPI_DEVICE_SELECTOR", "level_zero:gpu")
+    prepared, evidence = managed.prepare_config(config)
+    assert prepared["env"]["ONEAPI_DEVICE_SELECTOR"] == "level_zero:1"
+    assert evidence["selector"] == "level_zero:1"
+
+    monkeypatch.setenv("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", "level_zero:1")
+    prepared, _ = managed.prepare_config(config)
+    assert prepared["env"]["ONEAPI_DEVICE_SELECTOR"] == "level_zero:1"
+
+    monkeypatch.setenv("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", "level_zero:0")
+    with pytest.raises(ValueError, match="changes the selected card"):
+        managed.prepare_config(config)
+
+    monkeypatch.setenv("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", "level_zero:gpu")
+    with pytest.raises(ValueError, match="single indexed Level Zero"):
+        managed.prepare_config(config)
+
+    monkeypatch.delenv("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", raising=False)
+    monkeypatch.setenv("A770B_ONEAPI_DEVICE_SELECTOR", "level_zero:0")
+    with pytest.raises(ValueError, match="changes the selected card"):
+        managed.prepare_config(config)
+
+    doc["env"] = {"ONEAPI_DEVICE_SELECTOR": 1}
+    config.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="changes the selected card"):
+        managed.prepare_config(config)
+
+    doc["env"] = {}
+    config.write_text(json.dumps(doc))
+    monkeypatch.setenv("A770B_ONEAPI_DEVICE_SELECTOR", "level_zero:gpu")
+    with pytest.raises(ValueError, match="single indexed Level Zero"):
+        managed.prepare_config(config)
+
+
+def test_eval_tokenizer_validation_and_stub_refusal(config, tmp_path, monkeypatch):
+    import subprocess
+
+    stub_tok = tmp_path / "stub_tok"
+    stub_tok.mkdir()
+    (stub_tok / "vocab.json").write_text("{}")
+    (stub_tok / "tokenizer.json").write_text(
+        json.dumps({"model": "gpt2", "pre": "qwen4", "ignore_merges": True})
+    )
+    hf_tok = tmp_path / "hf_tok"
+    hf_tok.mkdir()
+    (hf_tok / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+
+    assert managed.is_strata_tokenizer_stub(stub_tok) is True
+    assert managed.is_strata_tokenizer_stub(stub_tok / "tokenizer.json") is True
+    assert managed.is_strata_tokenizer_stub(hf_tok) is False
+    assert managed.is_strata_tokenizer_stub(tmp_path) is False
+
+    doc = json.loads(config.read_text())
+    doc["tokenizer"] = str(stub_tok)
+    config.write_text(json.dumps(doc))
+    script = Path(managed.__file__)
+    refused = subprocess.run(
+        [sys.executable, str(script), "eval-tokenizer", str(config)],
+        capture_output=True, text=True, check=False,
+    )
+    assert refused.returncode == 2
+    assert "eval_tokenizer" in refused.stderr and "stub" in refused.stderr
+
+    doc["eval_tokenizer"] = str(stub_tok)
+    config.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="eval_tokenizer"):
+        managed.prepare_config(config)
+
+    doc["eval_tokenizer"] = "relative/tok"
+    config.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="eval_tokenizer"):
+        managed.prepare_config(config)
+
+    doc["eval_tokenizer"] = str(hf_tok)
+    config.write_text(json.dumps(doc))
+    _, evidence = managed.prepare_config(config)
+    assert evidence["eval_tokenizer"] == str(hf_tok)
+    ok = subprocess.run(
+        [sys.executable, str(script), "eval-tokenizer", str(config)],
+        capture_output=True, text=True, check=False,
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert ok.stdout.strip() == str(hf_tok)
+
+
+def test_observed_start_line_anchored_and_stop_clears_stale(tmp_path, monkeypatch):
+    log = tmp_path / "engine.log"
+    log.write_text(
+        "\n".join([
+            _ENGINE_START_LINE,
+            _VRAM_EMBED_PLACED_LINE,
+            "note: earlier text mentioned engine started: without prefix",
+            _PAGE_CACHE_LINE,
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    observed = managed.observed_pinned_host_memory(log)
+    assert observed is not None
+    assert any(row["kind"] == "embedding_in_vram" for row in observed["other_pinned_lines"])
+
+    state_path = tmp_path / "instance.json"
+    evidence_path = tmp_path / "evidence.json"
+    log.write_text("no placement markers here\n", encoding="utf-8")
+    managed.write_state(state_path, {
+        "id": "fixture", "pid": -1, "start": None, "run": str(tmp_path),
+        "server_pid": -1, "server_start": None,
+    })
+    managed.write_state(evidence_path, {
+        "engine": "strata", "observed_pinned_host_memory": {"value_bytes": 123},
+    })
+    monkeypatch.setattr(managed, "occupied", lambda _s: False)
+    managed.stop(state_path, "fixture")
+    updated = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert "observed_pinned_host_memory" not in updated
+
+
+def test_gate_uses_env_config_and_reports_missing_usage(config, monkeypatch):
+    import subprocess
+
+    script = Path(managed.__file__)
+    env_missing = dict(os.environ)
+    env_missing.pop("A770B_STRATA_CONFIG", None)
+    missing = subprocess.run(
+        [sys.executable, str(script), "gate"],
+        env=env_missing, capture_output=True, text=True, check=False,
+    )
+    assert missing.returncode == 2
+    assert "A770B_STRATA_CONFIG" in missing.stderr
+
+    env_cfg = dict(os.environ)
+    env_cfg["A770B_STRATA_CONFIG"] = str(config)
+    env_cfg["A770B_STRATA_ROOT"] = str(config.parent / "missing-root")
+    env_cfg["A770B_STRATA_PYTHON"] = sys.executable
+    got = subprocess.run(
+        [sys.executable, str(script), "gate"],
+        env=env_cfg, capture_output=True, text=True, check=False,
+    )
+    assert got.returncode == 2
+    assert "gate needs" not in got.stderr
+
+    empty = subprocess.run(
+        [sys.executable, str(script), "gate", ""],
+        env=env_cfg, capture_output=True, text=True, check=False,
+    )
+    assert empty.returncode == 2
+    assert "gate needs" in empty.stderr
+
+
+def test_check_tokenizer_and_missing_arg_and_symlink_eval_tokenizer(config, tmp_path):
+    import subprocess
+
+    script = Path(managed.__file__)
+    stub_tok = tmp_path / "stub_tok_r2"
+    stub_tok.mkdir()
+    (stub_tok / "vocab.json").write_text("{}")
+    (stub_tok / "tokenizer.json").write_text(
+        json.dumps({"model": "gpt2", "pre": "qwen4", "ignore_merges": True})
+    )
+    hf_tok = tmp_path / "hf_tok_r2"
+    hf_tok.mkdir()
+    (hf_tok / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+    empty_tok = tmp_path / "empty_tok_r2"
+    empty_tok.mkdir()
+    (empty_tok / "tokenizer.json").write_text("{}")
+
+    refused = subprocess.run(
+        [sys.executable, str(script), "check-tokenizer", str(stub_tok)],
+        capture_output=True, text=True, check=False,
+    )
+    assert refused.returncode == 2
+    assert "Strata pack stub" in refused.stderr
+
+    for good in (hf_tok, empty_tok):
+        ok = subprocess.run(
+            [sys.executable, str(script), "check-tokenizer", str(good)],
+            capture_output=True, text=True, check=False,
+        )
+        assert ok.returncode == 0, ok.stderr
+
+    no_arg = subprocess.run(
+        [sys.executable, str(script), "eval-tokenizer"],
+        capture_output=True, text=True, check=False,
+    )
+    assert no_arg.returncode == 2
+    assert "eval-tokenizer needs" in no_arg.stderr
+
+    sym_tok = tmp_path / "hf_tok_symlink"
+    sym_tok.symlink_to(hf_tok)
+    doc = json.loads(config.read_text())
+    doc["eval_tokenizer"] = str(sym_tok)
+    config.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="eval_tokenizer"):
+        managed.prepare_config(config)
+
+
+def test_stop_keeps_stale_observed_when_log_missing_or_unreadable(tmp_path, monkeypatch):
+    state_path = tmp_path / "instance.json"
+    evidence_path = tmp_path / "evidence.json"
+    managed.write_state(state_path, {
+        "id": "fixture", "pid": -1, "start": None, "run": str(tmp_path),
+        "server_pid": -1, "server_start": None,
+    })
+    managed.write_state(evidence_path, {
+        "engine": "strata", "observed_pinned_host_memory": {"value_bytes": 123},
+    })
+    monkeypatch.setattr(managed, "occupied", lambda _s: False)
+
+    # Missing engine.log -> keep stale observation.
+    managed.stop(state_path, "fixture")
+    assert json.loads(evidence_path.read_text(encoding="utf-8"))["observed_pinned_host_memory"] == {"value_bytes": 123}
+
+    # Unreadable engine.log -> keep stale observation.
+    log = tmp_path / "engine.log"
+    log.write_text("no placement markers\n", encoding="utf-8")
+    managed.write_state(state_path, {
+        "id": "fixture", "pid": -1, "start": None, "run": str(tmp_path),
+        "server_pid": -1, "server_start": None,
+    })
+    orig_read_text = Path.read_text
+
+    def fail_log(self, *args, **kwargs):
+        if self == log:
+            raise OSError("unreadable")
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_log)
+    managed.stop(state_path, "fixture")
+    assert json.loads(evidence_path.read_text(encoding="utf-8"))["observed_pinned_host_memory"] == {"value_bytes": 123}
+
+    # Readable engine.log with no proven placement -> clear stale observation.
+    monkeypatch.setattr(Path, "read_text", orig_read_text)
+    managed.write_state(state_path, {
+        "id": "fixture", "pid": -1, "start": None, "run": str(tmp_path),
+        "server_pid": -1, "server_start": None,
+    })
+    managed.stop(state_path, "fixture")
+    assert "observed_pinned_host_memory" not in json.loads(evidence_path.read_text(encoding="utf-8"))

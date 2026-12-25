@@ -193,6 +193,26 @@ def engine_flag_groups(args):
     return found
 
 
+def is_strata_tokenizer_stub(path):
+    """True when ``path`` points at a Strata pack stub tokenizer.json rather than a HF tokenizer.
+
+    Strata's ``iq_pack.py`` writes a small ``tokenizer.json`` (~523 B) whose ``model`` field is a
+    string (e.g. ``"gpt2"``). Hugging Face ``tokenizers`` requires ``model`` to be a JSON object.
+    """
+    target = Path(path)
+    if target.is_dir():
+        target = target / "tokenizer.json"
+    elif target.name != "tokenizer.json":
+        return False
+    try:
+        if not os.path.isfile(target) or os.stat(target).st_size >= 65536:
+            return False
+        doc = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return isinstance(doc, dict) and isinstance(doc.get("model"), str)
+
+
 def prepare_config(path):
     raw = path.read_bytes()
     doc = json.loads(raw)
@@ -208,6 +228,27 @@ def prepare_config(path):
         raise ValueError("prepared config needs an absolute executable, cwd and tokenizer directory")
     if not all((tok / name).is_file() for name in ("vocab.json", "tokenizer.json")):
         raise ValueError("prepared tokenizer needs vocab.json and tokenizer.json")
+    eval_tok = doc.pop("eval_tokenizer", None)
+    if eval_tok is not None:
+        if not isinstance(eval_tok, str):
+            raise ValueError(
+                "prepared eval_tokenizer must be an absolute Hugging Face tokenizer directory, "
+                "not a Strata pack stub"
+            )
+        eval_tok = eval_tok.strip()
+        eval_path = Path(eval_tok)
+        if (
+            not eval_tok
+            or not eval_path.is_absolute()
+            or eval_path.is_symlink()
+            or not eval_path.is_dir()
+            or not any((eval_path / name).is_file() for name in ("tokenizer.json", "tokenizer_config.json"))
+            or is_strata_tokenizer_stub(eval_tok)
+        ):
+            raise ValueError(
+                "prepared eval_tokenizer must be an absolute Hugging Face tokenizer directory, "
+                "not a Strata pack stub"
+            )
     engine_sha = file_digest(exe)
     if not hmac.compare_digest(engine_sha, os.environ.get("A770B_STRATA_ENGINE_SHA256", "")):
         raise ValueError("engine does not match A770B_STRATA_ENGINE_SHA256")
@@ -274,11 +315,28 @@ def prepare_config(path):
     first = next((i for i, item in enumerate(stated) if item.startswith("--")), None)
     if first is not None:
         doc["user_args"] = stated[first:]
-    selector = os.environ.get("A770B_ONEAPI_DEVICE_SELECTOR", "")
+    strata_sel = os.environ.get("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", "").strip()
+    global_sel = os.environ.get("A770B_ONEAPI_DEVICE_SELECTOR", "").strip()
     env = doc.get("env", {})
+    if not isinstance(env, dict):
+        raise ValueError("prepared config changes the selected card")
+    if "ONEAPI_DEVICE_SELECTOR" in env and not isinstance(env["ONEAPI_DEVICE_SELECTOR"], str):
+        raise ValueError("prepared config changes the selected card")
+    cfg_sel = (env.get("ONEAPI_DEVICE_SELECTOR") or "").strip()
+    if strata_sel:
+        if not re.fullmatch(r"level_zero:[0-9]+", strata_sel):
+            raise ValueError("managed Strata requires a single indexed Level Zero device selector")
+        explicit_sel = strata_sel
+    elif re.fullmatch(r"level_zero:[0-9]+", global_sel):
+        explicit_sel = global_sel
+    elif global_sel not in ("", "level_zero:gpu"):
+        raise ValueError("managed Strata requires a single indexed Level Zero device selector")
+    else:
+        explicit_sel = ""
+    selector = explicit_sel or cfg_sel
     if not re.fullmatch(r"level_zero:[0-9]+", selector):
         raise ValueError("managed Strata requires a single indexed Level Zero device selector")
-    if not isinstance(env, dict) or env.get("ONEAPI_DEVICE_SELECTOR", selector) != selector:
+    if explicit_sel and cfg_sel and cfg_sel != explicit_sel:
         raise ValueError("prepared config changes the selected card")
     guarded = {"LD_PRELOAD", "STRATA_PRIMARY_DEVICE", "STRATA_NO_ACQUIRE", "STRATA_NO_PRESET",
                "STRATA_NO_AUTO_CONVERSATION_CACHE", "STRATA_KEEP_LEFTOVERS", "HOME"}
@@ -287,10 +345,13 @@ def prepare_config(path):
             "STRATA_RUNTIME_", "XDG_")) for k in env):
         raise ValueError("prepared config cannot override the isolated runtime or card selection")
     doc["env"] = {**env, "ONEAPI_DEVICE_SELECTOR": selector}
-    return doc, {"engine": "strata", "source_commit": None, "engine_sha256": engine_sha,
-                 "config_sha256": hashlib.sha256(raw).hexdigest(), "tokenizer_sha256": file_digest(tok / "tokenizer.json"),
-                 "model_id": doc["model_name"], "selector": selector, "config": str(path), "draft_sha256": drafts,
-                 "host_memory_settings": host_memory_settings(env, args)}
+    evidence = {"engine": "strata", "source_commit": None, "engine_sha256": engine_sha,
+                "config_sha256": hashlib.sha256(raw).hexdigest(), "tokenizer_sha256": file_digest(tok / "tokenizer.json"),
+                "model_id": doc["model_name"], "selector": selector, "config": str(path), "draft_sha256": drafts,
+                "host_memory_settings": host_memory_settings(env, args)}
+    if eval_tok is not None:
+        evidence["eval_tokenizer"] = str(Path(eval_tok))
+    return doc, evidence
 
 
 # The config's host-memory knobs (docs/src/running.md, Managed native Strata): the pinned host mirror and its guard, and the
@@ -582,15 +643,14 @@ def _gib_line(amount):
     return _bytes_from_unit(amount, "GiB")
 
 
-def observed_pinned_host_memory(log_path):
-    """Read Strata's pinned or mapped host-memory lines from the last engine start. Other lines are kept beside it."""
-    try:
-        lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
+_ENGINE_START_LINE = re.compile(r"^\[strata\].*engine started:")
+
+
+def _parse_pinned_host_memory(lines, source):
+    """Parse Strata's pinned or mapped host-memory lines from the last engine start."""
     last_start = None
     for idx, raw in enumerate(lines):
-        if "engine started:" in raw:
+        if _ENGINE_START_LINE.search(raw):
             last_start = idx
     if last_start is not None:
         lines = lines[last_start + 1:]
@@ -634,7 +694,7 @@ def observed_pinned_host_memory(log_path):
                 "reported_text": raw.strip()[-300:],
                 "included_in_value_bytes": False,
             })
-        return {"value_bytes": _gib_line(match.group("amount")), "source": str(log_path),
+        return {"value_bytes": _gib_line(match.group("amount")), "source": source,
                 "reported_text": line.strip()[-300:], "note": _PINNED_MIRROR_NOTE,
                 "other_pinned_lines": others}
     has_uncounted = (
@@ -652,19 +712,34 @@ def observed_pinned_host_memory(log_path):
             for found, _raw in host_mapped
         )
         reported = "; ".join(raw.strip() for _m, raw in host_mapped)[-300:]
-        return {"value_bytes": total_bytes, "source": str(log_path),
+        return {"value_bytes": total_bytes, "source": source,
                 "reported_text": reported, "note": _MAPPED_HOST_NOTE,
                 "other_pinned_lines": others}
     if vram_entries:
         note = _VRAM_EMBED_PAGE_CACHE_NOTE if page_cache else _VRAM_EMBED_STREAM_NOTE
-        return {"value_bytes": 0, "source": str(log_path),
+        return {"value_bytes": 0, "source": source,
                 "reported_text": vram_entries[-1]["reported_text"], "note": note,
                 "other_pinned_lines": others}
     if page_cache:
-        return {"value_bytes": 0, "source": str(log_path),
+        return {"value_bytes": 0, "source": source,
                 "reported_text": page_cache[-1]["reported_text"], "note": _PAGE_CACHE_ONLY_NOTE,
                 "other_pinned_lines": others}
     return None
+
+
+def _read_pinned_host_memory(log_path):
+    """Return ``(read_ok, observed)`` so callers distinguish unreadable logs from parsed ``None``."""
+    try:
+        lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False, None
+    return True, _parse_pinned_host_memory(lines, str(log_path))
+
+
+def observed_pinned_host_memory(log_path):
+    """Read Strata's pinned or mapped host-memory lines from the last engine start. Other lines are kept beside it."""
+    _read_ok, observed = _read_pinned_host_memory(log_path)
+    return observed
 
 
 def observe_host_memory(evidence_path):
@@ -709,10 +784,14 @@ def stop(path, expected=None):
         raise ValueError("owned Strata processes remain alive; retaining ownership record")
     evidence_path = Path(current["run"]) / "evidence.json"
     evidence = read_state(evidence_path)
-    observed = observed_pinned_host_memory(Path(current["run"]) / "engine.log")
-    if evidence is not None and observed is not None:
-        evidence["observed_pinned_host_memory"] = observed
-        write_state(evidence_path, evidence)
+    read_ok, observed = _read_pinned_host_memory(Path(current["run"]) / "engine.log")
+    if evidence is not None:
+        if observed is not None:
+            evidence["observed_pinned_host_memory"] = observed
+            write_state(evidence_path, evidence)
+        elif read_ok and "observed_pinned_host_memory" in evidence:
+            evidence.pop("observed_pinned_host_memory")
+            write_state(evidence_path, evidence)
     latest = read_state(path)
     if latest is not None and latest["id"] != state["id"]:
         raise ValueError("Strata ownership changed during stop")
@@ -1152,8 +1231,9 @@ def check_floor():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("start", "status", "stop", "id", "pid", "model", "tokenizer",
-                                             "config-model", "verify", "observe", "admit", "supervise",
-                                             "stop-owned", "gate", "check-floor"))
+                                             "eval-tokenizer", "check-tokenizer", "config-model", "verify",
+                                             "observe", "admit", "supervise", "stop-owned", "gate",
+                                             "check-floor"))
     parser.add_argument("value", nargs="?")
     parser.add_argument("--gate-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--ctx", type=int, default=0)
@@ -1167,7 +1247,30 @@ def main():
                 raise ValueError("supervisor requires foreground launch authorization")
             supervise(Path(args.value), args.gate_fd)
             return 0
+        if args.command == "check-tokenizer":
+            if not args.value:
+                raise ValueError("check-tokenizer needs a tokenizer path")
+            if is_strata_tokenizer_stub(args.value):
+                raise ValueError(
+                    f"tokenizer at {args.value} is a Strata pack stub, not a Hugging Face tokenizer; "
+                    "pass --tokenizer, set A770B_TOKENIZER_DIR, or set eval_tokenizer in the prepared Strata config"
+                )
+            return 0
+        if args.command == "eval-tokenizer":
+            if not args.value:
+                raise ValueError("eval-tokenizer needs a prepared Strata config")
+            config, evidence = prepare_config(Path(args.value).resolve())
+            tok = evidence.get("eval_tokenizer") or config["tokenizer"]
+            if is_strata_tokenizer_stub(tok):
+                raise ValueError(
+                    "Strata pack tokenizer is a stub for the engine, not a Hugging Face tokenizer; "
+                    "pass --tokenizer, set A770B_TOKENIZER_DIR, or set eval_tokenizer in the prepared Strata config"
+                )
+            print(tok)
+            return 0
         if args.command in ("tokenizer", "config-model"):
+            if not args.value:
+                raise ValueError(f"{args.command} needs a prepared Strata config")
             config, _ = prepare_config(Path(args.value).resolve())
             print(config["tokenizer" if args.command == "tokenizer" else "model_name"])
             return 0
@@ -1175,9 +1278,13 @@ def main():
             print(observe_host_memory(Path(args.value).resolve()))
             return 0
         if args.command == "gate":
-            if not args.value:
-                raise ValueError("gate needs a prepared Strata config")
-            gate(Path(args.value))
+            target = args.value if args.value is not None else os.environ.get("A770B_STRATA_CONFIG", "").strip()
+            if not target:
+                raise ValueError(
+                    "gate needs a prepared Strata config (usage: serve_strata.sh gate <config>, "
+                    "or set A770B_STRATA_CONFIG)"
+                )
+            gate(Path(target))
             return 0
         path = Path(os.environ["A770B_DATA"]).resolve() / "logs/strata-instance.json"
         if args.command == "admit":

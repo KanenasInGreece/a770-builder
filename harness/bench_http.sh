@@ -57,6 +57,7 @@ if [ -f "$tokenizer" ]; then
     exit 2
   fi
 fi
+python3 "$here/strata_managed.py" check-tokenizer "$tokenizer" || exit $?
 if [ -z "$save" ]; then
   if [ "$dry" = 1 ]; then
     save="result.json"

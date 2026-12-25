@@ -58,9 +58,9 @@ ENVELOPE_KEYS = (
 SETTING_KEYS = (
     "A770B_CARD", "A770B_CARD_MODE", "A770B_CARD_VRAM_TOTAL", "A770B_VRAM_CAP_GIB",
     "A770B_MODELS", "A770B_MODEL_STORE", "A770B_PROFILES_FILE", "A770B_DOCKER",
-    "A770B_GPU_MATCH", "A770B_VK_DEVICE_SELECT", "A770B_HOST", "A770B_PORT",
-    "A770B_FRAMEWORK_PORTS", "A770B_ALLOW_NO_NVTOP", "A770B_DATA", "A770B_PROJECT",
-    "A770B_ENGINES_FILE",
+    "A770B_GPU_MATCH", "A770B_VK_DEVICE_SELECT", "A770B_STRATA_ONEAPI_DEVICE_SELECTOR",
+    "A770B_HOST", "A770B_PORT", "A770B_FRAMEWORK_PORTS", "A770B_ALLOW_NO_NVTOP",
+    "A770B_DATA", "A770B_PROJECT", "A770B_ENGINES_FILE",
 )
 
 
@@ -323,7 +323,13 @@ def strata_config(path):
     except (OSError, ValueError, TypeError, AttributeError):
         return [], [], "the prepared Strata config could not be read as a JSON object"
     try:
-        strata_managed.prepare_config(Path(path).resolve())
+        _doc, evidence = strata_managed.prepare_config(Path(path).resolve())
+        if os.environ.get("A770B_CARD") and os.environ.get("A770B_GPU_MATCH"):
+            try:
+                strata_managed.require_selected_card(evidence["selector"])
+            except OSError:
+                # Only an absent libze_loader.so.1 is tolerated in read-only reports; serve_strata.sh gate/start enforce it.
+                pass
     except (OSError, ValueError) as exc:
         return assets, used, f"prepared config refused: {exc}"
     except Exception as exc:  # a malformed config must not end the report

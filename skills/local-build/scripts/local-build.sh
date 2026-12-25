@@ -839,13 +839,18 @@ bench_profile(){
   local tok_dir eng
   eng=$(_profile_engine "$p") || return $?
   if [ "$eng" = strata ]; then
-    tok_dir=$(bash "$A770B_PROJECT/harness/serve_strata.sh" tokenizer "$gguf") || return $?
+    if [ -n "${A770B_TOKENIZER_DIR:-}" ]; then
+      tok_dir="$A770B_TOKENIZER_DIR"
+    else
+      tok_dir=$(bash "$A770B_PROJECT/harness/serve_strata.sh" eval-tokenizer "$gguf") || return $?
+    fi
     A770B_ALIAS=$(bash "$A770B_PROJECT/harness/serve_strata.sh" config-model "$gguf") || return $?
   elif [ -n "${A770B_TOKENIZER_DIR:-}" ]; then tok_dir="$A770B_TOKENIZER_DIR"
   elif [ -d "$gguf" ]; then tok_dir="$gguf"; else tok_dir=$(dirname -- "$gguf"); fi
   if [ ! -f "$tok_dir/tokenizer.json" ] && [ ! -f "$tok_dir/tokenizer_config.json" ]; then
     die "bench refused: $gguf has no tokenizer.json or tokenizer_config.json"
   fi
+  python3 "$A770B_PROJECT/harness/strata_managed.py" check-tokenizer "$tok_dir" || return $?
   if [ "$dry" != 1 ]; then
     run_lock
     serve "$p" || return $?

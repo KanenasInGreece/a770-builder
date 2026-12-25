@@ -287,7 +287,7 @@ def test_t23_launch_floor_ends_before_smoke(tmp_path):
     assert (job / "FAILED").is_file()
     assert not (job / "phases" / "smoke.log").exists()
     assert not (job / "evidence" / "smoke.json").exists()
-    assert (job / "status.json").read_text(encoding="utf-8").find(str(os.getpid())) == -1
+    assert status.get("pid") != os.getpid()
     result = json.loads((job / "result.json").read_text(encoding="utf-8"))
     counted = next(item for item in result["checks"] if item["name"] == "counted-stages-pass")
     assert counted["result"] == "unknown"
@@ -759,3 +759,173 @@ def test_t24_gate_preflight_names_gate_and_alias_stays_the_model(tmp_path):
     resolved = subprocess.run(["bash", "-c", wrapped], env=alias_env, capture_output=True, text=True, timeout=60)
     assert resolved.returncode == 0, resolved.stderr
     assert resolved.stdout.strip() == "alias-model"
+
+
+def test_strata_plan_tokenizer_refuses_stub_and_uses_eval_tokenizer(tmp_path, monkeypatch):
+    import sys
+    sys.path.insert(0, os.path.join(PROJECT, "harness"))
+    import qualify_lib
+
+    stub_dir = tmp_path / "pack" / "tokenizer"
+    stub_dir.mkdir(parents=True)
+    (stub_dir / "vocab.json").write_text("{}", encoding="utf-8")
+    (stub_dir / "tokenizer.json").write_text(
+        json.dumps({"model": "gpt2", "pre": "qwen4", "ignore_merges": True}),
+        encoding="utf-8",
+    )
+    hf_dir = tmp_path / "hf_tokenizer"
+    hf_dir.mkdir()
+    (hf_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}), encoding="utf-8")
+    cfg = tmp_path / "sample.strata.json"
+    cfg.write_text(json.dumps({"tokenizer": str(stub_dir)}), encoding="utf-8")
+    monkeypatch.delenv("A770B_TOKENIZER_DIR", raising=False)
+    monkeypatch.setenv("A770B_MODELS", str(tmp_path))
+
+    with pytest.raises(qualify_lib.QualifyError, match="Strata pack stub"):
+        qualify_lib._resolve_plan_tokenizer(None, "strata", {"model": str(cfg)})
+
+    cfg.write_text(json.dumps({"tokenizer": str(stub_dir), "eval_tokenizer": str(hf_dir)}), encoding="utf-8")
+    assert qualify_lib._resolve_plan_tokenizer(None, "strata", {"model": str(cfg)}) == str(hf_dir)
+
+    with pytest.raises(qualify_lib.QualifyError, match="Strata pack stub"):
+        qualify_lib._resolve_plan_tokenizer(str(stub_dir), "strata", {"model": str(cfg)})
+
+
+def test_shell_tokenizer_guards_refuse_strata_stub(tmp_path):
+    stub_dir = tmp_path / "pack" / "tokenizer"
+    stub_dir.mkdir(parents=True)
+    (stub_dir / "vocab.json").write_text("{}", encoding="utf-8")
+    (stub_dir / "tokenizer.json").write_text(
+        json.dumps({"model": "gpt2", "pre": "qwen4", "ignore_merges": True}),
+        encoding="utf-8",
+    )
+    hf_dir = tmp_path / "hf_tokenizer"
+    hf_dir.mkdir()
+    (hf_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}), encoding="utf-8")
+    exe = tmp_path / "engine"
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    models = tmp_path / "models"
+    models.mkdir()
+    cfg = models / "sample.strata.json"
+    cfg.write_text(json.dumps({
+        "backend": "sycl",
+        "exe": str(exe),
+        "cwd": str(models),
+        "tokenizer": str(stub_dir),
+        "model_name": "stub-model",
+        "parallel": 1,
+        "args": ["--vram-reserve-mib", "2048"],
+        "env": {"ONEAPI_DEVICE_SELECTOR": "level_zero:1"},
+    }), encoding="utf-8")
+    digest = managed.file_digest(exe)
+    here = os.path.join(PROJECT, "harness")
+
+    base_env = dict(os.environ)
+    base_env.update({
+        "A770B_PROJECT": PROJECT,
+        "A770B_DATA": str(tmp_path / "data"),
+        "A770B_MODELS": str(models),
+        "A770B_REFUSE": str(tmp_path / "refuse"),
+        "A770B_CARD": "",
+        "A770B_STRATA_ENGINE_SHA256": digest,
+        "A770B_ONEAPI_DEVICE_SELECTOR": "level_zero:gpu",
+    })
+    base_env.pop("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", None)
+
+    # 1. bench_http.sh refuses stub directly (even with --dry-run).
+    bh_env = dict(base_env)
+    bh = subprocess.run(
+        ["bash", os.path.join(here, "bench_http.sh"),
+         "--base-url", "http://127.0.0.1:7890", "--served-model-name", "stub-model",
+         "--tokenizer", str(stub_dir), "--dry-run"],
+        env=bh_env, capture_output=True, text=True, timeout=20,
+    )
+    assert bh.returncode == 2
+    assert "Strata pack stub" in bh.stderr
+
+    # 2. local-build.sh bench --dry-run refuses stub via A770B_TOKENIZER_DIR.
+    prof_file = tmp_path / "profiles.json"
+    row = _min_row("strata")
+    row["model"] = cfg.name
+    prof_file.write_text(json.dumps(_wrap(row, "stub-row")), encoding="utf-8")
+    lb_env = dict(base_env)
+    lb_env["A770B_PROFILES_FILE"] = str(prof_file)
+    lb_env["A770B_TOKENIZER_DIR"] = str(stub_dir)
+    lb_env["A770B_CARD_MODE"] = "inference"
+    lb = subprocess.run(
+        ["bash", os.path.join(PROJECT, "skills", "local-build", "scripts", "local-build.sh"),
+         "bench", "stub-row", "--dry-run"],
+        env=lb_env, capture_output=True, text=True, timeout=30,
+    )
+    assert lb.returncode != 0
+    assert "Strata pack stub" in lb.stderr
+
+    # 3. qualify.sh resolve_tokenizer refuses stub in A770B_TOKENIZER_DIR and propagates eval-tokenizer refusal.
+    resolve_fn = _fn(os.path.join(here, "qualify.sh"), "resolve_tokenizer")
+    model_fn = _fn(os.path.join(here, "qualify.sh"), "model_path")
+    q_script = "\n".join([
+        "set -u",
+        'pget() { if [ "$1" = artifact ]; then printf "%s\\n" "$artifact"; fi; }',
+        model_fn,
+        resolve_fn,
+        "resolve_tokenizer",
+    ])
+    q_env = dict(base_env, here=here, engine="strata", artifact=str(cfg), A770B_TOKENIZER_DIR=str(stub_dir))
+    q_stub = subprocess.run(["bash", "-c", q_script], env=q_env, capture_output=True, text=True, timeout=20)
+    assert q_stub.returncode == 2
+    assert "Strata pack stub" in q_stub.stderr
+
+    q_env.pop("A770B_TOKENIZER_DIR", None)
+    q_eval = subprocess.run(["bash", "-c", q_script], env=q_env, capture_output=True, text=True, timeout=20)
+    assert q_eval.returncode == 2
+    assert "stub" in q_eval.stderr.lower()
+
+    # 4. ladder.sh tokenizer_dir refuses stub and uses eval-tokenizer when A770B_TOKENIZER_DIR is unset.
+    ladder_fn = _fn(os.path.join(here, "ladder.sh"), "tokenizer_dir")
+    l_script = "\n".join(["set -u", ladder_fn, 'tokenizer_dir "$artifact"'])
+    l_env = dict(base_env, here=here, ENGINE="strata", artifact=str(cfg))
+    l_env.pop("A770B_TOKENIZER_DIR", None)
+    l_stub = subprocess.run(["bash", "-c", l_script], env=l_env, capture_output=True, text=True, timeout=20)
+    assert l_stub.returncode == 2
+    assert "stub" in l_stub.stderr.lower()
+
+    l_env["A770B_TOKENIZER_DIR"] = str(stub_dir)
+    l_env_stub = subprocess.run(["bash", "-c", l_script], env=l_env, capture_output=True, text=True, timeout=20)
+    assert l_env_stub.returncode == 2
+    assert "Strata pack stub" in l_env_stub.stderr
+
+    l_env["A770B_TOKENIZER_DIR"] = str(hf_dir)
+    l_ok = subprocess.run(["bash", "-c", l_script], env=l_env, capture_output=True, text=True, timeout=20)
+    assert l_ok.returncode == 0, l_ok.stderr
+    assert l_ok.stdout.strip() == str(hf_dir)
+
+
+def test_measure_speed_records_unmeasured_on_refusal_and_ladder_err_msg(tmp_path):
+    here = os.path.join(PROJECT, "harness")
+    marker = tmp_path / "unmeasured.txt"
+    ms_script = "\n".join([
+        "set -u",
+        'resolve_tokenizer() { echo "stub refused" >&2; return 2; }',
+        f'record_unmeasured() {{ printf "%s|%s\\n" "$1" "$2" > "{marker}"; }}',
+        _fn(os.path.join(here, "qualify.sh"), "measure_speed"),
+        "measure_speed",
+    ])
+    got = subprocess.run(["bash", "-c", ms_script], capture_output=True, text=True, timeout=20)
+    assert got.returncode == 2
+    assert marker.read_text(encoding="utf-8").strip() == (
+        "speed|tokenizer refused (Strata pack stub or invalid tokenizer)"
+    )
+
+    msg_fn = _fn(os.path.join(here, "ladder.sh"), "tokenizer_err_msg")
+    refused = subprocess.run(
+        ["bash", "-c", f'{msg_fn}\ntokenizer_err_msg 2 /models/foo.strata.json'],
+        capture_output=True, text=True, timeout=20,
+    )
+    missing = subprocess.run(
+        ["bash", "-c", f'{msg_fn}\ntokenizer_err_msg 1 /models/foo.gguf'],
+        capture_output=True, text=True, timeout=20,
+    )
+    assert refused.returncode == 0 and "tokenizer refused for /models/foo.strata.json" in refused.stdout
+    assert "Strata pack stub" in refused.stdout
+    assert missing.returncode == 0 and missing.stdout.strip() == "no tokenizer.json or tokenizer_config.json for /models/foo.gguf"

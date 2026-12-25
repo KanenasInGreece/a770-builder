@@ -27,6 +27,7 @@ import cards
 import profiling_contract
 import prompt_budget
 from compose_override import IMAGE_OPTION_ENV_ALLOWLIST
+from strata_managed import is_strata_tokenizer_stub
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(HERE)
@@ -644,24 +645,36 @@ def _directory_tokenizer(path: str) -> str | None:
 
 def _resolve_plan_tokenizer(explicit: str | None, engine: str, row: dict | None) -> str | None:
     """Same order as qualify.sh resolve_tokenizer, at plan time."""
-    if explicit:
-        return explicit
-    env = os.environ.get("A770B_TOKENIZER_DIR") or ""
-    if env:
-        return env
-    model = ""
-    if isinstance(row, dict) and isinstance(row.get("model"), str):
-        model = row["model"]
-    host = _model_host_path(model)
-    if engine == "strata" and host and os.path.isfile(host) and not os.path.islink(host):
-        try:
-            cfg = _load_json(host)
-        except QualifyError:
-            cfg = {}
-        tok = cfg.get("tokenizer") if isinstance(cfg, dict) else None
-        if isinstance(tok, str) and tok.strip():
-            return tok.strip()
-    return _directory_tokenizer(host)
+    chosen: str | None = None
+    explicit_clean = explicit.strip() if isinstance(explicit, str) else ""
+    if explicit_clean:
+        chosen = explicit_clean
+    elif os.environ.get("A770B_TOKENIZER_DIR", "").strip():
+        chosen = os.environ.get("A770B_TOKENIZER_DIR", "").strip()
+    else:
+        model = ""
+        if isinstance(row, dict) and isinstance(row.get("model"), str):
+            model = row["model"]
+        host = _model_host_path(model)
+        if engine == "strata" and host and os.path.isfile(host) and not os.path.islink(host):
+            try:
+                cfg = _load_json(host)
+            except QualifyError:
+                cfg = {}
+            if isinstance(cfg, dict):
+                tok = cfg.get("eval_tokenizer")
+                if not (isinstance(tok, str) and tok.strip()):
+                    tok = cfg.get("tokenizer")
+                if isinstance(tok, str) and tok.strip():
+                    chosen = tok.strip()
+        if not chosen:
+            chosen = _directory_tokenizer(host)
+    if chosen and is_strata_tokenizer_stub(chosen):
+        raise QualifyError(
+            f"tokenizer at {chosen} is a Strata pack stub, not a Hugging Face tokenizer; "
+            "pass --tokenizer, set A770B_TOKENIZER_DIR, or add eval_tokenizer to the prepared Strata config"
+        )
+    return chosen
 
 
 THINKING_FIELDS = ("mode", "effort", "budget", "budget_message", "preserve")

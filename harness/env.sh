@@ -223,6 +223,7 @@ fi
 : "${A770B_DEVICE:=Vulkan0}"                             # llama-server --list-devices names the cards; the selector below pins exactly one, so its index is 0
 : "${A770B_VK_DEVICE_SELECT:=}"                          # REQUIRED: Mesa device selector, vendor:device of the builder card with '!' (from `lspci -nn`); no default — doctor refuses while unset. Vulkan lists the boot card first, so an index alone drifts when the desktop moves
 : "${A770B_ONEAPI_DEVICE_SELECTOR:=level_zero:gpu}"      # SYCL/Level Zero selector for the SYCL envelope (compose/a770-sycl.yaml); a TYPE filter, not a pin — the builder card's two DRM nodes are what hide the neighbour card. `level_zero:0` pins by index where a driver mis-handles multiple devices
+: "${A770B_STRATA_ONEAPI_DEVICE_SELECTOR:=}"             # Optional indexed Level Zero pin for managed Strata (e.g. level_zero:1); keeps A770B_ONEAPI_DEVICE_SELECTOR at level_zero:gpu for containerized SYCL
 : "${A770B_GPU_MATCH:=}"                                 # REQUIRED: substring of the builder card's name in `nvtop -s`, for VRAM readings and the cap; no default — doctor refuses while unset
 : "${A770B_RESET_PATTERN:=engine reset|timedout}"       # kernel-log regex (grep -ciE) for a GPU reset; this is Intel's Xe driver wording — on
                                                           # a non-Intel driver set this to yours (see config/builder.env.example for how to find it)
@@ -314,7 +315,7 @@ export A770B_BUDGET_GATE_RECEIPT
 export A770B_PROJECT A770B_DATA A770B_SEAT A770B_MODELS A770B_MODEL_STORE A770B_REFUSE A770B_PORT A770B_HOST A770B_ALIAS A770B_GPU_MATCH A770B_API_KEY_FILE A770B_CARD_MODE A770B_RESET_PATTERN A770B_CARD A770B_CARD_VRAM_TOTAL
 export A770B_PROFILES
 # exported for the compose envelope's ${…} interpolation (the values this file is the single source of)
-export A770B_SERVE A770B_SERVE_SCRIPT A770B_COMPOSE_FILE A770B_COMPOSE_ENV_FILE A770B_COMPOSE_PROJECT A770B_DOCKER A770B_VK_DEVICE_SELECT A770B_ONEAPI_DEVICE_SELECTOR A770B_CONTAINER_UID A770B_CONTAINER_GID A770B_SERVED_BACKEND A770B_BUDGET_MESSAGE
+export A770B_SERVE A770B_SERVE_SCRIPT A770B_COMPOSE_FILE A770B_COMPOSE_ENV_FILE A770B_COMPOSE_PROJECT A770B_DOCKER A770B_VK_DEVICE_SELECT A770B_ONEAPI_DEVICE_SELECTOR A770B_STRATA_ONEAPI_DEVICE_SELECTOR A770B_CONTAINER_UID A770B_CONTAINER_GID A770B_SERVED_BACKEND A770B_BUDGET_MESSAGE
 # builder.env is sourced with set -a, so every assignment there is exported. These two are not
 # settings for every child. fetch and swap pass the shell values on that command.
 if [ "${A770B_DOWNLOAD_DIR+x}" = x ]; then export -n A770B_DOWNLOAD_DIR; fi
