@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -389,6 +390,12 @@ def _strata_config_hint(path: str) -> tuple[int, bool]:
         return ctx, has_tok
     args = doc.get("args")
     if isinstance(args, list):
+        try:
+            import strata_managed
+
+            args = strata_managed.split_joined_args(args)
+        except Exception:
+            pass
         i = 0
         while i < len(args):
             item = args[i]
@@ -459,20 +466,36 @@ def _next_command(state: str, name: str, prof: dict, recipe: str, model: str, si
     if state == "not downloadable":
         return f"Next: set {_model_var(name)} to a readable file"
     if state == "not eligible":
-        return f"Next: local-build.sh qualify start --engine {engine} --model {name}"
+        cmd = f"Next: local-build.sh qualify start --engine {engine} --model {name}"
+        if profiles_file:
+            cmd += f" --profiles-file {shlex.quote(profiles_file)}"
+        return cmd
     if state == "qualify only":
         if prof:
             cmd = f"Next: local-build.sh qualify start --engine {engine} --model {name}"
             if profiles_file:
-                cmd += f" --profiles-file {profiles_file}"
+                cmd += f" --profiles-file {shlex.quote(profiles_file)}"
             return cmd
         shown = model or name
-        if shown.lower().endswith(".strata.json") and os.path.isfile(shown):
-            ctx, has_tok = _strata_config_hint(shown)
-            cmd = f"Next: local-build.sh qualify start --engine strata --model {shown} --ctx {ctx}"
-            if not has_tok:
-                cmd += " --tokenizer <hf-tokenizer-dir>"
-            return cmd
+        cleaned = shown.rstrip("/") or shown
+        if shown.lower().endswith(".strata.json"):
+            if (
+                not os.path.islink(cleaned)
+                and os.path.isfile(shown)
+                and (not root_real or model_resolve._inside(root_real, os.path.realpath(shown)))
+            ):
+                ctx, has_tok = _strata_config_hint(shown)
+                cmd = (
+                    f"Next: local-build.sh qualify start --engine strata "
+                    f"--model {shlex.quote(os.path.realpath(shown))} --ctx {ctx}"
+                )
+                if not has_tok:
+                    cmd += " --tokenizer <hf-tokenizer-dir>"
+                return cmd
+            return (
+                "Next: prepare a .strata.json config and candidate manifest, "
+                "then run local-build.sh qualify start --candidate <candidate.json>"
+            )
         if engine == "strata":
             return (
                 "Next: prepare a .strata.json config and candidate manifest, "
@@ -480,10 +503,13 @@ def _next_command(state: str, name: str, prof: dict, recipe: str, model: str, si
             )
         if engine == "llama.cpp":
             return (
-                f"Next: local-build.sh qualify start --engine llama.cpp --model {shown} "
+                f"Next: local-build.sh qualify start --engine llama.cpp --model {shlex.quote(shown)} "
                 "--ctx <ctx> --backend <vulkan|sycl> --tokenizer <hf-tokenizer-dir>"
             )
-        return f"Next: local-build.sh qualify start --engine {engine} --model {shown} --ctx <ctx>"
+        return (
+            "Next: write a candidate manifest and run "
+            "local-build.sh qualify start --candidate <candidate.json>"
+        )
     if state == "does not fit":
         # The estimate reports the limit. No command changes it, and serve is not one.
         return "Next: none applies. The recorded use is over this mode's limit."

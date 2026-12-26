@@ -1010,7 +1010,7 @@ def _hashes_cover_artifact(weight_hashes: object, artifact_files: list[dict]) ->
     if not isinstance(weight_hashes, list) or not weight_hashes:
         return False
     if not artifact_files:
-        return True
+        return False
     observed: list[tuple[set[str], int, str]] = []
     for entry in weight_hashes:
         if not isinstance(entry, dict):
@@ -1112,24 +1112,29 @@ def _collect_strata_assets(model_cfg_path: Path, roots: list[tuple[str, str]]) -
     def _add_file(cand_path: str, prefer_display: Optional[str] = None) -> None:
         if not cand_path or not isinstance(cand_path, str):
             return
+        resolved_cand = cand_path if os.path.isabs(cand_path) else os.path.join(model_cfg_path.parent, cand_path)
         try:
-            real_p = os.path.realpath(cand_path)
+            real_p = os.path.realpath(resolved_cand)
         except OSError:
             return
         if not os.path.isfile(real_p):
             return
-        display = prefer_display or os.path.basename(cand_path)
-        for _raw, root_real in roots:
-            if _model_inside(root_real, real_p):
-                if prefer_display is None:
-                    display = Path(real_p).relative_to(root_real).as_posix()
-                break
+        matching_root = next(
+            (root_real for _raw, root_real in roots if _model_inside(root_real, real_p)),
+            None,
+        )
+        if matching_root is None:
+            return
+        display = prefer_display or Path(real_p).relative_to(matching_root).as_posix()
         found.append((real_p, display))
 
     def _add_dir_files(dir_path: str, only_strata: bool = False) -> None:
-        if not dir_path or not os.path.isdir(dir_path):
+        if not dir_path or not isinstance(dir_path, str):
             return
-        real_dir = os.path.realpath(dir_path)
+        resolved_dir = dir_path if os.path.isabs(dir_path) else os.path.join(model_cfg_path.parent, dir_path)
+        if not os.path.isdir(resolved_dir):
+            return
+        real_dir = os.path.realpath(resolved_dir)
         in_root = any(_model_inside(root_real, real_dir) for _raw, root_real in roots)
         if not in_root:
             return
@@ -1179,11 +1184,13 @@ def _collect_strata_assets(model_cfg_path: Path, roots: list[tuple[str, str]]) -
             else:
                 _add_file(value)
             if flag == "--ple-gguf":
-                ple_parents.append(os.path.dirname(os.path.abspath(value)))
+                ple_base = value if os.path.isabs(value) else os.path.join(model_cfg_path.parent, value)
+                ple_parents.append(os.path.dirname(os.path.abspath(ple_base)))
 
     eval_tok = doc.get("eval_tokenizer")
     if isinstance(eval_tok, str) and eval_tok.strip():
-        et_path = eval_tok.strip()
+        et_raw = eval_tok.strip()
+        et_path = et_raw if os.path.isabs(et_raw) else os.path.join(model_cfg_path.parent, et_raw)
         if os.path.isdir(et_path):
             _add_file(os.path.join(et_path, "tokenizer.json"))
         elif os.path.isfile(et_path):
@@ -1234,7 +1241,11 @@ def attach_weights(
     # 1. Strata config referenced assets
     if model_arg and model_arg.lower().endswith(".strata.json"):
         cfg_p = Path(model_arg)
-        if cfg_p.is_file():
+        if (
+            cfg_p.is_file()
+            and not cfg_p.is_symlink()
+            and any(_model_inside(root_real, os.path.realpath(cfg_p)) for _raw, root_real in roots)
+        ):
             for real_p, display_p in _collect_strata_assets(cfg_p, roots):
                 targets.setdefault(real_p, display_p)
 
@@ -1263,7 +1274,10 @@ def attach_weights(
     for entry in existing:
         if not isinstance(entry, dict):
             continue
-        key = (str(entry.get("path") or ""), entry.get("bytes"), str(entry.get("sha256") or ""))
+        eb = entry.get("bytes")
+        if isinstance(eb, bool) or not isinstance(eb, int):
+            continue
+        key = (str(entry.get("path") or ""), eb, str(entry.get("sha256") or ""))
         if key not in seen:
             seen.add(key)
             merged.append(entry)

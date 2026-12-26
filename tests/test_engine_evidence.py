@@ -776,3 +776,63 @@ def test_attach_weights_hashes_strata_assets_and_artifact_files(tmp_path, monkey
     link = tmp_path / "link.json"
     link.symlink_to(ev_path)
     assert attach_weights(link, plan_path, str(cfg), cache) == 0
+
+
+def test_attach_weights_root_boundaries_relative_paths_empty_artifact_and_bool_dedup(tmp_path, monkeypatch):
+    import hashlib
+    from engine_evidence import attach_weights
+
+    models = tmp_path / "models"
+    pack = models / "RelPack"
+    pack.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    monkeypatch.delenv("A770B_MODEL_STORE", raising=False)
+
+    rel_ple = pack / "rel-ple.gguf"
+    rel_ple_bytes = b"relative-ple"
+    rel_ple.write_bytes(rel_ple_bytes)
+    out_asset = outside / "escape.gguf"
+    out_asset.write_bytes(b"escape")
+
+    cfg = pack / "rel.strata.json"
+    cfg.write_text(
+        json.dumps({"args": ["--ple-gguf", "rel-ple.gguf", "--native", str(out_asset)]}),
+        encoding="utf-8",
+    )
+    # Empty artifact_files must still trigger Strata asset collection even if weight_hashes is non-empty.
+    plan_empty = tmp_path / "plan-empty.json"
+    plan_empty.write_text(json.dumps({"row_fields": {"artifact": {"files": []}}}), encoding="utf-8")
+    ev = tmp_path / "ev.json"
+    ev.write_text(
+        json.dumps(
+            {
+                "engine": "strata",
+                "weight_hashes": [
+                    {"path": "RelPack/rel-ple.gguf", "bytes": True, "sha256": hashlib.sha256(rel_ple_bytes).hexdigest()},
+                    {"path": "prior.bin", "bytes": 1, "sha256": "0" * 64},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache.json"
+    assert attach_weights(ev, plan_empty, str(cfg), cache) == 0
+    doc = json.loads(ev.read_text(encoding="utf-8"))
+    paths = [e["path"] for e in doc["weight_hashes"]]
+    assert "RelPack/rel-ple.gguf" in paths
+    assert not any("escape.gguf" in p for p in paths)
+    # Bool bytes entry was dropped and replaced with the real integer byte count.
+    rel_entries = [e for e in doc["weight_hashes"] if e["path"] == "RelPack/rel-ple.gguf"]
+    assert len(rel_entries) == 1
+    assert type(rel_entries[0]["bytes"]) is int
+    assert rel_entries[0]["bytes"] == len(rel_ple_bytes)
+
+    # Symlinked .strata.json config must be skipped.
+    cfg_link = models / "linked.strata.json"
+    cfg_link.symlink_to(cfg)
+    ev2 = tmp_path / "ev2.json"
+    ev2.write_text(json.dumps({"engine": "strata"}), encoding="utf-8")
+    assert attach_weights(ev2, plan_empty, str(cfg_link), cache) == 0
+    assert "weight_hashes" not in json.loads(ev2.read_text(encoding="utf-8"))

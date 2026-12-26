@@ -1561,6 +1561,11 @@ def test_stop_tree_kills_child_whose_comm_is_not_utf8(tmp_path):
 
 
 def test_candidate_end_to_end_writes_ephemeral_profiles(box, tmp_path):
+    model_dir = Path(box["A770B_MODELS"]) / "demo-sglang"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "config.json").write_text("{}\n")
+    box["A770B_CARD"] = "a770"
+    box["A770B_CARD_MODE"] = "inference"
     cand = tmp_path / "candidate.json"
     cand.write_text(
         json.dumps(
@@ -1569,6 +1574,9 @@ def test_candidate_end_to_end_writes_ephemeral_profiles(box, tmp_path):
                 "engine": "sglang",
                 "model": "demo-sglang",
                 "ctx": 32768,
+                "kv": "fp8_e4m3",
+                "tool_parser": "qwen3_coder",
+                "reasoning_parser": "qwen3",
                 "eval_tokenizer": box["A770B_TOKENIZER_DIR"],
                 "quant": "BF16",
             }

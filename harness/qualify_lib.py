@@ -50,9 +50,10 @@ ENGINE_MAP = {
 }
 NO_ROW = (
     "A model with no registry row yet on one of these engines has no kit path "
-    "(the kit builds an ephemeral candidate only from a GGUF): the person writes "
-    "the candidate row, outside the checkout, in the registry format and passes "
-    "it with --profiles-file. Without a row or a file, this engine is refused."
+    "without a candidate definition (only a GGUF or a local .strata.json with "
+    "--ctx is built directly): pass --candidate <manifest.json> or write the "
+    "candidate row outside the checkout in the registry format and pass it with "
+    "--profiles-file. Without a row, candidate, or file, this engine is refused."
 )
 
 # field, who writes it, conditional, source rung. Order matches kit/PROFILE.md §2.
@@ -192,9 +193,19 @@ def canonical_engine(name: str) -> str:
 def output_limit(ctx: int, profile_output, env_output) -> int:
     """The output cap a profile render would write. The rule is not changed here."""
     if profile_output not in (None, ""):
-        return int(profile_output)
+        if isinstance(profile_output, bool):
+            raise QualifyError("output_tokens must be an integer")
+        try:
+            return int(profile_output)
+        except (TypeError, ValueError) as exc:
+            raise QualifyError("output_tokens must be an integer") from exc
     if env_output not in (None, ""):
-        return int(env_output)
+        if isinstance(env_output, bool):
+            raise QualifyError("output_tokens must be an integer")
+        try:
+            return int(env_output)
+        except (TypeError, ValueError) as exc:
+            raise QualifyError("output_tokens must be an integer") from exc
     output = int(ctx) // 2
     if output > 32000:
         return 32000
@@ -511,9 +522,20 @@ def _split_extra(text: str) -> list[str]:
     if not text:
         return []
     try:
-        return shlex.split(text)
+        parsed = shlex.split(text)
     except ValueError as exc:
         raise QualifyError(f"could not parse --extra ({exc})") from exc
+    raw_ws_tokens = text.split()
+    if len(parsed) == len(raw_ws_tokens):
+        out = []
+        for raw, tok in zip(raw_ws_tokens, parsed):
+            outer_quoted = len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]
+            if not outer_quoted and ("{" in raw or "[" in raw):
+                out.append(raw)
+            else:
+                out.append(tok)
+        return out
+    return parsed
 
 
 def _option_name(token: str) -> str:
@@ -699,7 +721,7 @@ CANDIDATE_OPTIONAL_KEYS = frozenset({
     "architecture", "category", "weight_class", "params_b", "source", "checkpoint",
     "sampling", "capability", "capability_source", "tool_parser", "reasoning_parser",
     "vllm_image", "artifact", "engine_tested", "image_options", "task", "use_for",
-    "measured_on", "card", "mode",
+    "measured_on", "card", "mode", "fit", "task_t1",
 })
 CANDIDATE_ALLOWED_KEYS = CANDIDATE_REQUIRED_KEYS | CANDIDATE_OPTIONAL_KEYS
 _CANDIDATE_NON_ROW_KEYS = frozenset({"name", "eval_tokenizer", "tokenizer", "reasoning_budget"})
@@ -715,14 +737,20 @@ def _is_filled_meta(value) -> bool:
         return False
     if isinstance(value, str):
         return bool(value.strip()) and "__TODO__" not in value
+    if isinstance(value, dict):
+        return bool(value) and all(_is_filled_meta(v) for v in value.values())
+    if isinstance(value, list):
+        return bool(value) and all(_is_filled_meta(v) for v in value)
     return True
 
 
 def _candidate_profile_name(raw_name, model: str) -> str:
-    if isinstance(raw_name, str) and raw_name.strip():
-        candidate = raw_name.strip()
-        if re.fullmatch(r"[a-z][a-z0-9-]{0,47}", candidate):
-            return candidate
+    if raw_name is not None:
+        if not isinstance(raw_name, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", raw_name.strip()):
+            raise QualifyError(
+                f"invalid candidate name {raw_name!r}: must match ^[a-z][a-z0-9-]{{0,47}}$"
+            )
+        return raw_name.strip()
     base = os.path.basename(str(model).rstrip("/"))
     slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")
     if not slug or not slug[0].isalpha():
@@ -735,13 +763,119 @@ def _normalize_candidate_extra(value, engine: str) -> list[str]:
         tokens: list[str] = []
     elif isinstance(value, str):
         tokens = _split_extra(value)
-    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
-        tokens = list(value)
+        if any(any(ch.isspace() for ch in tok) for tok in tokens):
+            raise QualifyError("candidate extra tokens must not contain whitespace")
+    elif isinstance(value, list):
+        tokens = []
+        for item in value:
+            if not isinstance(item, str) or not item:
+                raise QualifyError("candidate extra list items must be non-empty strings")
+            if any(ch.isspace() for ch in item):
+                raise QualifyError("candidate extra list items must not contain whitespace")
+            tokens.append(item)
     else:
         raise QualifyError("candidate extra must be a string or list of strings")
     _refuse_key(tokens, "candidate extra")
     _refuse_contract(engine, tokens, "candidate extra")
     return tokens
+
+
+def _strata_config_kv(host: str) -> str | None:
+    """Read --kv or --kv-type from a prepared .strata.json config's args, if present."""
+    if not host or not os.path.isfile(host) or os.path.islink(host):
+        return None
+    try:
+        doc = _load_json(host)
+    except (OSError, ValueError, QualifyError):
+        return None
+    args = doc.get("args")
+    if not isinstance(args, list):
+        return None
+    from strata_managed import split_joined_args
+
+    split = split_joined_args(args)
+    for i, item in enumerate(split):
+        if not isinstance(item, str):
+            continue
+        flag, equal, inline = item.partition("=")
+        if flag not in ("--kv", "--kv-type"):
+            continue
+        if equal and inline.strip():
+            return inline.strip()
+        if i + 1 < len(split) and isinstance(split[i + 1], str) and split[i + 1].strip():
+            return split[i + 1].strip()
+    return None
+
+
+def _infer_config_quant(model_dir: str) -> str | None:
+    """Infer quantization_config.quant_method from a model directory's config.json."""
+    cfg_path = os.path.join(model_dir, "config.json")
+    if not os.path.isfile(cfg_path) or os.path.islink(cfg_path):
+        return None
+    try:
+        doc = _load_json(cfg_path)
+    except (OSError, ValueError, QualifyError):
+        return None
+    qc = doc.get("quantization_config")
+    if isinstance(qc, dict):
+        method = qc.get("quant_method")
+        if isinstance(method, str) and method.strip():
+            return method.strip()
+    return None
+
+
+def _resolve_ephemeral_model(model: str, engine: str) -> tuple[str, str]:
+    """Resolve an ephemeral candidate model inside configured roots and verify its basename."""
+    import model_resolve
+
+    cleaned = model.rstrip("/") or model
+    if os.path.islink(cleaned):
+        raise QualifyError(f"candidate model is a symlink: {model}")
+    host = _model_host_path(cleaned)
+    if not host:
+        raise QualifyError(f"candidate model not found: {model}")
+    if os.path.islink(host.rstrip("/") or host):
+        raise QualifyError(f"candidate model is a symlink: {model}")
+    if not os.path.exists(host):
+        raise QualifyError(f"candidate model not found: {model}")
+    real_host = os.path.realpath(host)
+    roots = [
+        root_real
+        for _idx, _kind, _raw, root_real in model_resolve.iter_roots(
+            os.environ.get("A770B_MODELS"),
+            os.environ.get("A770B_MODEL_STORE"),
+        )
+        if root_real
+    ]
+    matching_root = next(
+        (root_real for root_real in roots if model_resolve._inside(root_real, real_host)),
+        None,
+    )
+    if matching_root is None:
+        raise QualifyError(f"candidate model {model!r} is outside configured model roots")
+    if engine in ("vllm", "sglang"):
+        if not os.path.isdir(real_host):
+            raise QualifyError(f"{engine} candidate model {model!r} must be a model directory")
+        if not model_resolve._is_model_dir(real_host, root_real=matching_root):
+            raise QualifyError(f"{engine} candidate model {model!r} is not a valid model directory")
+    elif engine == "strata":
+        if not (os.path.isfile(real_host) and real_host.lower().endswith(".strata.json")):
+            raise QualifyError(f"strata candidate model {model!r} must be a .strata.json file")
+    elif engine == "llama.cpp":
+        if not os.path.isfile(real_host):
+            raise QualifyError(f"llama.cpp candidate model {model!r} must be a regular file")
+    base = os.path.basename(host.rstrip("/"))
+    if not base:
+        raise QualifyError(f"candidate model {model!r} has no basename")
+    try:
+        by_base = model_resolve.resolve_name(base)
+    except model_resolve.ResolveError as exc:
+        raise QualifyError(f"candidate model basename {base!r} cannot be resolved: {exc}") from exc
+    if not by_base or not os.path.exists(by_base) or os.path.realpath(by_base) != real_host:
+        raise QualifyError(
+            f"candidate model basename {base!r} resolves to a different path ({by_base})"
+        )
+    return real_host, base
 
 
 def _load_candidate(path: str, args) -> tuple[dict, str, str, str, int, list[str]]:
@@ -776,6 +910,24 @@ def _load_candidate(path: str, args) -> tuple[dict, str, str, str, int, list[str
     if isinstance(ctx, bool) or not isinstance(ctx, int) or ctx < 1:
         raise QualifyError("candidate ctx must be a positive integer")
 
+    if "output_tokens" in cand and cand["output_tokens"] is not None:
+        ot = cand["output_tokens"]
+        if isinstance(ot, bool) or not isinstance(ot, int) or ot < 1:
+            raise QualifyError("output_tokens must be an integer")
+
+    cand_fit = cand.get("fit")
+    if cand_fit is not None:
+        if not isinstance(cand_fit, dict):
+            raise QualifyError("candidate fit must be an object")
+        bad_fit_keys = sorted(set(cand_fit) - {"think", "write"})
+        if bad_fit_keys:
+            raise QualifyError(
+                f"candidate fit allows only think and write (got {', '.join(bad_fit_keys)})"
+            )
+        for fk, fv in cand_fit.items():
+            if not isinstance(fv, str) or not fv.strip() or "__TODO__" in fv:
+                raise QualifyError(f"candidate fit.{fk} must be a non-empty string without __TODO__")
+
     if args.engine is not None and canonical_engine(args.engine) != engine:
         raise QualifyError(f"--engine {canonical_engine(args.engine)} is not the candidate engine {engine}")
     if args.model is not None and args.model != model:
@@ -790,6 +942,8 @@ def _load_candidate(path: str, args) -> tuple[dict, str, str, str, int, list[str
         cli_extra = _split_extra(args.extra)
         if cand.get("extra") is not None and cli_extra != extra_tokens:
             raise QualifyError("--extra is not the candidate extra")
+        if any(any(ch.isspace() for ch in tok) for tok in cli_extra):
+            raise QualifyError("--extra tokens must not contain whitespace")
         extra_tokens = cli_extra
 
     thinking_raw = cand.get("thinking")
@@ -870,22 +1024,19 @@ def _load_candidate(path: str, args) -> tuple[dict, str, str, str, int, list[str
 
 
 def _direct_non_gguf_candidate(engine: str, model: str, args) -> dict | None:
-    """Build an ephemeral candidate row for a local .strata.json file or vLLM/SGLang directory."""
-    if not args.ctx or engine == "llama.cpp":
+    """Build an ephemeral candidate row for a local .strata.json file only."""
+    if not args.ctx or engine != "strata":
+        return None
+    cleaned = model.rstrip("/") or model
+    if os.path.islink(cleaned):
         return None
     try:
-        host = _model_host_path(model)
+        host = _model_host_path(cleaned)
     except QualifyError:
         return None
-    if not host or os.path.islink(host):
+    if not host or os.path.islink(host.rstrip("/") or host):
         return None
-    if engine == "strata":
-        if not (os.path.isfile(host) and host.lower().endswith(".strata.json")):
-            return None
-    elif engine in ("vllm", "sglang"):
-        if not os.path.isdir(host):
-            return None
-    else:
+    if not (os.path.isfile(host) and host.lower().endswith(".strata.json")):
         return None
     ctx = _positive_int(args.ctx, "--ctx")
     extra_tokens = _split_extra(args.extra)
@@ -895,20 +1046,27 @@ def _direct_non_gguf_candidate(engine: str, model: str, args) -> dict | None:
         "ctx": ctx,
         "backend": args.backend or engine,
         "extra": " ".join(extra_tokens),
-        "reasoning": args.reasoning or "off",
+        "kv": args.kv if args.kv is not None else (_strata_config_kv(os.path.realpath(host)) or "int8"),
     }
-    if args.kv is not None:
-        row["kv"] = args.kv
+    if args.reasoning is not None:
+        row["reasoning"] = args.reasoning
     if args.kv_v is not None:
         row["kv_v"] = args.kv_v
     if args.reasoning_budget is not None:
-        row["thinking"] = {"mode": row["reasoning"], "budget": int(args.reasoning_budget) if re.fullmatch(r"-?[0-9]+", str(args.reasoning_budget)) else args.reasoning_budget}
+        if isinstance(args.reasoning_budget, bool) or not re.fullmatch(r"-?[0-9]+", str(args.reasoning_budget)):
+            raise QualifyError(f"--reasoning-budget must be an integer (it is {args.reasoning_budget!r})")
+        budget_int = int(args.reasoning_budget)
+        row["thinking"] = {"budget": budget_int}
+        if args.reasoning is not None:
+            row["thinking"]["mode"] = args.reasoning
     return row
 
 
 def _build_ephemeral_profiles_doc(row: dict, cand_name: str, card: str | None, mode: str | None) -> dict:
     """Synthesize a schema-1 registry document for an ephemeral candidate run."""
-    eff_card = card or row.get("card") or os.environ.get("A770B_CARD") or "a770"
+    eff_card = card or row.get("card") or os.environ.get("A770B_CARD") or ""
+    if not eff_card:
+        raise QualifyError("A770B_CARD is not set (set A770B_CARD or card in candidate manifest)")
     eff_mode = mode or row.get("mode") or os.environ.get("A770B_CARD_MODE") or "inference"
     doc_row = {
         key: value
@@ -921,7 +1079,8 @@ def _build_ephemeral_profiles_doc(row: dict, cand_name: str, card: str | None, m
     doc_row["instrument"] = "seat: candidate"
     if doc_row.get("engine") == "strata":
         doc_row.pop("flash_attention", None)
-    check_row = _sentinel_row(doc_row, allow_incomplete=True)
+    fill_quant = doc_row.get("engine") not in ("vllm", "sglang")
+    check_row = _sentinel_row(doc_row, allow_incomplete=True, fill_quant=fill_quant, fill_kv=False)
     if check_row.get("engine") == "strata":
         check_row.pop("flash_attention", None)
     check_row["card"] = eff_card
@@ -932,6 +1091,21 @@ def _build_ephemeral_profiles_doc(row: dict, cand_name: str, card: str | None, m
         "mode": eff_mode,
         "profiles": {cand_name: check_row},
     }
+
+
+def _validate_ephemeral_profiles_doc(ephemeral_doc: dict) -> None:
+    """Validate a synthesized ephemeral registry document with profiles.py check."""
+    card = ephemeral_doc.get("card")
+    mode = ephemeral_doc.get("mode")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        reg_dir = os.path.join(tmpdir, "config", "registry")
+        os.makedirs(reg_dir, mode=0o700, exist_ok=True)
+        _install_scratch_cards(os.path.join(tmpdir, "config"))
+        reg_path = os.path.join(reg_dir, f"{card}.{mode}.json")
+        _write_private(reg_path, json.dumps(ephemeral_doc, indent=2) + "\n")
+        code, errors = _run_check(tmpdir)
+    if code != 0:
+        raise QualifyError("candidate failed profile validation: " + " | ".join(errors))
 
 
 def _refuse_row_thinking(args, row: dict, thinking: dict) -> None:
@@ -1036,10 +1210,16 @@ def build_plan(argv: list[str]) -> dict:
         raise QualifyError("profile extra is not a string")
     if args.extra and row and not ephemeral and _split_extra(row_extra) != extra_tokens:
         raise QualifyError("--extra is not the profile extra")
-    if row and not args.extra:
+    if row and not args.extra and not ephemeral:
         extra_tokens = _split_extra(row_extra)
     _refuse_key(extra_tokens, "profile extra")
     _refuse_contract(engine, extra_tokens, "profile extra")
+
+    real_ephemeral_host = None
+    if ephemeral and row is not None:
+        real_ephemeral_host, base_model = _resolve_ephemeral_model(model, engine)
+        row["model"] = base_model
+        model = base_model
 
     backend = args.backend
     if row and isinstance(row.get("backend"), str):
@@ -1062,7 +1242,17 @@ def build_plan(argv: list[str]) -> dict:
             "a bare GGUF needs --tokenizer or A770B_TOKENIZER_DIR"
         )
 
-    thinking = row.get("thinking") if row and isinstance(row.get("thinking"), dict) else {}
+    thinking = dict(row.get("thinking")) if row and isinstance(row.get("thinking"), dict) else {}
+    if ephemeral and row is not None:
+        if thinking.get("mode") is None and row.get("reasoning") is None and args.reasoning is not None:
+            row["reasoning"] = args.reasoning
+            thinking["mode"] = args.reasoning
+            row["thinking"] = thinking
+        if "budget" not in thinking and args.reasoning_budget is not None:
+            if isinstance(args.reasoning_budget, bool) or not re.fullmatch(r"-?[0-9]+", str(args.reasoning_budget)):
+                raise QualifyError(f"--reasoning-budget must be an integer (it is {args.reasoning_budget!r})")
+            thinking["budget"] = int(args.reasoning_budget)
+            row["thinking"] = thinking
     if row is not None:
         _refuse_row_thinking(args, row, thinking)
     reasoning = args.reasoning
@@ -1075,6 +1265,34 @@ def build_plan(argv: list[str]) -> dict:
     budget = args.reasoning_budget
     if budget is None and "budget" in thinking:
         budget = thinking.get("budget")
+    if ephemeral and row is not None:
+        if engine == "strata":
+            if kv is None:
+                kv = _strata_config_kv(real_ephemeral_host or "") or "int8"
+            row["kv"] = kv
+        elif engine in ("vllm", "sglang"):
+            if not _is_filled_meta(row.get("quant")):
+                inferred = _infer_config_quant(real_ephemeral_host or "")
+                if inferred:
+                    row["quant"] = inferred
+                else:
+                    raise QualifyError(
+                        f"{engine} candidate requires quant (or quantization_config.quant_method in config.json)"
+                    )
+            if not isinstance(kv, str) or not kv.strip():
+                raise QualifyError(f"{engine} candidate requires kv")
+            tool_parser = row.get("tool_parser")
+            if not isinstance(tool_parser, str) or not tool_parser.strip():
+                raise QualifyError(f"{engine} candidate requires tool_parser")
+            reasoning_parser = row.get("reasoning_parser")
+            if engine == "sglang":
+                if not isinstance(reasoning_parser, str) or not reasoning_parser.strip():
+                    raise QualifyError("sglang candidate requires reasoning_parser")
+            elif engine == "vllm":
+                if reasoning == "on" and (not isinstance(reasoning_parser, str) or not reasoning_parser.strip()):
+                    raise QualifyError("vllm candidate with reasoning on requires reasoning_parser")
+                if reasoning == "off" and reasoning_parser is not None:
+                    raise QualifyError("vllm candidate with reasoning off must not set reasoning_parser")
     # A named row is served with its own settings; a bare GGUF with the plan's.
     if row is not None:
         served_thinking = {key: thinking.get(key) for key in THINKING_FIELDS}
@@ -1139,6 +1357,7 @@ def build_plan(argv: list[str]) -> dict:
             row.get("card"),
             row.get("mode"),
         )
+        _validate_ephemeral_profiles_doc(ephemeral_doc)
     profile_name = cand_name if ephemeral else (None if row is None else model)
     plan = {
         "engine": engine,
@@ -1795,10 +2014,23 @@ def _check(name, result, evidence, rule, reason=None) -> dict:
     return item
 
 
-def _compute_verdict(plan: dict, checks: list[dict], missing: list[str]) -> str:
+def _compute_verdict(
+    plan: dict,
+    checks: list[dict],
+    missing: list[str],
+    *,
+    job: str | None = None,
+    abort_reason: str | None = None,
+) -> str:
     """Return 'pass' when every non-skipped check passed and no statistic is missing."""
-    if plan.get("fit_only") or plan.get("no_suite") or plan.get("skip_window") or missing:
+    if abort_reason or plan.get("fit_only") or plan.get("no_suite") or plan.get("skip_window") or missing:
         return VERDICT
+    if job:
+        status_state = _read_status(os.path.join(job, "status.json")).get("state")
+        if status_state in ("failed", "stopped", "lost"):
+            return VERDICT
+        if os.path.exists(os.path.join(job, "FAILED")) or os.path.exists(os.path.join(job, "STOPPED")):
+            return VERDICT
     non_skipped = [item for item in checks if item.get("result") != "skipped"]
     if non_skipped and all(item.get("result") == "pass" for item in non_skipped):
         return "pass"
@@ -2141,7 +2373,10 @@ def summarise(job: str, abort_reason: str | None = None) -> dict:
         )
 
     hooks = collected.get("hooks") if isinstance(collected.get("hooks"), dict) else {}
-    if not hooks.get("pre_started"):
+    hooks_present = os.path.isfile(os.path.join(job, "evidence", "hooks.json")) or ("pre_started" in hooks)
+    if not hooks_present:
+        post = _check("post-hook-ok", "unknown", None, "post-hook exit", "no hook record")
+    elif not hooks.get("pre_started"):
         post = _check("post-hook-ok", "skipped", None, "post-hook exit", "not-run")
     else:
         code = hooks.get("post_code")
@@ -2331,7 +2566,7 @@ def summarise(job: str, abort_reason: str | None = None) -> dict:
         if statistics.get(field) in (None, "unknown") or field not in statistics
     ]
     result = {
-        "verdict": _compute_verdict(plan, checks, missing),
+        "verdict": _compute_verdict(plan, checks, missing, job=job, abort_reason=abort_reason),
         "fit_result": fit_only,
         "engine": engine,
         "model": plan["model"],
@@ -2677,7 +2912,14 @@ def _needs_fill(current) -> bool:
     return False
 
 
-def _sentinel_row(row: dict, allow_incomplete: bool = False) -> dict:
+def _sentinel_row(
+    row: dict,
+    allow_incomplete: bool = False,
+    *,
+    fill_quant: bool = True,
+    fill_kv: bool = True,
+    fill_parsers: bool = False,
+) -> dict:
     """A check copy. Human TODO fields are filled. Runner fields stay unless incomplete."""
     check = json.loads(json.dumps(row))
     import profiles
@@ -2688,16 +2930,24 @@ def _sentinel_row(row: dict, allow_incomplete: bool = False) -> dict:
     if profiles.may_omit_ram_gb_extra(check.get("engine"), check.get("backend")):
         required = set(required) - {"ram_gb_extra"}
     for key, value in _HUMAN_FILL.items():
+        if key == "quant" and not fill_quant:
+            continue
         if key not in check and key not in required:
             continue
         if key not in check or _needs_fill(check.get(key)):
             check[key] = value
     if allow_incomplete:
         for key, value in _RUNNER_FILL.items():
+            if key == "kv" and not fill_kv:
+                continue
             if key not in check and key not in required:
                 continue
             if key not in check or check.get(key) is None or _needs_fill(check.get(key)):
                 check[key] = value
+        if fill_parsers and check.get("backend") == "sglang":
+            for p_key in ("tool_parser", "reasoning_parser"):
+                if p_key not in check or _needs_fill(check.get(p_key)):
+                    check[p_key] = "placeholder"
     if not isinstance(check.get("capability"), dict) and (
         "capability" not in check or _needs_fill(check.get("capability")) or allow_incomplete
     ):
@@ -2924,7 +3174,8 @@ def _evidence_matches_engine(ev: dict, engine_tested: dict) -> bool:
     observed = ev.get("build")
     obs = observed.strip() if isinstance(observed, str) else ""
     if not obs and ev.get("engine") == "strata" and isinstance(ev.get("source_commit"), str):
-        obs = AUDITED_PINS.get(ev["source_commit"].strip(), "")
+        pins_lower = {k.lower(): v for k, v in AUDITED_PINS.items()}
+        obs = pins_lower.get(ev["source_commit"].strip().lower(), "")
     m_obs = re.match(r"^[bB]?(\d+)(?:\s*\(([0-9a-fA-F]+)\))?$", obs) if obs else None
 
     version = ev.get("version")
@@ -3440,6 +3691,14 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
             names.append(field_name)
     todo = {"fields": names}
     if allow_incomplete:
+        if "kv" not in row or _needs_fill(row.get("kv")):
+            if "kv" not in names:
+                names.append("kv")
+        if row.get("backend") == "sglang":
+            for p_key in ("tool_parser", "reasoning_parser"):
+                if p_key not in row or _needs_fill(row.get(p_key)):
+                    if p_key not in names:
+                        names.append(p_key)
         todo["allow_incomplete"] = True
         todo["missing_statistics"] = missing
     scratch = os.path.join(job, "scratch", "registry-root")
@@ -3469,7 +3728,7 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
     if not name or not name[0].isalpha():
         name = "qualify-row"
     name = name[:48]
-    check_row = _sentinel_row(row, allow_incomplete)
+    check_row = _sentinel_row(row, allow_incomplete, fill_parsers=allow_incomplete)
     if not _recorded_instrument(check_row.get("instrument")):
         # The written row has no measured instrument. The scratch check still
         # judges the other fields, so the copy carries a non-kit label that is
