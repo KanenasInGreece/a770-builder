@@ -1626,3 +1626,45 @@ def test_warm_reuse_bare_gguf_stops_before_suite_and_status_flags(box):
     extra = _run(box, ["status", job.name, "other-job"])
     assert extra.returncode == 2
     assert "unknown qualify option other-job" in extra.stderr
+
+
+def test_write_engine_evidence_preserves_prior_hashes_and_pinned_memory(tmp_path):
+    data = tmp_path / "data"
+    logs = data / "logs"
+    logs.mkdir(parents=True)
+    job = data / "qualify" / "job1"
+    (job / "evidence").mkdir(parents=True)
+    (job / "plan.json").write_text(json.dumps({"artifact": "demo.strata.json"}))
+    dest = job / "evidence" / "engine-evidence.json"
+    dest.write_text(json.dumps({
+        "engine": "strata",
+        "weight_hashes": {"model.bin": {"sha256": "abc123", "size": 10}},
+        "observed_pinned_host_memory": {"gib": 4.2},
+    }))
+    target = tmp_path / "fresh-evidence.json"
+    target.write_text(json.dumps({
+        "engine": "strata",
+        "build": "v0.2.38",
+        "weight_hashes": {},
+        "observed_pinned_host_memory": None,
+    }))
+    (logs / "serve-evidence.path").write_text(str(target) + "\n")
+    env = dict(os.environ)
+    env["A770B_DATA"] = str(data)
+    script = f"""
+set -u
+here={os.path.join(PROJECT, "harness")!r}
+job={str(job)!r}
+engine=vllm
+refuse_link() {{ [ ! -L "$1" ] && [ ! -L "$(dirname "$1")" ]; }}
+pget() {{ printf 'demo.strata.json\\n'; }}
+model_path() {{ return 1; }}
+eval "$(sed -n '/^write_engine_evidence()/,/^}}/p' "$here/qualify.sh")"
+write_engine_evidence
+"""
+    res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    merged = json.loads(dest.read_text())
+    assert merged["build"] == "v0.2.38"
+    assert merged["weight_hashes"] == {"model.bin": {"sha256": "abc123", "size": 10}}
+    assert merged["observed_pinned_host_memory"] == {"gib": 4.2}

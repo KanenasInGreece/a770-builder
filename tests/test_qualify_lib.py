@@ -2964,10 +2964,11 @@ def test_status_human_formatting_and_symlink_safety(tmp_path, monkeypatch):
         "vram_after_load": 22.47,
         "vram_cap": 28.8,
     }))
-    strata_log = logs / "strata-abc" / "engine.log"
-    strata_log.parent.mkdir()
+    strata_run = logs / "strata-abc"
+    strata_run.mkdir()
+    strata_log = strata_run / "engine.log"
     strata_log.write_text("started\n")
-    (logs / "strata-managed.json").write_text(json.dumps({"engine_log": str(strata_log)}))
+    (logs / "strata-instance.json").write_text(json.dumps({"run": str(strata_run)}))
 
     (job / "status.json").write_text(json.dumps({
         "state": "running",
@@ -2988,28 +2989,90 @@ def test_status_human_formatting_and_symlink_safety(tmp_path, monkeypatch):
     assert "memory: VRAM 22.47/28.80 GiB · MemAvailable " in text
     assert "trips: none" in text
 
-    # Symlink refusal on plan.json, suite-pass-1.log, and strata-managed.json.
+    # B3: stale serve-evidence.path is ignored while strata-instance.json is absent.
+    (logs / "strata-instance.json").unlink()
+    stale_run = logs / "strata-old"
+    stale_run.mkdir()
+    stale_ev = stale_run / "evidence.json"
+    stale_ev.write_text(json.dumps({"log_dir": str(stale_run)}))
+    old_ts = started_s - 600
+    os.utime(stale_ev, (old_ts, old_ts))
+    (logs / "serve-evidence.path").write_text(str(stale_ev) + "\n")
+    (job / "phases" / "serve.log").write_text("serve log\n")
+    stale_text = ql.status_human(str(job))
+    assert str(stale_run) not in stale_text
+    assert f"engine log: {job / 'phases' / 'serve.log'}" in stale_text
+
+    # N2: --stages ref counts all matching reference exercises; unknown omits denominator.
+    (job / "plan.json").write_text(json.dumps({
+        "engine": "strata",
+        "model": "demo.strata.json",
+        "ctx": 122880,
+        "phases": phases,
+        "stages": ["ref"],
+    }))
+    ref_text = ql.status_human(str(job))
+    assert "suite: 2/3 stages completed (1 passed)" in ref_text
+    (job / "plan.json").write_text(json.dumps({
+        "engine": "strata",
+        "model": "demo.strata.json",
+        "ctx": 122880,
+        "phases": phases,
+        "stages": ["no-such-stage"],
+    }))
+    unk_text = ql.status_human(str(job))
+    assert "suite: 2 stages completed (1 passed)" in unk_text
+    assert "suite: 2/" not in unk_text
+
+    # Symlink refusal on plan.json, suite-pass-1.log, and strata-instance.json.
     secret = tmp_path / "secret.json"
     secret.write_text(json.dumps({
         "engine": "secret-engine",
         "model": "secret-model",
         "ctx": 99999,
         "phases": ["suite"],
-        "engine_log": "/tmp/secret-engine.log",
+        "run": "/tmp/secret-strata-run",
     }))
     (job / "plan.json").unlink()
     (job / "plan.json").symlink_to(secret)
     (job / "phases" / "suite-pass-1.log").unlink()
     (job / "phases" / "suite-pass-1.log").symlink_to(secret)
-    (logs / "strata-managed.json").unlink()
-    (logs / "strata-managed.json").symlink_to(secret)
-    (job / "phases" / "serve.log").write_text("serve log\n")
+    (logs / "strata-instance.json").symlink_to(secret)
     safe_text = ql.status_human(str(job))
     assert "secret-engine" not in safe_text
     assert "secret-model" not in safe_text
-    assert "/tmp/secret-engine.log" not in safe_text
+    assert "/tmp/secret-strata-run" not in safe_text
 
-    # Finished job: byte-identical status.json, suite.json fallback, serve-evidence.path,
+    # B1: FIFO at plan.json and suite-pass-1.log does not hang.
+    (job / "plan.json").unlink()
+    os.mkfifo(job / "plan.json")
+    (job / "phases" / "suite-pass-1.log").unlink()
+    os.mkfifo(job / "phases" / "suite-pass-1.log")
+    fifo_text = ql.status_human(str(job))
+    assert f"job: {job.name} (running)" in fifo_text
+
+    # B2: symlinked and FIFO status.json refuse cleanly without leaking or hanging.
+    secret_status = tmp_path / "secret-status.json"
+    secret_status.write_text(json.dumps({
+        "state": "finished",
+        "phase": "secret-phase",
+        "reason": "secret-reason",
+    }))
+    sym_job = data / "qualify" / "20261226T110000Z-sym-status"
+    sym_job.mkdir(parents=True)
+    (sym_job / "status.json").symlink_to(secret_status)
+    sym_text = ql.status_human(str(sym_job))
+    assert f"job: {sym_job.name} (unknown, reason: unreadable status.json)" in sym_text
+    assert "secret-phase" not in sym_text
+    assert "secret-reason" not in sym_text
+
+    fifo_job = data / "qualify" / "20261226T110001Z-fifo-status"
+    fifo_job.mkdir(parents=True)
+    os.mkfifo(fifo_job / "status.json")
+    fifo_status_text = ql.status_human(str(fifo_job))
+    assert f"job: {fifo_job.name} (unknown, reason: unreadable status.json)" in fifo_status_text
+
+    # Finished job: byte-identical status.json, suite.json fallback,
     # truncated trip, and strata_floor_stop.
     done = data / "qualify" / "20261226T100000Z-llama-done"
     (done / "phases").mkdir(parents=True)

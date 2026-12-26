@@ -224,7 +224,8 @@ while [ -e "$job/WATCH" ]; do
     if [ -f "$job/status.json" ] && [ ! -L "$job/status.json" ]; then
       phase=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("phase") or "")' "$job/status.json" 2>/dev/null || true)
     fi
-    # Phase 5 starts a new container. The phase 3 id in $cidfile is already dead.
+    # Warm-reuse runs keep the phase 3 container/server into phase 5.
+    # On non-reuse runs, phase 5 starts a new container and $cidfile is dead.
     if [ "$job_engine" != strata ] && [ "$phase" = suite ] && [ "${A770B_QUALIFY_STUB:-}" != 1 ] && ! command -v a770b-qualify-serve >/dev/null 2>&1; then
       live="$A770B_DATA/logs/llamacpp-a770.cid"
       if [ -f "$live" ] && [ ! -L "$live" ]; then

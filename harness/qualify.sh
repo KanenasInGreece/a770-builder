@@ -221,9 +221,10 @@ release_suite_server() {
 stop_server() {
   [ "${SERVER_STOPPED:-0}" = 1 ] && return 0
   local rc=0 stop_rc=0 cid="" engine
-  # Phase 3's target ends with the server. Stop the tracker before truncating
-  # so it cannot write the old pid back over the clear. Phase 5 publishes
-  # through run_suite.sh after this returns.
+  # Phase 3's target ends with the server. On warm-reuse runs, phase 5 takes
+  # over serving.pid without stopping the server first. Otherwise stop the
+  # tracker before truncating so it cannot write the old pid back over the
+  # clear, and phase 5 publishes through run_suite.sh after this returns.
   if [ -n "${TRACKER:-}" ]; then
     kill_helper "$TRACKER"
     wait "$TRACKER" 2>/dev/null || true
@@ -880,7 +881,67 @@ write_engine_evidence() {
       if [ "$engine" = strata ]; then
         bash "$here/serve_strata.sh" observe "$target" >/dev/null 2>&1 || true
       fi
-      cp -- "$target" "$dest" || true
+      python3 - "$target" "$dest" <<'PY' || true
+import json, os, stat, sys, tempfile
+
+src, dest = sys.argv[1], sys.argv[2]
+
+def load_obj(path):
+    if not path or os.path.islink(path):
+        return None
+    if os.path.islink(os.path.dirname(os.path.abspath(path))):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        doc = json.loads(b"".join(chunks).decode("utf-8"))
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+fresh = load_obj(src)
+if fresh is not None:
+    prev = load_obj(dest)
+    if prev is not None:
+        for key in ("weight_hashes", "observed_pinned_host_memory"):
+            old_val = prev.get(key)
+            new_val = fresh.get(key)
+            if old_val and not new_val:
+                fresh[key] = old_val
+    parent = os.path.dirname(os.path.abspath(dest)) or "."
+    if not os.path.islink(dest) and not os.path.islink(parent):
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=parent)
+        try:
+            os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(fresh, handle, indent=2)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            if not os.path.islink(dest):
+                os.replace(tmp, dest)
+                os.chmod(dest, 0o600)
+                tmp = ""
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
+PY
       model=$(model_path "$(pget artifact)" 2>/dev/null || true)
       if [ -n "$model" ]; then
         python3 "$here/engine_evidence.py" attach-weights --evidence "$dest" --plan "$job/plan.json" --model "$model" --hash-cache "$A770B_DATA/model-hashes.json" >/dev/null 2>&1 || true

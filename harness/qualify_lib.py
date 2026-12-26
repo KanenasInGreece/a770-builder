@@ -1606,11 +1606,7 @@ def _write_private(path: str, text: str) -> None:
 
 
 def _read_status(path: str) -> dict:
-    try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        data = {}
+    data = _read_safe_json(path, check_parent=True)
     if not isinstance(data, dict):
         data = {}
     data.setdefault("trips", [])
@@ -1817,7 +1813,7 @@ def _read_safe_text(path: str, *, check_parent: bool = False) -> str | None:
         parent = os.path.dirname(os.path.abspath(path))
         if os.path.islink(parent):
             return None
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
@@ -1888,7 +1884,36 @@ def _read_mem_available_gib() -> str:
     return "unavailable"
 
 
-def _suite_progress(job: str, plan: dict | None) -> tuple[int, int, int, bool]:
+def _planned_suite_total(plan: dict | None) -> int | None:
+    """Count kit stages and reference exercises selected by plan['stages']."""
+    suite_doc = _read_safe_json(os.path.join(PROJECT, "kit", "suite.json"))
+    if not isinstance(suite_doc, dict) or not isinstance(suite_doc.get("stages"), list):
+        return None
+    ref_path = os.path.join(PROJECT, "kit", "reference", "reference.json")
+    ref_items: list[dict] = []
+    if os.path.lexists(ref_path):
+        ref_doc = _read_safe_json(ref_path)
+        if not isinstance(ref_doc, dict) or not isinstance(ref_doc.get("entries"), list):
+            return None
+        ref_items = [x for x in ref_doc["entries"] if isinstance(x, dict)]
+    raw_stages = plan.get("stages") if isinstance(plan, dict) else None
+    filt = [s for s in raw_stages if isinstance(s, str) and s] if isinstance(raw_stages, list) else []
+
+    def _selected(sid: str) -> bool:
+        return not filt or any(sid == f or sid.startswith(f + "-") for f in filt)
+
+    count = 0
+    for item in suite_doc["stages"]:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and _selected(item["id"]):
+            count += 1
+    for item in ref_items:
+        sid = item.get("id")
+        if isinstance(sid, str) and _selected(sid):
+            count += 1
+    return count if count > 0 else None
+
+
+def _suite_progress(job: str, plan: dict | None) -> tuple[int, int, int | None, bool]:
     """Return (completed, passed, total, has_artifacts) without mutating files."""
     phases_dir = os.path.join(job, "phases")
     evidence_dir = os.path.join(job, "evidence")
@@ -1934,11 +1959,21 @@ def _suite_progress(job: str, plan: dict | None) -> tuple[int, int, int, bool]:
                 key = str(item.get("id") or f"#{idx}")
                 seen[key] = item.get("working") is True
 
-    planned_stages = plan.get("stages") if isinstance(plan, dict) else None
-    total = len(planned_stages) if isinstance(planned_stages, list) and len(planned_stages) > 0 else 7
+    total = _planned_suite_total(plan)
     completed = len(seen)
     passed = sum(1 for ok in seen.values() if ok)
     return completed, passed, total, has_artifacts
+
+
+def _strata_run_log_path(value: str) -> str | None:
+    candidate = value.strip()
+    if not candidate or os.path.islink(candidate):
+        return None
+    if os.path.isdir(candidate) or not candidate.endswith(".log"):
+        candidate = os.path.join(candidate, "engine.log")
+    if os.path.islink(candidate):
+        return None
+    return candidate
 
 
 def _extract_strata_log(data: dict | None, keys: tuple[str, ...]) -> str | None:
@@ -1948,33 +1983,49 @@ def _extract_strata_log(data: dict | None, keys: tuple[str, ...]) -> str | None:
         val = data.get(key)
         if not isinstance(val, str) or not val.strip():
             continue
-        candidate = val.strip()
         if key in ("log_dir", "run"):
-            candidate = os.path.join(candidate, "engine.log")
-        if os.path.islink(candidate):
-            continue
-        return candidate
+            candidate = _strata_run_log_path(val)
+        else:
+            candidate = val.strip()
+            if os.path.islink(candidate):
+                continue
+        if candidate:
+            return candidate
     return None
 
 
-def _status_engine_log(job: str, state: str, engine: str | None) -> str:
+def _status_engine_log(
+    job: str,
+    state: str,
+    engine: str | None,
+    started_epoch: float | None = None,
+) -> str:
     if state == "running" and engine == "strata":
         data_root = os.environ.get("A770B_DATA", "")
         if data_root and not os.path.islink(data_root):
             logs_dir = os.path.join(data_root, "logs")
             if not os.path.islink(logs_dir) and os.path.isdir(logs_dir):
-                managed = _read_safe_json(os.path.join(logs_dir, "strata-managed.json"), check_parent=True)
-                found = _extract_strata_log(managed, ("engine_log", "log_dir", "run"))
+                instance = _read_safe_json(os.path.join(logs_dir, "strata-instance.json"), check_parent=True)
+                found = _extract_strata_log(instance, ("run",))
                 if found:
                     return found
                 pointer_text = _read_safe_text(os.path.join(logs_dir, "serve-evidence.path"), check_parent=True)
-                if pointer_text:
+                if pointer_text and started_epoch is not None:
                     target = pointer_text.splitlines()[0].strip()
-                    if target and not os.path.islink(target):
-                        target_doc = _read_safe_json(target, check_parent=True)
-                        found = _extract_strata_log(target_doc, ("log_path", "engine_log", "log_dir"))
-                        if found:
-                            return found
+                    if target and not os.path.islink(target) and not os.path.islink(os.path.dirname(os.path.abspath(target))):
+                        try:
+                            target_st = os.lstat(target)
+                        except OSError:
+                            target_st = None
+                        if (
+                            target_st is not None
+                            and stat.S_ISREG(target_st.st_mode)
+                            and target_st.st_mtime >= started_epoch
+                        ):
+                            target_doc = _read_safe_json(target, check_parent=True)
+                            found = _extract_strata_log(target_doc, ("log_path", "engine_log", "log_dir"))
+                            if found:
+                                return found
     phases_dir = os.path.join(job, "phases")
     if not os.path.islink(phases_dir) and os.path.isdir(phases_dir):
         for name in ("engine.log", "serve.log"):
@@ -1986,11 +2037,14 @@ def _status_engine_log(job: str, state: str, engine: str | None) -> str:
 
 def status_human(job: str) -> str:
     """Format a concise human-readable status summary without mutating files."""
+    job_doc = _read_safe_json(os.path.join(job, "job.json"), check_parent=True)
+    job_id = os.path.basename(job.rstrip("/")) or str((job_doc or {}).get("job_id") or "")
+    status_path = os.path.join(job, "status.json")
+    if os.path.lexists(status_path) and _read_safe_json(status_path, check_parent=True) is None:
+        return f"job: {job_id} (unknown, reason: unreadable status.json)\n"
     current = status_show(job)
     plan = _read_safe_json(os.path.join(job, "plan.json"), check_parent=True)
-    job_doc = _read_safe_json(os.path.join(job, "job.json"), check_parent=True)
 
-    job_id = os.path.basename(job.rstrip("/")) or str((job_doc or {}).get("job_id") or "")
     state = str(current.get("state") or "unknown")
     reason = current.get("reason")
     reason_suffix = f", reason: {reason}" if reason else ""
@@ -2025,7 +2079,10 @@ def status_human(job: str) -> str:
     if "suite" in phases_list:
         completed, passed, total, has_artifacts = _suite_progress(job, plan)
         if has_artifacts or phase == "suite":
-            suite_line = f"suite: {completed}/{total} stages completed"
+            if total is not None:
+                suite_line = f"suite: {completed}/{total} stages completed"
+            else:
+                suite_line = f"suite: {completed} stages completed"
             if completed > 0 or passed > 0:
                 suite_line += f" ({passed} passed)"
             if state == "running" and phase == "suite":
@@ -2036,7 +2093,7 @@ def status_human(job: str) -> str:
                         suite_line += f" · suite elapsed {_format_duration(now_epoch - int(raw_epoch))}"
             lines.append(suite_line)
 
-    lines.append(f"engine log: {_status_engine_log(job, state, engine)}")
+    lines.append(f"engine log: {_status_engine_log(job, state, engine, started_epoch)}")
 
     evidence_dir = os.path.join(job, "evidence")
     serve_data = None
