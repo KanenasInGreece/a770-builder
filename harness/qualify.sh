@@ -55,7 +55,7 @@ plain_trunc() {
 }
 
 usage() {
-  printf '%s\n' "usage: qualify.sh start [--engine <llama|llama.cpp|vllm|sglang|strata> --model <name> | --candidate <manifest.json>] [--profiles-file <file>] [--ctx N] [--backend vulkan|sycl] [--tokenizer <dir>] [--kv T] [--kv-v T] [--extra <flags>] [--reasoning on|off] [--reasoning-budget N] [--stages a,b] [--refs-repeat N] [--absorb-max-s N] [--skip-window] [--no-suite] [--fit-only] [--dry-run] [--foreground] | status [job] | wait <job> [--timeout S] | result <job> [--json] | export <job> [--out <file>] [--allow-incomplete] | stop <job> | list" >&2
+  printf '%s\n' "usage: qualify.sh start [--engine <llama|llama.cpp|vllm|sglang|strata> --model <name> | --candidate <manifest.json>] [--profiles-file <file>] [--ctx N] [--backend vulkan|sycl] [--tokenizer <dir>] [--kv T] [--kv-v T] [--extra <flags>] [--reasoning on|off] [--reasoning-budget N] [--stages a,b] [--refs-repeat N] [--absorb-max-s N] [--skip-window] [--no-suite] [--fit-only] [--dry-run] [--foreground] | status [job] [--json] | wait <job> [--timeout S] | result <job> [--json] | export <job> [--out <file>] [--allow-incomplete] | stop <job> | list" >&2
   exit 2
 }
 
@@ -1225,6 +1225,7 @@ run_phases() {
   local engine model image rc=0
   engine=$(pget engine)
   GGUF=$(pget gguf)
+  REUSE_SERVER=$(pget reuse_server 2>/dev/null || printf '0\n')
   CTX=$(pget ctx)
   KV=$(pget kv)
   KV_V=$(pget kv_v)
@@ -1285,7 +1286,7 @@ run_phases() {
     local -a serve_argv=()
     mapfile -t serve_argv < <(pget serve_argv)
     run_tool serve a770b-qualify-serve "${serve_argv[@]}" || serve_rc=$?
-  elif [ "$engine" = "llama.cpp" ]; then
+  elif [ "$engine" = "llama.cpp" ] && [ "$GGUF" = 1 ]; then
     local -a extra_argv=() clean=()
     local item
     mapfile -t extra_argv < <(pget extra)
@@ -1377,15 +1378,27 @@ run_phases() {
   if floor_stop_phase; then
     return
   fi
-  phase stop-server
-  if ! stop_server; then
-    fail_job stop-server
-    return
-  fi
-  # stop writes the pinned-RAM observation too. Copy it before the suite,
-  # and only after this stop succeeded. A stub has no engine evidence.
-  if [ "$STUB" != 1 ] && [ "$engine" = strata ]; then
-    write_engine_evidence || true
+  if [ "$REUSE_SERVER" = 1 ]; then
+    if [ -n "${TRACKER:-}" ]; then
+      kill_helper "$TRACKER"
+      wait "$TRACKER" 2>/dev/null || true
+      TRACKER=""
+    fi
+    plain_trunc "$job/SERVING_CLEARED" || { fail_job preflight; return; }
+    if [ "$STUB" != 1 ] && [ "$engine" = strata ]; then
+      write_engine_evidence || true
+    fi
+  else
+    phase stop-server
+    if ! stop_server; then
+      fail_job stop-server
+      return
+    fi
+    # stop writes the pinned-RAM observation too. Copy it before the suite,
+    # and only after this stop succeeded. A stub has no engine evidence.
+    if [ "$STUB" != 1 ] && [ "$engine" = strata ]; then
+      write_engine_evidence || true
+    fi
   fi
   if [ "$(pget fit_only)" = 1 ] || [ "$(pget no_suite)" = 1 ]; then
     :
@@ -1426,6 +1439,16 @@ run_phases() {
         pass=$((pass + 1))
         left=$((left - 1))
       done
+    fi
+  fi
+  if [ "$REUSE_SERVER" = 1 ]; then
+    phase stop-server
+    if ! stop_server; then
+      fail_job stop-server
+      return
+    fi
+    if [ "$STUB" != 1 ] && [ "$engine" = strata ]; then
+      write_engine_evidence || true
     fi
   fi
   if [ -f "$job/DRIVER_ERROR" ]; then
@@ -1652,21 +1675,28 @@ cmd_start() {
 }
 
 cmd_status() {
-  local id=""
-  if [ $# -gt 0 ]; then
+  local id="" json=0
+  while [ $# -gt 0 ]; do
     case "$1" in
+      --json) json=1; shift ;;
       --*) die "unknown qualify option $1" ;;
+      *)
+        [ -z "$id" ] || die "unknown qualify option $1"
+        id=$1
+        shift
+        ;;
     esac
-    id=$1
-    shift
-  fi
-  [ $# -eq 0 ] || die "unknown qualify option $1"
+  done
   if [ -z "$id" ]; then
     id=$("${py[@]}" pick) || exit 2
   fi
   job=$(job_path "$id") || exit 2
   [ -d "$job" ] && [ ! -L "$job" ] || die "no such job"
-  "${py[@]}" status-show --job "$job"
+  if [ "$json" = 1 ]; then
+    "${py[@]}" status-show --job "$job"
+  else
+    "${py[@]}" status-human --job "$job"
+  fi
 }
 
 cmd_wait() {

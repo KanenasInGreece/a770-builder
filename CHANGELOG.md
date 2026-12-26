@@ -22,6 +22,8 @@
 - Managed Strata records `build` from audited release pins. Qualification checks confirm Strata `engine_tested` against `build` and `source_commit`.
 - Qualification export preserves supplied human metadata, trims filled names from the todo list, and maps `conformance_exit` to boolean `conformance`.
 - Unrun post-hooks report `post-hook-ok: skipped`. Qualification verdicts report `pass` when every non-skipped check passes with no missing statistics, otherwise `needs-review`.
+- `qualify status [job] [--json]` prints a concise human summary by default, and returns raw JSON with `--json`.
+- Profile, candidate, and `.strata.json` qualifications reuse the healthy server across `memory` and `suite`, stopping it once after `suite`. Bare GGUF runs still stop before `suite`.
 
 ## 0.7.2
 

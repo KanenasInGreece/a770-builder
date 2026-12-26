@@ -446,6 +446,8 @@ def test_t11_a_live_runner_and_a_finished_job_are_unchanged(planted, state, live
     before = (job / "status.json").read_bytes()
     assert _run(planted, ["status", job.name]).returncode == 0
     assert (job / "status.json").read_bytes() == before
+    assert _run(planted, ["status", "--json", job.name]).returncode == 0
+    assert (job / "status.json").read_bytes() == before
 
 
 def test_t12_list_shows_what_status_shows(planted, tmp_path):
@@ -459,7 +461,7 @@ def test_t12_list_shows_what_status_shows(planted, tmp_path):
     assert listed.returncode == 0, listed.stderr
     assert listed.stdout.splitlines() == [
         "a-dead lost", "b-broken unknown", "c-done finished"]
-    shown = _run(planted, ["status", dead.name])
+    shown = _run(planted, ["status", "--json", dead.name])
     assert json.loads(shown.stdout)["state"] == "lost"
 
 

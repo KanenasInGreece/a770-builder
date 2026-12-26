@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -1348,9 +1349,15 @@ def build_plan(argv: list[str]) -> dict:
     phases = ["preflight", "pre-hook", "serve", "smoke", "speed"]
     if not args.skip_window:
         phases.append("window")
-    phases += ["depth", "memory", "stop-server"]
-    if not fit_only and not args.no_suite:
-        phases.append("suite")
+    gguf_bare = bool(gguf and engine == "llama.cpp" and not ephemeral)
+    reuse_server = bool(not gguf_bare and not fit_only and not args.no_suite)
+    phases += ["depth", "memory"]
+    if reuse_server:
+        phases += ["suite", "stop-server"]
+    else:
+        phases.append("stop-server")
+        if not fit_only and not args.no_suite:
+            phases.append("suite")
     phases += ["summarise", "post-hook"]
     slug_src = f"{engine}-{os.path.basename(model)}".lower()
     slug = re.sub(r"[^a-z0-9]+", "-", slug_src).strip("-")
@@ -1380,7 +1387,8 @@ def build_plan(argv: list[str]) -> dict:
         "engine": engine,
         "engine_cli": args.engine or engine,
         "model": model,
-        "gguf": bool(gguf and engine == "llama.cpp" and not ephemeral),
+        "gguf": gguf_bare,
+        "reuse_server": reuse_server,
         "profile": profile_name,
         "profiles_file": None if ephemeral else (args.profiles_file or row_file),
         "ctx": ctx,
@@ -1795,6 +1803,276 @@ def status_show(job: str) -> dict:
     if current.get("state") != "lost":
         current = status_merge(job, {"state": "lost", "reason": "runner pid is gone"})
     return current
+
+
+_SUITE_STAGE_LINE_RE = re.compile(r"^stage ([^:\s]+):\s*(.*)$")
+_SUITE_PASS_LOG_RE = re.compile(r"^suite-pass-([0-9]+)\.log$")
+
+
+def _read_safe_text(path: str, *, check_parent: bool = False) -> str | None:
+    """Read a regular non-symlink file, returning None on any link or error."""
+    if not path or os.path.islink(path):
+        return None
+    if check_parent:
+        parent = os.path.dirname(os.path.abspath(path))
+        if os.path.islink(parent):
+            return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
+def _read_safe_json(path: str, *, check_parent: bool = False) -> dict | None:
+    text = _read_safe_text(path, check_parent=check_parent)
+    if text is None:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _parse_iso_utc(stamp) -> float | None:
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        parsed = time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return float(calendar.timegm(parsed))
+
+
+def _format_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "unknown"
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h{minutes:02d}m{secs:02d}s"
+    if minutes > 0:
+        return f"{minutes}m{secs:02d}s"
+    return f"{secs}s"
+
+
+def _read_mem_available_gib() -> str:
+    text = _read_safe_text("/proc/meminfo")
+    if text is None:
+        return "unavailable"
+    for line in text.splitlines():
+        if line.startswith("MemAvailable:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                try:
+                    kb = int(parts[1])
+                except ValueError:
+                    return "unavailable"
+                return f"{kb / (1024.0 * 1024.0):.2f} GiB"
+    return "unavailable"
+
+
+def _suite_progress(job: str, plan: dict | None) -> tuple[int, int, int, bool]:
+    """Return (completed, passed, total, has_artifacts) without mutating files."""
+    phases_dir = os.path.join(job, "phases")
+    evidence_dir = os.path.join(job, "evidence")
+    seen: dict[str, bool] = {}
+    has_artifacts = False
+
+    if not os.path.islink(phases_dir) and os.path.isdir(phases_dir):
+        logs: list[tuple[int, str]] = []
+        try:
+            entries = os.listdir(phases_dir)
+        except OSError:
+            entries = []
+        for entry in entries:
+            match = _SUITE_PASS_LOG_RE.match(entry)
+            if match:
+                logs.append((int(match.group(1)), os.path.join(phases_dir, entry)))
+        if logs:
+            has_artifacts = True
+        for _pass_no, log_path in sorted(logs):
+            text = _read_safe_text(log_path)
+            if text is None:
+                continue
+            for line in text.splitlines():
+                m = _SUITE_STAGE_LINE_RE.match(line)
+                if not m:
+                    continue
+                stage_id, rest = m.group(1), m.group(2)
+                seen[stage_id] = bool(re.search(r"\bworking=true\b", rest))
+
+    suite_data = None
+    if not os.path.islink(evidence_dir) and os.path.isdir(evidence_dir):
+        suite_path = os.path.join(evidence_dir, "suite.json")
+        if os.path.lexists(suite_path):
+            has_artifacts = True
+        suite_data = _read_safe_json(suite_path)
+
+    if not seen and isinstance(suite_data, dict):
+        stages_list = suite_data.get("stages")
+        if isinstance(stages_list, list):
+            for idx, item in enumerate(stages_list):
+                if not isinstance(item, dict):
+                    continue
+                key = str(item.get("id") or f"#{idx}")
+                seen[key] = item.get("working") is True
+
+    planned_stages = plan.get("stages") if isinstance(plan, dict) else None
+    total = len(planned_stages) if isinstance(planned_stages, list) and len(planned_stages) > 0 else 7
+    completed = len(seen)
+    passed = sum(1 for ok in seen.values() if ok)
+    return completed, passed, total, has_artifacts
+
+
+def _extract_strata_log(data: dict | None, keys: tuple[str, ...]) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    for key in keys:
+        val = data.get(key)
+        if not isinstance(val, str) or not val.strip():
+            continue
+        candidate = val.strip()
+        if key in ("log_dir", "run"):
+            candidate = os.path.join(candidate, "engine.log")
+        if os.path.islink(candidate):
+            continue
+        return candidate
+    return None
+
+
+def _status_engine_log(job: str, state: str, engine: str | None) -> str:
+    if state == "running" and engine == "strata":
+        data_root = os.environ.get("A770B_DATA", "")
+        if data_root and not os.path.islink(data_root):
+            logs_dir = os.path.join(data_root, "logs")
+            if not os.path.islink(logs_dir) and os.path.isdir(logs_dir):
+                managed = _read_safe_json(os.path.join(logs_dir, "strata-managed.json"), check_parent=True)
+                found = _extract_strata_log(managed, ("engine_log", "log_dir", "run"))
+                if found:
+                    return found
+                pointer_text = _read_safe_text(os.path.join(logs_dir, "serve-evidence.path"), check_parent=True)
+                if pointer_text:
+                    target = pointer_text.splitlines()[0].strip()
+                    if target and not os.path.islink(target):
+                        target_doc = _read_safe_json(target, check_parent=True)
+                        found = _extract_strata_log(target_doc, ("log_path", "engine_log", "log_dir"))
+                        if found:
+                            return found
+    phases_dir = os.path.join(job, "phases")
+    if not os.path.islink(phases_dir) and os.path.isdir(phases_dir):
+        for name in ("engine.log", "serve.log"):
+            candidate = os.path.join(phases_dir, name)
+            if not os.path.islink(candidate) and os.path.isfile(candidate):
+                return candidate
+    return "none"
+
+
+def status_human(job: str) -> str:
+    """Format a concise human-readable status summary without mutating files."""
+    current = status_show(job)
+    plan = _read_safe_json(os.path.join(job, "plan.json"), check_parent=True)
+    job_doc = _read_safe_json(os.path.join(job, "job.json"), check_parent=True)
+
+    job_id = os.path.basename(job.rstrip("/")) or str((job_doc or {}).get("job_id") or "")
+    state = str(current.get("state") or "unknown")
+    reason = current.get("reason")
+    reason_suffix = f", reason: {reason}" if reason else ""
+    lines = [f"job: {job_id} ({state}{reason_suffix})"]
+
+    engine = None
+    if isinstance(plan, dict):
+        engine = plan.get("engine") if isinstance(plan.get("engine"), str) else None
+        model = plan.get("model") if isinstance(plan.get("model"), str) else None
+        ctx = plan.get("ctx")
+        if engine and model and ctx is not None:
+            target = f"target: {engine} · {model} · ctx {ctx}"
+            profile = plan.get("profile")
+            if isinstance(profile, str) and profile:
+                target += f" · profile {profile}"
+            lines.append(target)
+
+    phases_list = plan.get("phases") if isinstance(plan, dict) and isinstance(plan.get("phases"), list) else []
+    phase = str(current.get("phase") or "unknown")
+    phase_index = f" ({phases_list.index(phase) + 1}/{len(phases_list)})" if phase in phases_list else ""
+    now_epoch = time.time()
+    started_epoch = _parse_iso_utc(current.get("started"))
+    if state in ("finished", "failed", "stopped", "lost"):
+        ended_epoch = _parse_iso_utc(current.get("updated"))
+    elif state in ("queued", "running"):
+        ended_epoch = now_epoch
+    else:
+        ended_epoch = None
+    elapsed_s = (ended_epoch - started_epoch) if (started_epoch is not None and ended_epoch is not None) else None
+    lines.append(f"phase: {phase}{phase_index} · elapsed {_format_duration(elapsed_s)}")
+
+    if "suite" in phases_list:
+        completed, passed, total, has_artifacts = _suite_progress(job, plan)
+        if has_artifacts or phase == "suite":
+            suite_line = f"suite: {completed}/{total} stages completed"
+            if completed > 0 or passed > 0:
+                suite_line += f" ({passed} passed)"
+            if state == "running" and phase == "suite":
+                stage_start_text = _read_safe_text(os.path.join(job, "stage-start"), check_parent=True)
+                if stage_start_text:
+                    raw_epoch = stage_start_text.strip()
+                    if re.fullmatch(r"[0-9]+", raw_epoch):
+                        suite_line += f" · suite elapsed {_format_duration(now_epoch - int(raw_epoch))}"
+            lines.append(suite_line)
+
+    lines.append(f"engine log: {_status_engine_log(job, state, engine)}")
+
+    evidence_dir = os.path.join(job, "evidence")
+    serve_data = None
+    if not os.path.islink(evidence_dir) and os.path.isdir(evidence_dir):
+        serve_data = _read_safe_json(os.path.join(evidence_dir, "serve.json"))
+    vram_after = serve_data.get("vram_after_load") if isinstance(serve_data, dict) else None
+    vram_cap = serve_data.get("vram_cap") if isinstance(serve_data, dict) else None
+    after_ok = isinstance(vram_after, (int, float)) and not isinstance(vram_after, bool)
+    cap_ok = isinstance(vram_cap, (int, float)) and not isinstance(vram_cap, bool)
+    if after_ok and cap_ok:
+        vram_text = f"{float(vram_after):.2f}/{float(vram_cap):.2f} GiB"
+    elif after_ok:
+        vram_text = f"{float(vram_after):.2f} GiB"
+    else:
+        vram_text = "not recorded"
+    lines.append(f"memory: VRAM {vram_text} · MemAvailable {_read_mem_available_gib()}")
+
+    floor_text = _read_safe_text(os.path.join(job, "strata-floor.json"), check_parent=True)
+    floor_nonempty = bool(floor_text and floor_text.strip())
+    trips = current.get("trips") if isinstance(current.get("trips"), list) else []
+    if floor_nonempty:
+        trips_text = "strata_floor_stop"
+    elif not trips:
+        trips_text = "none"
+    else:
+        latest = trips[-1] if isinstance(trips[-1], dict) else {}
+        rule = str(latest.get("rule") or "unknown")
+        if rule == "strata_floor_stop":
+            trips_text = "strata_floor_stop"
+        else:
+            raw_line = " ".join(str(latest.get("line") or "").split())
+            if len(raw_line) > 120:
+                raw_line = raw_line[:120]
+            trips_text = f"{len(trips)} ({rule}: {raw_line})" if raw_line else f"{len(trips)} ({rule})"
+    lines.append(f"trips: {trips_text}")
+    return "\n".join(lines) + "\n"
 
 
 def job_dir(data_root: str, job_id: str) -> str:
@@ -4884,7 +5162,7 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
         print(
-            "usage: qualify_lib.py plan|flags|status-merge|status-show|init-job|"
+            "usage: qualify_lib.py plan|flags|status-merge|status-show|status-human|init-job|"
             "summarise|export|preflight|confirm|identity|forward-env|job-dir|pick|"
             "apply-phase|assemble|set-image",
             file=sys.stderr,
@@ -4909,6 +5187,10 @@ def main(argv: list[str] | None = None) -> int:
             job = rest[rest.index("--job") + 1]
             json.dump(status_show(job), sys.stdout, indent=2)
             sys.stdout.write("\n")
+            return 0
+        if cmd == "status-human":
+            job = rest[rest.index("--job") + 1]
+            sys.stdout.write(status_human(job))
             return 0
         if cmd == "init-job":
             job = rest[rest.index("--job") + 1]

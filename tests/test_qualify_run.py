@@ -821,11 +821,11 @@ def test_i2_lost_when_runner_dies_and_finished_is_not_edited(box, tmp_path):
     proc.wait(timeout=10)
     for child in left:
         _stop_tree(child)
-    shown = _run(box, ["status", job.name])
+    shown = _run(box, ["status", "--json", job.name])
     assert shown.returncode == 0
     assert json.loads(shown.stdout)["state"] == "lost"
     first = (job / "status.json").read_bytes()
-    again = _run(box, ["status", job.name])
+    again = _run(box, ["status", "--json", job.name])
     assert again.returncode == 0
     assert (job / "status.json").read_bytes() == first
     # A finished job is not rewritten.
@@ -837,7 +837,10 @@ def test_i2_lost_when_runner_dies_and_finished_is_not_edited(box, tmp_path):
     assert done.returncode == 0, done.stderr
     finished = _one(box)
     blob = (finished / "status.json").read_bytes()
-    assert _run(box, ["status", finished.name]).returncode == 0
+    human = _run(box, ["status", finished.name])
+    assert human.returncode == 0
+    assert f"job: {finished.name} (finished)" in human.stdout
+    assert "phase:" in human.stdout
     assert (finished / "status.json").read_bytes() == blob
 
 
@@ -1593,7 +1596,33 @@ def test_candidate_end_to_end_writes_ephemeral_profiles(box, tmp_path):
     assert "e2e-cand" in doc["profiles"]
     assert doc["profiles"]["e2e-cand"]["engine"] == "sglang"
     assert doc["profiles"]["e2e-cand"]["instrument"] == "seat: candidate"
-    suite_line = next(
-        line for line in (job / "evidence" / "argv.log").read_text().splitlines() if line.startswith("profiles-file:")
-    )
+    argv_lines = (job / "evidence" / "argv.log").read_text().splitlines()
+    suite_line = next(line for line in argv_lines if line.startswith("profiles-file:"))
     assert str(ephem) in suite_line
+    suite_idx = next(i for i, line in enumerate(argv_lines) if line.startswith("suite:"))
+    stop_idx = next(i for i, line in enumerate(argv_lines) if line.startswith("stop:"))
+    assert suite_idx < stop_idx, argv_lines
+
+
+def test_warm_reuse_bare_gguf_stops_before_suite_and_status_flags(box):
+    done = _run(box, ["start", "--foreground", *_gguf(box)])
+    assert done.returncode == 0, done.stderr
+    job = _one(box)
+    argv_lines = (job / "evidence" / "argv.log").read_text().splitlines()
+    stop_idx = next(i for i, line in enumerate(argv_lines) if line.startswith("stop:"))
+    suite_idx = next(i for i, line in enumerate(argv_lines) if line.startswith("suite:"))
+    assert stop_idx < suite_idx, argv_lines
+
+    j_before = _run(box, ["status", "--json", job.name])
+    j_after = _run(box, ["status", job.name, "--json"])
+    assert j_before.returncode == 0 and j_after.returncode == 0
+    assert json.loads(j_before.stdout)["state"] == "finished"
+    assert json.loads(j_after.stdout)["state"] == "finished"
+
+    bad = _run(box, ["status", "--bogus", job.name])
+    assert bad.returncode == 2
+    assert "unknown qualify option --bogus" in bad.stderr
+
+    extra = _run(box, ["status", job.name, "other-job"])
+    assert extra.returncode == 2
+    assert "unknown qualify option other-job" in extra.stderr

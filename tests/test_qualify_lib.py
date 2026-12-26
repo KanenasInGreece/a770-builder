@@ -2863,3 +2863,186 @@ def test_round3_llamacpp_kv_split_extra_engines_stop_and_list_quotes(kit_env, tm
         }))
         with pytest.raises(ql.QualifyError, match="could not parse"):
             ql.build_plan(["--candidate", str(bad_quote)])
+
+
+def test_reuse_server_plan_order(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+
+    # 1. Registry profile reuses server (suite before stop-server).
+    reg_file = ql._registry_files(None)[0]
+    reg_doc = json.loads(open(reg_file, encoding="utf-8").read())
+    prof_name, prof_row = next(iter(reg_doc["profiles"].items()))
+    reg_plan = ql.build_plan(["--engine", prof_row["engine"], "--model", prof_name])
+    assert reg_plan["reuse_server"] is True
+    assert reg_plan["phases"].index("suite") < reg_plan["phases"].index("stop-server")
+
+    # 2. --profiles-file reuses server.
+    ext_reg = tmp_path / "ext-profiles.json"
+    ext_reg.write_text(json.dumps(reg_doc))
+    pf_plan = ql.build_plan([
+        "--engine", prof_row["engine"],
+        "--model", prof_name,
+        "--profiles-file", str(ext_reg),
+    ])
+    assert pf_plan["reuse_server"] is True
+    assert pf_plan["phases"].index("suite") < pf_plan["phases"].index("stop-server")
+
+    # 3. Candidate manifest (llama.cpp) reuses server.
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+    (models / "cand.gguf").write_bytes(b"GGUF")
+    lc_cand = tmp_path / "lc-cand.json"
+    lc_cand.write_text(json.dumps({
+        "engine": "llama.cpp",
+        "model": "cand.gguf",
+        "ctx": 32768,
+        "backend": "vulkan",
+        "eval_tokenizer": str(tok_dir),
+    }))
+    cand_plan = ql.build_plan(["--candidate", str(lc_cand)])
+    assert cand_plan["gguf"] is False
+    assert cand_plan["reuse_server"] is True
+    assert cand_plan["phases"].index("suite") < cand_plan["phases"].index("stop-server")
+
+    # 4. Direct .strata.json config reuses server.
+    strata_cfg = models / "demo.strata.json"
+    strata_cfg.write_text(json.dumps({"model": "demo", "eval_tokenizer": str(tok_dir), "args": ["--kv", "int8"]}))
+    strata_plan = ql.build_plan(["--engine", "strata", "--model", "demo.strata.json", "--ctx", "32768"])
+    assert strata_plan["reuse_server"] is True
+    assert strata_plan["phases"].index("suite") < strata_plan["phases"].index("stop-server")
+
+    # 5. Bare GGUF stops before suite.
+    bare_plan = ql.build_plan(_gguf_args(["--ctx", "32768"]))
+    assert bare_plan["gguf"] is True
+    assert bare_plan["reuse_server"] is False
+    assert bare_plan["phases"].index("stop-server") < bare_plan["phases"].index("suite")
+
+    # 6. --fit-only and --no-suite disable reuse and omit suite.
+    for flag in ("--fit-only", "--no-suite"):
+        bare_skip = ql.build_plan(_gguf_args(["--ctx", "32768", flag]))
+        assert bare_skip["reuse_server"] is False
+        assert "suite" not in bare_skip["phases"]
+        cand_skip = ql.build_plan(["--candidate", str(lc_cand), flag])
+        assert cand_skip["reuse_server"] is False
+        assert "suite" not in cand_skip["phases"]
+
+
+def test_status_human_formatting_and_symlink_safety(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    logs = data / "logs"
+    logs.mkdir(parents=True)
+    monkeypatch.setenv("A770B_DATA", str(data))
+
+    job = data / "qualify" / "20261226T120000Z-strata-demo"
+    (job / "phases").mkdir(parents=True)
+    (job / "evidence").mkdir(parents=True)
+    phases = ["preflight", "serve", "memory", "suite", "stop-server", "summarise"]
+    (job / "plan.json").write_text(json.dumps({
+        "engine": "strata",
+        "model": "demo.strata.json",
+        "ctx": 122880,
+        "profile": "demo-profile",
+        "phases": phases,
+        "stages": ["s1", "s2", "s3"],
+    }))
+    (job / "job.json").write_text(json.dumps({"job_id": job.name}))
+    now_s = int(time.time())
+    started_s = now_s - 2143  # 35m43s
+    (job / "stage-start").write_text(str(now_s - 42) + "\n")
+    (job / "phases" / "suite-pass-1.log").write_text(
+        "stage s1: working=false outcome=fail\n"
+        "stage s1: working=true outcome=pass\n"
+        "stage s2: working=false outcome=fail\n"
+    )
+    (job / "evidence" / "serve.json").write_text(json.dumps({
+        "vram_after_load": 22.47,
+        "vram_cap": 28.8,
+    }))
+    strata_log = logs / "strata-abc" / "engine.log"
+    strata_log.parent.mkdir()
+    strata_log.write_text("started\n")
+    (logs / "strata-managed.json").write_text(json.dumps({"engine_log": str(strata_log)}))
+
+    (job / "status.json").write_text(json.dumps({
+        "state": "running",
+        "phase": "suite",
+        "pid": os.getpid(),
+        "pid_starttime": ql.proc_starttime(os.getpid()),
+        "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started_s)),
+        "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_s)),
+        "trips": [],
+    }))
+
+    text = ql.status_human(str(job))
+    assert f"job: {job.name} (running)" in text
+    assert "target: strata · demo.strata.json · ctx 122880 · profile demo-profile" in text
+    assert "phase: suite (4/6) · elapsed " in text
+    assert "suite: 2/3 stages completed (1 passed) · suite elapsed " in text
+    assert f"engine log: {strata_log}" in text
+    assert "memory: VRAM 22.47/28.80 GiB · MemAvailable " in text
+    assert "trips: none" in text
+
+    # Symlink refusal on plan.json, suite-pass-1.log, and strata-managed.json.
+    secret = tmp_path / "secret.json"
+    secret.write_text(json.dumps({
+        "engine": "secret-engine",
+        "model": "secret-model",
+        "ctx": 99999,
+        "phases": ["suite"],
+        "engine_log": "/tmp/secret-engine.log",
+    }))
+    (job / "plan.json").unlink()
+    (job / "plan.json").symlink_to(secret)
+    (job / "phases" / "suite-pass-1.log").unlink()
+    (job / "phases" / "suite-pass-1.log").symlink_to(secret)
+    (logs / "strata-managed.json").unlink()
+    (logs / "strata-managed.json").symlink_to(secret)
+    (job / "phases" / "serve.log").write_text("serve log\n")
+    safe_text = ql.status_human(str(job))
+    assert "secret-engine" not in safe_text
+    assert "secret-model" not in safe_text
+    assert "/tmp/secret-engine.log" not in safe_text
+
+    # Finished job: byte-identical status.json, suite.json fallback, serve-evidence.path,
+    # truncated trip, and strata_floor_stop.
+    done = data / "qualify" / "20261226T100000Z-llama-done"
+    (done / "phases").mkdir(parents=True)
+    (done / "evidence").mkdir(parents=True)
+    (done / "plan.json").write_text(json.dumps({
+        "engine": "llama.cpp",
+        "model": "demo.gguf",
+        "ctx": 32768,
+        "phases": ["preflight", "serve", "suite", "stop-server"],
+        "stages": [],
+    }))
+    (done / "evidence" / "suite.json").write_text(json.dumps({
+        "stages": [{"id": "s1", "working": True}, {"id": "s2", "working": False}],
+    }))
+    long_line = "x" * 200
+    status_bytes = (json.dumps({
+        "state": "finished",
+        "phase": "stop-server",
+        "started": "2026-12-26T10:00:00Z",
+        "updated": "2026-12-26T11:02:15Z",
+        "trips": [{"rule": "repeat-prose", "line": long_line}],
+    }, indent=2) + "\n").encode("utf-8")
+    (done / "status.json").write_bytes(status_bytes)
+    mtime_before = (done / "status.json").stat().st_mtime_ns
+    done_text = ql.status_human(str(done))
+    assert (done / "status.json").read_bytes() == status_bytes
+    assert (done / "status.json").stat().st_mtime_ns == mtime_before
+    assert "job: " + done.name + " (finished)" in done_text
+    assert "phase: stop-server (4/4) · elapsed 1h02m15s" in done_text
+    assert "suite: 2/7 stages completed (1 passed)" in done_text
+    assert f"trips: 1 (repeat-prose: {'x' * 120})" in done_text
+    assert "x" * 121 not in done_text
+
+    (done / "strata-floor.json").write_text('{"reason":"floor"}\n')
+    floor_text = ql.status_human(str(done))
+    assert "trips: strata_floor_stop" in floor_text
