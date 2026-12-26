@@ -2036,7 +2036,11 @@ def _status_engine_log(
 
 
 def status_human(job: str) -> str:
-    """Format a concise human-readable status summary without mutating files."""
+    """Format a concise human-readable status summary.
+
+    Delegates to status_show, which may mark a dead runner lost; finished jobs
+    and live runners are never modified.
+    """
     job_doc = _read_safe_json(os.path.join(job, "job.json"), check_parent=True)
     job_id = os.path.basename(job.rstrip("/")) or str((job_doc or {}).get("job_id") or "")
     status_path = os.path.join(job, "status.json")
