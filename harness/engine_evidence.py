@@ -994,6 +994,327 @@ def _attach_common_log_evidence(data: dict, args, notes: list[str]) -> None:
                 notes.append(f"cannot hash model weights {args.model}: {exc}")
 
 
+_STRATA_ASSET_FLAGS = {
+    "--model",
+    "--native",
+    "--native-dense-gguf",
+    "--ple-gguf",
+    "--draft-model",
+    "--mtp-draft-vocab",
+    "--mtp",
+}
+
+
+def _hashes_cover_artifact(weight_hashes: object, artifact_files: list[dict]) -> bool:
+    """True when weight_hashes is non-empty and covers every entry in artifact_files."""
+    if not isinstance(weight_hashes, list) or not weight_hashes:
+        return False
+    if not artifact_files:
+        return False
+    observed: list[tuple[set[str], int, str]] = []
+    for entry in weight_hashes:
+        if not isinstance(entry, dict):
+            continue
+        wh_path = entry.get("path")
+        wh_bytes = entry.get("bytes")
+        wh_sha = entry.get("sha256")
+        if (
+            isinstance(wh_path, str)
+            and wh_path
+            and isinstance(wh_bytes, int)
+            and not isinstance(wh_bytes, bool)
+            and isinstance(wh_sha, str)
+            and wh_sha
+        ):
+            observed.append(({wh_path, os.path.basename(wh_path)}, wh_bytes, wh_sha))
+    if not observed:
+        return False
+    for f in artifact_files:
+        if not isinstance(f, dict):
+            return False
+        f_path = f.get("path")
+        f_local = f.get("local_path")
+        f_bytes = f.get("bytes")
+        f_sha = f.get("sha256")
+        if (
+            not isinstance(f_path, str)
+            or not f_path
+            or not isinstance(f_bytes, int)
+            or isinstance(f_bytes, bool)
+            or not isinstance(f_sha, str)
+            or not f_sha
+        ):
+            return False
+        names = {f_path, os.path.basename(f_path)}
+        if isinstance(f_local, str) and f_local:
+            names.add(f_local)
+            names.add(os.path.basename(f_local))
+        if not any(
+            obs_bytes == f_bytes and obs_sha == f_sha and bool(names & obs_names)
+            for obs_names, obs_bytes, obs_sha in observed
+        ):
+            return False
+    return True
+
+
+def _resolve_under_roots(rel: str, roots: list[tuple[str, str]]) -> Optional[tuple[str, str]]:
+    """Resolve a relative path inside configured model roots without escaping."""
+    if not isinstance(rel, str):
+        return None
+    cleaned = rel.strip()
+    if not cleaned or os.path.isabs(cleaned):
+        return None
+    parts = Path(cleaned).parts
+    if not parts or ".." in parts:
+        return None
+    for raw_root, root_real in roots:
+        joined = os.path.join(raw_root, cleaned)
+        if not os.path.exists(joined):
+            continue
+        real_p = os.path.realpath(joined)
+        if not _model_inside(root_real, real_p):
+            continue
+        if os.path.isfile(real_p):
+            return real_p, cleaned
+    return None
+
+
+def _model_inside(root_real: str, candidate_real: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.abspath(root_real), os.path.abspath(candidate_real)]) == os.path.abspath(root_real)
+    except ValueError:
+        return False
+
+
+def _configured_model_roots() -> list[tuple[str, str]]:
+    import model_resolve
+
+    return [
+        (raw, root_real)
+        for _idx, _kind, raw, root_real in model_resolve.iter_roots(
+            os.environ.get("A770B_MODELS"),
+            os.environ.get("A770B_MODEL_STORE"),
+        )
+        if root_real
+    ]
+
+
+def _collect_strata_assets(model_cfg_path: Path, roots: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Collect (realpath, display_path) regular files referenced by a .strata.json config."""
+    try:
+        doc = json.loads(model_cfg_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(doc, dict):
+        return []
+    found: list[tuple[str, str]] = []
+
+    def _add_file(cand_path: str, prefer_display: Optional[str] = None) -> None:
+        if not cand_path or not isinstance(cand_path, str):
+            return
+        resolved_cand = cand_path if os.path.isabs(cand_path) else os.path.join(model_cfg_path.parent, cand_path)
+        try:
+            real_p = os.path.realpath(resolved_cand)
+        except OSError:
+            return
+        if not os.path.isfile(real_p):
+            return
+        matching_root = next(
+            (root_real for _raw, root_real in roots if _model_inside(root_real, real_p)),
+            None,
+        )
+        if matching_root is None:
+            return
+        display = prefer_display or Path(real_p).relative_to(matching_root).as_posix()
+        found.append((real_p, display))
+
+    def _add_dir_files(dir_path: str, only_strata: bool = False) -> None:
+        if not dir_path or not isinstance(dir_path, str):
+            return
+        resolved_dir = dir_path if os.path.isabs(dir_path) else os.path.join(model_cfg_path.parent, dir_path)
+        if not os.path.isdir(resolved_dir):
+            return
+        real_dir = os.path.realpath(resolved_dir)
+        in_root = any(_model_inside(root_real, real_dir) for _raw, root_real in roots)
+        if not in_root:
+            return
+        try:
+            names = sorted(os.listdir(real_dir))
+        except OSError:
+            return
+        for name in names:
+            if name.startswith("."):
+                continue
+            if only_strata and not name.lower().endswith(".strata"):
+                continue
+            full = os.path.join(real_dir, name)
+            real_f = os.path.realpath(full)
+            if os.path.isfile(real_f) and any(_model_inside(root_real, real_f) for _raw, root_real in roots):
+                _add_file(real_f)
+
+    args = doc.get("args")
+    ple_parents: list[str] = []
+    if isinstance(args, list):
+        from strata_managed import split_joined_args
+
+        split = split_joined_args(args)
+        i = 0
+        while i < len(split):
+            item = split[i]
+            if not isinstance(item, str):
+                i += 1
+                continue
+            flag, equal, inline = item.partition("=")
+            if flag not in _STRATA_ASSET_FLAGS:
+                i += 1
+                continue
+            if equal:
+                value = inline
+                i += 1
+            elif i + 1 < len(split) and isinstance(split[i + 1], str):
+                value = split[i + 1]
+                i += 2
+            else:
+                i += 1
+                continue
+            if not value:
+                continue
+            if flag == "--mtp":
+                mtp_path = value if os.path.isabs(value) else os.path.join(model_cfg_path.parent, value)
+                if os.path.isdir(mtp_path):
+                    _add_file(os.path.join(mtp_path, "draft_vocab.bin"))
+                else:
+                    _add_file(value)
+            else:
+                _add_file(value)
+            if flag == "--ple-gguf":
+                ple_base = value if os.path.isabs(value) else os.path.join(model_cfg_path.parent, value)
+                ple_parents.append(os.path.dirname(os.path.abspath(ple_base)))
+
+    eval_tok = doc.get("eval_tokenizer")
+    if isinstance(eval_tok, str) and eval_tok.strip():
+        et_raw = eval_tok.strip()
+        et_path = et_raw if os.path.isabs(et_raw) else os.path.join(model_cfg_path.parent, et_raw)
+        if os.path.isdir(et_path):
+            _add_file(os.path.join(et_path, "tokenizer.json"))
+        elif os.path.isfile(et_path):
+            _add_file(et_path)
+
+    for parent in ple_parents:
+        _add_dir_files(os.path.join(parent, "tokenizer"), only_strata=False)
+        _add_dir_files(parent, only_strata=True)
+
+    return found
+
+
+def attach_weights(
+    evidence_path: Path,
+    plan_path: Path,
+    model_arg: Optional[str] = None,
+    cache_path: Optional[Path] = None,
+) -> int:
+    """Attach weight_hashes to an existing evidence JSON without mutating any source target."""
+    if not evidence_path.is_file() or evidence_path.is_symlink():
+        return 0
+    try:
+        data = json.loads(evidence_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return 0
+    if not isinstance(data, dict):
+        return 0
+
+    plan: dict = {}
+    if plan_path.is_file() and not plan_path.is_symlink():
+        try:
+            loaded_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_plan, dict):
+                plan = loaded_plan
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            plan = {}
+
+    rf = plan.get("row_fields") if isinstance(plan.get("row_fields"), dict) else {}
+    artifact = rf.get("artifact") if isinstance(rf.get("artifact"), dict) else {}
+    artifact_files = artifact.get("files") if isinstance(artifact.get("files"), list) else []
+
+    if _hashes_cover_artifact(data.get("weight_hashes"), artifact_files):
+        return 0
+
+    roots = _configured_model_roots()
+    targets: dict[str, str] = {}
+
+    # 1. Strata config referenced assets
+    if model_arg and model_arg.lower().endswith(".strata.json"):
+        cfg_p = Path(model_arg)
+        if (
+            cfg_p.is_file()
+            and not cfg_p.is_symlink()
+            and any(_model_inside(root_real, os.path.realpath(cfg_p)) for _raw, root_real in roots)
+        ):
+            for real_p, display_p in _collect_strata_assets(cfg_p, roots):
+                targets.setdefault(real_p, display_p)
+
+    # 2. plan.row_fields.artifact.files (overwrites display name with local_path/path for exact match)
+    for f in artifact_files:
+        if not isinstance(f, dict):
+            continue
+        f_local = f.get("local_path")
+        f_path = f.get("path")
+        resolved = None
+        if isinstance(f_local, str) and f_local.strip():
+            resolved = _resolve_under_roots(f_local, roots)
+        if resolved is None and isinstance(f_path, str) and f_path.strip():
+            resolved = _resolve_under_roots(f_path, roots)
+        if resolved is not None:
+            real_p, display_p = resolved
+            targets[real_p] = display_p
+
+    if not targets:
+        return 0
+
+    notes: list[str] = []
+    existing = data.get("weight_hashes") if isinstance(data.get("weight_hashes"), list) else []
+    merged: list[dict] = []
+    seen: set[tuple[str, int, str]] = set()
+    for entry in existing:
+        if not isinstance(entry, dict):
+            continue
+        eb = entry.get("bytes")
+        if isinstance(eb, bool) or not isinstance(eb, int):
+            continue
+        key = (str(entry.get("path") or ""), eb, str(entry.get("sha256") or ""))
+        if key not in seen:
+            seen.add(key)
+            merged.append(entry)
+
+    for real_p in sorted(targets):
+        display_p = targets[real_p]
+        try:
+            hashed = model_weight_hashes(Path(real_p), cache_path, notes=notes)
+        except OSError as exc:
+            notes.append(f"cannot hash asset {real_p}: {exc}")
+            continue
+        for item in hashed:
+            entry = {
+                "path": display_p,
+                "bytes": item["bytes"],
+                "sha256": item["sha256"],
+            }
+            key = (entry["path"], entry["bytes"], entry["sha256"])
+            if key not in seen:
+                seen.add(key)
+                merged.append(entry)
+
+    if merged:
+        data["weight_hashes"] = merged
+    if notes:
+        existing_notes = data.get("notes") if isinstance(data.get("notes"), list) else []
+        data["notes"] = list(existing_notes) + notes
+    if evidence_path.is_symlink():
+        return 0
+    _atomic_write_text(evidence_path, json.dumps(data, indent=2) + "\n")
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Extract engine evidence and diff Prometheus counters.")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1013,7 +1334,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     diff_parser.add_argument("after", help="Path to AFTER.prom")
     diff_parser.add_argument("--out", default=None, help="Output file path (default stdout)")
 
+    attach_parser = subparsers.add_parser(
+        "attach-weights",
+        help="Attach weight hashes for Strata configs and artifact.files onto an existing evidence file.",
+    )
+    attach_parser.add_argument("--evidence", required=True, help="Path to job evidence JSON file")
+    attach_parser.add_argument("--plan", required=True, help="Path to job plan.json")
+    attach_parser.add_argument("--model", default=None, help="Resolved model path (optional)")
+    attach_parser.add_argument("--hash-cache", default=None, help="JSON cache path for model weight hashes")
+
     args = parser.parse_args(argv)
+
+    if args.command == "attach-weights":
+        cache_p = Path(args.hash_cache) if args.hash_cache else None
+        return attach_weights(Path(args.evidence), Path(args.plan), args.model, cache_p)
 
     if args.command == "log" and args.engine == "sglang":
         # This log is not a llama.cpp or vllm counter source; do not invent tok/s from it.

@@ -703,3 +703,142 @@ def test_model_weight_hashes_symlinked_subdir_cycles_and_unreadable_subdir(tmp_p
     if os.geteuid() != 0:
         assert "unreadable/hidden.safetensors" not in paths
         assert any("cannot scan model directory" in n for n in notes)
+
+
+def test_attach_weights_hashes_strata_assets_and_artifact_files(tmp_path, monkeypatch):
+    import hashlib
+    from engine_evidence import attach_weights, main as ev_main
+
+    models = tmp_path / "models"
+    pack = models / "Demo-Pack"
+    tok = pack / "tokenizer"
+    tok.mkdir(parents=True)
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    monkeypatch.delenv("A770B_MODEL_STORE", raising=False)
+
+    ple = pack / "demo-ple.gguf"
+    ple_bytes = b"ple-content"
+    ple.write_bytes(ple_bytes)
+    strata_bin = pack / "demo.strata"
+    strata_bytes = b"strata-content"
+    strata_bin.write_bytes(strata_bytes)
+    tok_file = tok / "tokenizer.json"
+    tok_bytes = b'{"model":{"type":"BPE"}}'
+    tok_file.write_bytes(tok_bytes)
+
+    cfg = models / "demo.strata.json"
+    cfg.write_text(json.dumps({"args": ["--ple-gguf", str(ple)], "eval_tokenizer": str(tok)}), encoding="utf-8")
+
+    ev_path = tmp_path / "evidence.json"
+    ev_path.write_text(json.dumps({"engine": "strata"}), encoding="utf-8")
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(
+        json.dumps(
+            {
+                "row_fields": {
+                    "artifact": {
+                        "files": [
+                            {
+                                "path": "tokenizer/tokenizer.json",
+                                "local_path": "Demo-Pack/tokenizer/tokenizer.json",
+                                "bytes": len(tok_bytes),
+                                "sha256": hashlib.sha256(tok_bytes).hexdigest(),
+                            }
+                        ]
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cache = tmp_path / "hashes.json"
+    assert ev_main(
+        [
+            "attach-weights",
+            "--evidence",
+            str(ev_path),
+            "--plan",
+            str(plan_path),
+            "--model",
+            str(cfg),
+            "--hash-cache",
+            str(cache),
+        ]
+    ) == 0
+    doc = json.loads(ev_path.read_text(encoding="utf-8"))
+    by_path = {entry["path"]: entry for entry in doc["weight_hashes"]}
+    assert by_path["Demo-Pack/tokenizer/tokenizer.json"]["sha256"] == hashlib.sha256(tok_bytes).hexdigest()
+    assert by_path["Demo-Pack/demo-ple.gguf"]["bytes"] == len(ple_bytes)
+    assert by_path["Demo-Pack/demo.strata"]["bytes"] == len(strata_bytes)
+    assert cache.is_file()
+
+    # Running again when covered leaves the file untouched; symlinked evidence is ignored safely.
+    link = tmp_path / "link.json"
+    link.symlink_to(ev_path)
+    assert attach_weights(link, plan_path, str(cfg), cache) == 0
+
+
+def test_attach_weights_root_boundaries_relative_paths_empty_artifact_and_bool_dedup(tmp_path, monkeypatch):
+    import hashlib
+    from engine_evidence import attach_weights
+
+    models = tmp_path / "models"
+    pack = models / "RelPack"
+    pack.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    monkeypatch.delenv("A770B_MODEL_STORE", raising=False)
+
+    rel_ple = pack / "rel-ple.gguf"
+    rel_ple_bytes = b"relative-ple"
+    rel_ple.write_bytes(rel_ple_bytes)
+    mtp_dir = pack / "mtp-assets"
+    mtp_dir.mkdir()
+    mtp_vocab = mtp_dir / "draft_vocab.bin"
+    mtp_vocab_bytes = b"vocab-bytes"
+    mtp_vocab.write_bytes(mtp_vocab_bytes)
+    out_asset = outside / "escape.gguf"
+    out_asset.write_bytes(b"escape")
+
+    cfg = pack / "rel.strata.json"
+    cfg.write_text(
+        json.dumps({"args": ["--ple-gguf", "rel-ple.gguf", "--mtp", "mtp-assets", "--native", str(out_asset)]}),
+        encoding="utf-8",
+    )
+    # Empty artifact_files must still trigger Strata asset collection even if weight_hashes is non-empty.
+    plan_empty = tmp_path / "plan-empty.json"
+    plan_empty.write_text(json.dumps({"row_fields": {"artifact": {"files": []}}}), encoding="utf-8")
+    ev = tmp_path / "ev.json"
+    ev.write_text(
+        json.dumps(
+            {
+                "engine": "strata",
+                "weight_hashes": [
+                    {"path": "RelPack/rel-ple.gguf", "bytes": True, "sha256": hashlib.sha256(rel_ple_bytes).hexdigest()},
+                    {"path": "prior.bin", "bytes": 1, "sha256": "0" * 64},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache.json"
+    assert attach_weights(ev, plan_empty, str(cfg), cache) == 0
+    doc = json.loads(ev.read_text(encoding="utf-8"))
+    paths = [e["path"] for e in doc["weight_hashes"]]
+    assert "RelPack/rel-ple.gguf" in paths
+    assert "RelPack/mtp-assets/draft_vocab.bin" in paths
+    assert not any("escape.gguf" in p for p in paths)
+    # Bool bytes entry was dropped and replaced with the real integer byte count.
+    rel_entries = [e for e in doc["weight_hashes"] if e["path"] == "RelPack/rel-ple.gguf"]
+    assert len(rel_entries) == 1
+    assert type(rel_entries[0]["bytes"]) is int
+    assert rel_entries[0]["bytes"] == len(rel_ple_bytes)
+
+    # Symlinked .strata.json config must be skipped.
+    cfg_link = models / "linked.strata.json"
+    cfg_link.symlink_to(cfg)
+    ev2 = tmp_path / "ev2.json"
+    ev2.write_text(json.dumps({"engine": "strata"}), encoding="utf-8")
+    assert attach_weights(ev2, plan_empty, str(cfg_link), cache) == 0
+    assert "weight_hashes" not in json.loads(ev2.read_text(encoding="utf-8"))

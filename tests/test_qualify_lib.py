@@ -424,7 +424,7 @@ def test_i15_i16_and_verdict(kit_env, tmp_path):
     for item in result["checks"]:
         if item["result"] in ("pass", "fail"):
             assert item.get("evidence")
-        assert item["result"] in ("pass", "fail", "unknown")
+        assert item["result"] in ("pass", "fail", "unknown", "skipped")
 
 
 def test_i10_fields_stay_separate(kit_env, tmp_path):
@@ -2303,3 +2303,563 @@ def test_token_counts_child_script_prepares_tokenizers_1(monkeypatch):
     assert "else: loaded.padding = None" in script
     assert "if hasattr(loaded, 'compile') and not hasattr(loaded, 'encode'): loaded = loaded.compile()" in script
     assert seen["argv"][:4] == ["uv", "run", "--with", "tokenizers"]
+
+
+def _all_pass_collected(stats=None):
+    return {
+        "load_ok": True,
+        "vram_after_load": 4.0,
+        "vram_cap": 15.3,
+        "smoke": {"tool": True},
+        "window_resets": 0,
+        "depth_pass": True,
+        "suite": {
+            "completed": True,
+            "instrument": "SUITE-1@1",
+            "stages": [
+                {
+                    "id": "s1-frontend",
+                    "working": True,
+                    "wall_s": 10,
+                    "counts_toward_pass": True,
+                    "compaction_lines": 0,
+                    "requests": 4,
+                    "conformance_exit": 0,
+                }
+            ],
+            "references": {"attempts": 1, "passed": 1},
+        },
+        "hooks": {"pre_started": False},
+        "card_free": {"containers": 0, "vram_gib": 0.4, "idle_gib": 0.4},
+        "statistics": stats if stats is not None else _stats(),
+    }
+
+
+def _write_pass_receipt(job, engine="llama.cpp"):
+    receipt = pc.receipt(engine, {key: True for key in pc.TABLE[engine]["confirm"]})
+    pc.write_receipt(str(job / "evidence" / "profiling-start.json"), receipt)
+
+
+def test_dynamic_verdict_pass_and_needs_review(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    plan = ql.build_plan(_gguf_args(["--ctx", "32768"]))
+    (tmp_path / "pass-job").mkdir()
+    job = _job(tmp_path / "pass-job", plan)
+    _write_pass_receipt(job, "llama.cpp")
+    (job / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected()))
+    result = ql.summarise(str(job))
+    post = next(item for item in result["checks"] if item["name"] == "post-hook-ok")
+    assert post["result"] == "skipped"
+    assert post["reason"] == "not-run"
+    assert result["verdict"] == "pass", result["checks"]
+    report = (job / "report.md").read_text()
+    assert report.splitlines()[0] == "verdict: pass"
+    assert "Merging is a deliberate act. This runner does not add the profile." in report
+
+    # Flagged omissions stay needs-review.
+    for idx, flag in enumerate(("--fit-only", "--no-suite", "--skip-window")):
+        p = ql.build_plan(_gguf_args(["--ctx", "32768", flag]))
+        (tmp_path / f"flag-{idx}").mkdir()
+        j = _job(tmp_path / f"flag-{idx}", p)
+        _write_pass_receipt(j, "llama.cpp")
+        (j / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected()))
+        assert ql.summarise(str(j))["verdict"] == "needs-review"
+
+    # Missing statistic stays needs-review.
+    incomplete_stats = _stats()
+    incomplete_stats["useful_ctx"] = "unknown"
+    (tmp_path / "miss").mkdir()
+    j_miss = _job(tmp_path / "miss", plan)
+    _write_pass_receipt(j_miss, "llama.cpp")
+    (j_miss / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected(incomplete_stats)))
+    assert ql.summarise(str(j_miss))["verdict"] == "needs-review"
+
+    # Any failing check stays needs-review.
+    bad = _all_pass_collected()
+    bad["smoke"] = {"tool": False}
+    (tmp_path / "fail").mkdir()
+    j_fail = _job(tmp_path / "fail", plan)
+    _write_pass_receipt(j_fail, "llama.cpp")
+    (j_fail / "evidence" / "collected.json").write_text(json.dumps(bad))
+    assert ql.summarise(str(j_fail))["verdict"] == "needs-review"
+
+
+def test_candidate_manifest_plan_validation_and_ephemeral_doc(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+    (models / "demo.strata.json").write_text(json.dumps({"eval_tokenizer": str(tok_dir), "args": []}))
+    demo_hf = models / "demo-hf"
+    demo_hf.mkdir()
+    (demo_hf / "config.json").write_text(json.dumps({"quantization_config": {"quant_method": "gptq"}}))
+
+    cand_path = tmp_path / "cand.json"
+    cand_doc = {
+        "name": "demo-cand",
+        "engine": "strata",
+        "model": "demo.strata.json",
+        "ctx": 32768,
+        "extra": "",
+        "eval_tokenizer": str(tok_dir),
+        "params_b": {"total": 35, "active": 3},
+        "quant": "IQ3_S",
+        "family": "demo",
+        "capability": {"mmlu": 70.0},
+    }
+    cand_path.write_text(json.dumps(cand_doc))
+    plan = ql.build_plan(["--candidate", str(cand_path)])
+    assert plan["engine"] == "strata"
+    assert plan["profile"] == "demo-cand"
+    assert plan["profiles_file"] is None
+    assert plan["candidate_file"] == str(cand_path)
+    assert plan["tokenizer"] == str(tok_dir)
+    assert plan["extra"] == []
+    ephem = plan["ephemeral_profiles_doc"]
+    assert ephem["schema"] == 1
+    row = ephem["profiles"]["demo-cand"]
+    assert row["instrument"] == "seat: candidate"
+    assert row["kv"] == "int8"
+    assert "flash_attention" not in row
+    assert "eval_tokenizer" not in row
+
+    ephem_file = tmp_path / "ephem.json"
+    ephem_file.write_text(json.dumps(ephem))
+    ql._check_profiles_file(str(ephem_file))
+
+    # Candidate extra list normalization and inline JSON quoting on vLLM.
+    inline_json = '{"quantization_config":{"quant_method":"gptq"}}'
+    v_cand = tmp_path / "v-cand.json"
+    v_cand.write_text(json.dumps({
+        "name": "vllm-cand",
+        "engine": "vllm",
+        "model": "demo-hf",
+        "ctx": 32768,
+        "kv": "bf16",
+        "tool_parser": "hermes",
+        "extra": ["--max-num-seqs", "2", "--hf-overrides", inline_json],
+        "eval_tokenizer": str(tok_dir),
+    }))
+    v_plan = ql.build_plan(["--candidate", str(v_cand)])
+    assert v_plan["extra"] == ["--max-num-seqs", "2", "--hf-overrides", inline_json]
+    assert v_plan["ephemeral_profiles_doc"]["profiles"]["vllm-cand"]["extra"] == (
+        f"--max-num-seqs 2 --hf-overrides {inline_json}"
+    )
+    assert v_plan["ephemeral_profiles_doc"]["profiles"]["vllm-cand"]["quant"] == "gptq"
+
+    # Unquoted inline JSON in string extra keeps inner quotes.
+    v_str_cand = tmp_path / "v-str-cand.json"
+    v_str_cand.write_text(json.dumps({
+        "name": "vllm-str-cand",
+        "engine": "vllm",
+        "model": "demo-hf",
+        "ctx": 32768,
+        "kv": "bf16",
+        "tool_parser": "hermes",
+        "extra": f"--hf-overrides {inline_json}",
+        "eval_tokenizer": str(tok_dir),
+    }))
+    v_str_plan = ql.build_plan(["--candidate", str(v_str_cand)])
+    assert v_str_plan["extra"] == ["--hf-overrides", inline_json]
+
+    # Refuse whitespace inside list items.
+    ws_cand = dict(cand_doc)
+    ws_cand["engine"] = "vllm"
+    ws_cand["model"] = "demo-hf"
+    ws_cand["kv"] = "bf16"
+    ws_cand["tool_parser"] = "hermes"
+    ws_cand["extra"] = ["--max-num-seqs 2"]
+    ws_path = tmp_path / "ws-cand.json"
+    ws_path.write_text(json.dumps(ws_cand))
+    with pytest.raises(ql.QualifyError, match="whitespace"):
+        ql.build_plan(["--candidate", str(ws_path)])
+
+    # Matching CLI flags succeed; conflicting flags fail.
+    ql.build_plan(["--candidate", str(cand_path), "--engine", "strata", "--ctx", "32768"])
+    with pytest.raises(ql.QualifyError):
+        ql.build_plan(["--candidate", str(cand_path), "--ctx", "65536"])
+    with pytest.raises(ql.QualifyError):
+        ql.build_plan(["--candidate", str(cand_path), "--profiles-file", str(ephem_file)])
+
+    # Symlink refusal.
+    link_path = tmp_path / "link.json"
+    link_path.symlink_to(cand_path)
+    with pytest.raises(ql.QualifyError, match="symlink"):
+        ql.build_plan(["--candidate", str(link_path)])
+
+    # Reject unknown / pre-measured keys.
+    for bad_key in ("vram_gib_after_load", "timeout_s", "useful_ctx", "speed", "suite", "evidence", "bogus"):
+        bad = dict(cand_doc)
+        bad[bad_key] = 1
+        bad_path = tmp_path / f"bad-{bad_key}.json"
+        bad_path.write_text(json.dumps(bad))
+        with pytest.raises(ql.QualifyError, match="unknown candidate key"):
+            ql.build_plan(["--candidate", str(bad_path)])
+
+    # Reject invalid candidate name, output_tokens, and Strata extra.
+    bad_name = dict(cand_doc, name="Bad_Name!")
+    bn_path = tmp_path / "bad-name.json"
+    bn_path.write_text(json.dumps(bad_name))
+    with pytest.raises(ql.QualifyError, match="invalid candidate name"):
+        ql.build_plan(["--candidate", str(bn_path)])
+
+    bad_ot = dict(cand_doc, output_tokens="oops")
+    bo_path = tmp_path / "bad-ot.json"
+    bo_path.write_text(json.dumps(bad_ot))
+    with pytest.raises(ql.QualifyError, match="output_tokens"):
+        ql.build_plan(["--candidate", str(bo_path)])
+
+    bad_strata_extra = dict(cand_doc, extra=["--temp", "0.2"])
+    be_path = tmp_path / "bad-extra.json"
+    be_path.write_text(json.dumps(bad_strata_extra))
+    with pytest.raises(ql.QualifyError, match="profile validation"):
+        ql.build_plan(["--candidate", str(be_path)])
+
+    # Reject Strata pack stub tokenizer.
+    stub_dir = tmp_path / "stub-tok"
+    stub_dir.mkdir()
+    (stub_dir / "tokenizer.json").write_text(json.dumps({"model": "gpt2"}))
+    stub_cand = dict(cand_doc)
+    stub_cand["eval_tokenizer"] = str(stub_dir)
+    stub_path = tmp_path / "stub-cand.json"
+    stub_path.write_text(json.dumps(stub_cand))
+    with pytest.raises(ql.QualifyError, match="stub"):
+        ql.build_plan(["--candidate", str(stub_path)])
+
+
+def test_direct_non_gguf_cli_and_missing_row_refusal(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+
+    cfg = models / "sample.strata.json"
+    cfg.write_text(json.dumps({"eval_tokenizer": str(tok_dir), "args": ["--kv-type q8_0"]}))
+    s_plan = ql.build_plan(["--engine", "strata", "--model", "sample.strata.json", "--ctx", "32768"])
+    assert s_plan["profile"] == "sample-strata-json"
+    assert s_plan["kv"] == "q8_0"
+    assert s_plan["ephemeral_profiles_doc"]["profiles"]["sample-strata-json"]["engine"] == "strata"
+
+    hf = models / "demo-hf"
+    hf.mkdir()
+    (hf / "config.json").write_text("{}\n")
+    (hf / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+    # Direct vLLM / SGLang --ctx is refused with NO_ROW mentioning --candidate.
+    with pytest.raises(ql.QualifyError, match="--candidate"):
+        ql.build_plan(["--engine", "vllm", "--model", "demo-hf", "--ctx", "32768"])
+    with pytest.raises(ql.QualifyError, match="no kit path"):
+        ql.build_plan(["--engine", "sglang", "--model", "missing-row"])
+
+
+def test_candidate_r2_guards_quant_parsers_roots_card_and_thinking(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    models = tmp_path / "models"
+    models.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+
+    no_quant_dir = models / "no-quant-hf"
+    no_quant_dir.mkdir()
+    (no_quant_dir / "config.json").write_text("{}\n")
+
+    def _write_cand(name, doc):
+        p = tmp_path / f"{name}.json"
+        p.write_text(json.dumps(doc))
+        return str(p)
+
+    # Missing quant refused (never fake Q4_K_M).
+    base_vllm = {
+        "engine": "vllm",
+        "model": "no-quant-hf",
+        "ctx": 32768,
+        "kv": "bf16",
+        "tool_parser": "hermes",
+        "eval_tokenizer": str(tok_dir),
+    }
+    with pytest.raises(ql.QualifyError, match="requires quant"):
+        ql.build_plan(["--candidate", _write_cand("nq", base_vllm)])
+
+    # Missing tool_parser, kv, reasoning_parser on sglang, and vLLM reasoning=off with reasoning_parser.
+    with_quant = dict(base_vllm, quant="BF16")
+    with pytest.raises(ql.QualifyError, match="tool_parser"):
+        ql.build_plan(["--candidate", _write_cand("ntp", {k: v for k, v in with_quant.items() if k != "tool_parser"})])
+    with pytest.raises(ql.QualifyError, match="kv"):
+        ql.build_plan(["--candidate", _write_cand("nkv", {k: v for k, v in with_quant.items() if k != "kv"})])
+    with pytest.raises(ql.QualifyError, match="reasoning_parser"):
+        ql.build_plan(["--candidate", _write_cand("srp", dict(with_quant, engine="sglang"))])
+    with pytest.raises(ql.QualifyError, match="reasoning off"):
+        ql.build_plan(["--candidate", _write_cand("vrp", dict(with_quant, reasoning="off", reasoning_parser="qwen3"))])
+
+    # Unallowlisted image_options.env rejected by profiles.py check at plan time.
+    bad_io = dict(with_quant, image_options={"env": {"UNALLOWLISTED_VAR": "1"}})
+    with pytest.raises(ql.QualifyError, match="profile validation"):
+        ql.build_plan(["--candidate", _write_cand("bio", bad_io)])
+
+    # CLI --reasoning on merges when candidate omitted reasoning.
+    merged = ql.build_plan([
+        "--candidate", _write_cand("mr", dict(with_quant, reasoning_parser="qwen3")),
+        "--reasoning", "on", "--reasoning-budget", "512",
+    ])
+    assert merged["reasoning"] == "on"
+    assert merged["reasoning_budget"] == "512"
+    with pytest.raises(ql.QualifyError, match="--reasoning-budget"):
+        ql.build_plan([
+            "--candidate", _write_cand("mb", dict(with_quant, reasoning_parser="qwen3")),
+            "--reasoning", "on", "--reasoning-budget", "abc",
+        ])
+
+    # Outside-root and trailing-slash symlink model refusal.
+    out_cfg = outside / "out.strata.json"
+    out_cfg.write_text(json.dumps({"eval_tokenizer": str(tok_dir), "args": []}))
+    with pytest.raises(ql.QualifyError, match="outside configured model roots"):
+        ql.build_plan(["--candidate", _write_cand("out", {"engine": "strata", "model": str(out_cfg), "ctx": 32768})])
+    out_dir = outside / "out-hf"
+    out_dir.mkdir()
+    (out_dir / "config.json").write_text("{}\n")
+    link_dir = models / "link-hf"
+    link_dir.symlink_to(out_dir)
+    with pytest.raises(ql.QualifyError, match="symlink"):
+        ql.build_plan(["--candidate", _write_cand("ld", dict(with_quant, model=str(link_dir) + "/"))])
+
+    # Missing A770B_CARD raises instead of defaulting to a770.
+    good_cfg = models / "good.strata.json"
+    good_cfg.write_text(json.dumps({"eval_tokenizer": str(tok_dir), "args": []}))
+    monkeypatch.delenv("A770B_CARD", raising=False)
+    with pytest.raises(ql.QualifyError, match="A770B_CARD"):
+        ql.build_plan(["--candidate", _write_cand("nc", {"engine": "strata", "model": "good.strata.json", "ctx": 32768})])
+
+
+def test_export_metadata_preservation_and_conformance_exit(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    (models / "meta.strata.json").write_text(json.dumps({"args": []}))
+    cand = tmp_path / "meta.json"
+    cand.write_text(json.dumps({
+        "engine": "strata",
+        "model": "meta.strata.json",
+        "ctx": 32768,
+        "params_b": {"total": 35, "active": 3},
+        "source": "example/model",
+        "family": "demo",
+        "quant": "IQ3_S",
+        "task_t1": "pass",
+        "fit": {"think": "good"},
+        "capability": {"mmlu": 70.0},
+    }))
+    plan = ql.build_plan(["--candidate", str(cand)])
+    (tmp_path / "meta-job").mkdir()
+    job = _job(tmp_path / "meta-job", plan)
+    collected = _all_pass_collected()
+    collected["suite"]["stages"] = [
+        {"id": "s1-frontend", "label": "l1", "working": True, "wall_s": 12, "conformance_exit": 0, "counts_toward_pass": True},
+        {"id": "s2-backend", "label": "l2", "working": False, "wall_s": 15, "conformance_exit": 1, "counts_toward_pass": True},
+        {"id": "s3-data", "label": "l3", "working": True, "wall_s": 9, "counts_toward_pass": True},
+    ]
+    (job / "evidence" / "collected.json").write_text(json.dumps(collected))
+    ql.summarise(str(job))
+    out = tmp_path / "exported.json"
+    ql.export_job(str(job), str(out), True)
+    row = json.loads(out.read_text())
+    todo = json.loads(out.with_name(out.name + ".todo.json").read_text())
+    assert row["params_b"] == {"total": 35, "active": 3}
+    assert row["source"] == "example/model"
+    assert row["task_t1"] == "pass"
+    assert row["capability"] == {"mmlu": 70.0}
+    assert row["fit"]["think"] == "good"
+    assert "write" not in row["fit"]
+    assert row["fit"]["code"].startswith("SUITE-1: 2/3 stages passed")
+    assert "params_b" not in todo["fields"]
+    assert "source" not in todo["fields"]
+    assert "task_t1" not in todo["fields"]
+    assert "fit.think" not in todo["fields"]
+    assert "architecture" in todo["fields"]
+    by_id = {s["id"]: s for s in row["suite"]["stages"]}
+    assert by_id["s1-frontend"]["conformance"] is True
+    assert by_id["s2-backend"]["conformance"] is False
+    assert by_id["s3-data"]["conformance"] is None
+
+    # _is_filled_meta rejects empty dict/list and nested __TODO__.
+    assert not ql._is_filled_meta({})
+    assert not ql._is_filled_meta([])
+    assert not ql._is_filled_meta({"nested": "__TODO__"})
+    assert ql._is_filled_meta({"a": 1})
+
+    # Export with allow_incomplete on sglang without kv/parsers lists them in todo["fields"].
+    sg_plan = {
+        "engine": "sglang",
+        "model": "sg-dir",
+        "ctx": 32768,
+        "backend": "sglang",
+        "kv": None,
+        "kv_v": None,
+        "extra": [],
+        "reasoning": "off",
+        "reasoning_budget": None,
+        "tokenizer": None,
+        "row_fields": {"card": "a770", "mode": "inference", "backend": "sglang", "engine": "sglang"},
+        "stages": [],
+        "refs_repeat": 1,
+        "refs_apply": False,
+        "reference_stages": [],
+        "absorb_max_s": None,
+        "skip_window": False,
+        "no_suite": False,
+        "fit_only": False,
+        "dry_run": False,
+        "foreground": False,
+        "profiling": {"flags": []},
+        "serve_argv": ["serve", "sg-dir"],
+        "speed_sizes": [],
+        "far_end": 16384,
+        "gen": 320,
+        "window": {"usable": 16384, "served_ctx": 32768, "output_limit": 16384, "action": "ok"},
+        "phases": [],
+        "hooks": {},
+        "job_id": "sg-job",
+        "useful_ctx_rule": "prefill-absorb-v1",
+        "reference_ids": [],
+        "artifact": "sg-dir",
+    }
+    (tmp_path / "sg-job").mkdir()
+    sg_job = _job(tmp_path / "sg-job", sg_plan)
+    sg_res = {"statistics": {}, "suite": None, "verdict": "needs-review"}
+    (sg_job / "result.json").write_text(json.dumps(sg_res))
+    sg_out = tmp_path / "sg-out.json"
+    ql.export_job(str(sg_job), str(sg_out), True)
+    sg_todo = json.loads(sg_out.with_name(sg_out.name + ".todo.json").read_text())
+    assert "kv" in sg_todo["fields"]
+    assert "tool_parser" in sg_todo["fields"]
+    assert "reasoning_parser" in sg_todo["fields"]
+
+
+def test_strata_engine_tested_source_commit_fallback_and_verdict_abort(kit_env, tmp_path, monkeypatch):
+    pin_commit = next(iter(ql.AUDITED_PINS))
+    pin_ver = ql.AUDITED_PINS[pin_commit]
+    ev_pin = {"engine": "strata", "source_commit": pin_commit.upper()}
+    assert ql._evidence_matches_engine(ev_pin, {"build": pin_ver, "commit": pin_commit[:12]})
+    assert not ql._evidence_matches_engine(ev_pin, {"build": pin_ver, "commit": "000000000000"})
+    assert not ql._evidence_matches_engine(
+        {"engine": "strata", "build": pin_ver},
+        {"build": pin_ver, "commit": pin_commit[:12]},
+    )
+
+    # Missing hooks.json -> post-hook-ok is unknown (not skipped).
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    plan = ql.build_plan(_gguf_args(["--ctx", "32768"]))
+    (tmp_path / "no-hooks").mkdir()
+    job = _job(tmp_path / "no-hooks", plan)
+    _write_pass_receipt(job, "llama.cpp")
+    no_hook_data = _all_pass_collected()
+    no_hook_data.pop("hooks")
+    (job / "evidence" / "collected.json").write_text(json.dumps(no_hook_data))
+    res = ql.summarise(str(job))
+    post = next(item for item in res["checks"] if item["name"] == "post-hook-ok")
+    assert post["result"] == "unknown"
+    assert post["reason"] == "no hook record"
+    assert res["verdict"] == "needs-review"
+
+    # abort_reason and failed status force needs-review.
+    (tmp_path / "aborted").mkdir()
+    aborted = _job(tmp_path / "aborted", plan)
+    _write_pass_receipt(aborted, "llama.cpp")
+    (aborted / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected()))
+    assert ql.summarise(str(aborted), abort_reason="stop-server")["verdict"] == "needs-review"
+    ql.status_merge(str(aborted), {"state": "failed"})
+    assert ql.summarise(str(aborted))["verdict"] == "needs-review"
+
+    # Non-integer output_tokens rejected cleanly.
+    with pytest.raises(ql.QualifyError, match="output_tokens"):
+        ql.output_limit(32768, "bad", None)
+    with pytest.raises(ql.QualifyError, match="output_tokens"):
+        ql.output_limit(32768, None, True)
+
+
+def test_round3_llamacpp_kv_split_extra_engines_stop_and_list_quotes(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+
+    # B1: minimal llama.cpp candidate defaults kv to q8_0 and passes validation.
+    (models / "tiny.gguf").write_bytes(b"GGUF")
+    lc_cand = tmp_path / "lc.json"
+    lc_cand.write_text(json.dumps({
+        "engine": "llama.cpp",
+        "model": "tiny.gguf",
+        "ctx": 32768,
+        "backend": "vulkan",
+        "eval_tokenizer": str(tok_dir),
+    }))
+    lc_plan = ql.build_plan(["--candidate", str(lc_cand)])
+    assert lc_plan["kv"] == "q8_0"
+    assert lc_plan["ephemeral_profiles_doc"]["profiles"]["tiny-gguf"]["kv"] == "q8_0"
+
+    # B2: all four _split_extra JSON forms.
+    assert ql._split_extra('--hf-overrides {"quantization_config":{"quant_method":"gptq"}}') == [
+        "--hf-overrides",
+        '{"quantization_config":{"quant_method":"gptq"}}',
+    ]
+    assert ql._split_extra('--hf-overrides={"a":1}') == ['--hf-overrides={"a":1}']
+    assert ql._split_extra("--hf-overrides='{\"a\":1}'") == ['--hf-overrides={"a":1}']
+    assert ql._split_extra("'{\"a\":1}'") == ['{"a":1}']
+
+    # B3: invalid or wrong-engine engine_tested.recipe rejected via engines.json at plan time.
+    bad_recipe = tmp_path / "bad-recipe.json"
+    bad_recipe.write_text(json.dumps({
+        "engine": "llama.cpp",
+        "model": "tiny.gguf",
+        "ctx": 32768,
+        "backend": "vulkan",
+        "eval_tokenizer": str(tok_dir),
+        "engine_tested": {"recipe": "nonexistent-recipe"},
+    }))
+    with pytest.raises(ql.QualifyError, match="profile validation"):
+        ql.build_plan(["--candidate", str(bad_recipe)])
+
+    # N1: STOP_REQUESTED forces needs-review even when all checks pass.
+    plan = ql.build_plan(_gguf_args(["--ctx", "32768"]))
+    (tmp_path / "stop-req").mkdir()
+    stopped = _job(tmp_path / "stop-req", plan)
+    _write_pass_receipt(stopped, "llama.cpp")
+    (stopped / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected()))
+    (stopped / "STOP_REQUESTED").write_text("")
+    assert ql.summarise(str(stopped))["verdict"] == "needs-review"
+
+    # N3: unbalanced quotes inside candidate list extra items rejected at plan time.
+    for idx, bad_item in enumerate(("it's", '{"a":"unclosed}')):
+        bad_quote = tmp_path / f"bad-quote-{idx}.json"
+        bad_quote.write_text(json.dumps({
+            "engine": "llama.cpp",
+            "model": "tiny.gguf",
+            "ctx": 32768,
+            "backend": "vulkan",
+            "eval_tokenizer": str(tok_dir),
+            "extra": ["--override", bad_item],
+        }))
+        with pytest.raises(ql.QualifyError, match="could not parse"):
+            ql.build_plan(["--candidate", str(bad_quote)])

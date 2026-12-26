@@ -15,6 +15,13 @@
 - Catalogue VRAM cells round numeric `vram_gib_after_load` values to at most two decimal places for display without changing registry JSON files.
 - `model_list.py` bounds candidate marker checks against the matching configured root real path when available, falling back to the candidate's real path otherwise.
 - `strata_managed.py` anchors `engine started:` log parsing to `[strata]` lines and clears stale `observed_pinned_host_memory` metadata in `stop()` when no fresh observation is found.
+- `qualify start` accepts `--candidate <manifest.json>` without pre-measured fields, and synthesizes a temporary profile inside the job directory.
+- `qualify start` also accepts direct local `.strata.json` configs with `--ctx`. Unprofiled vLLM and SGLang directories use `--candidate <manifest.json>`.
+- `models` emits runnable `Next:` commands with `--profiles-file`, `--ctx`, `--backend`, `--tokenizer`, or `--candidate` hints.
+- `engine_evidence.py attach-weights` hashes Strata config assets and `artifact.files` onto the job evidence copy with hash-cache reuse.
+- Managed Strata records `build` from audited release pins. Qualification checks confirm Strata `engine_tested` against `build` and `source_commit`.
+- Qualification export preserves supplied human metadata, trims filled names from the todo list, and maps `conformance_exit` to boolean `conformance`.
+- Unrun post-hooks report `post-hook-ok: skipped`. Qualification verdicts report `pass` when every non-skipped check passes with no missing statistics, otherwise `needs-review`.
 
 ## 0.7.2
 

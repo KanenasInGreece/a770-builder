@@ -1460,3 +1460,64 @@ def test_stop_keeps_stale_observed_when_log_missing_or_unreadable(tmp_path, monk
     })
     managed.stop(state_path, "fixture")
     assert "observed_pinned_host_memory" not in json.loads(evidence_path.read_text(encoding="utf-8"))
+
+
+def test_launch_evidence_matches_allows_missing_build():
+    old = {"engine": "strata", "config_sha256": "abc", "source_commit": managed.V0238_PIN}
+    current = {
+        "engine": "strata",
+        "config_sha256": "abc",
+        "source_commit": managed.V0238_PIN,
+        "build": managed.AUDITED_PINS[managed.V0238_PIN],
+        "host_memory_settings": {"env": {}, "args": {}},
+    }
+    assert managed.launch_evidence_matches(old, current)
+    old_diff = dict(old, build="v0.2.23")
+    assert not managed.launch_evidence_matches(old_diff, current)
+
+
+def test_start_records_build_for_audited_pin(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    root = tmp_path / "strata-root"
+    (root / "terminal" / "serve").mkdir(parents=True)
+    (root / "terminal" / "serve" / "server.py").write_text("# stub\n", encoding="utf-8")
+    py = tmp_path / "python"
+    py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    py.chmod(0o755)
+
+    monkeypatch.setenv("A770B_STRATA_ROOT", str(root))
+    monkeypatch.setenv("A770B_STRATA_PYTHON", str(py))
+    monkeypatch.setenv("A770B_HOST", "127.0.0.1")
+    monkeypatch.setenv("A770B_PORT", "18999")
+    monkeypatch.setenv("A770B_MIN_AVAIL_MB", "1")
+    monkeypatch.setattr(managed, "require_selected_card", lambda _sel: None)
+    monkeypatch.setattr(managed, "ram_check", lambda _min: (True, 1024))
+    monkeypatch.setattr(managed, "write_enforcement_receipt", lambda _e: True)
+    monkeypatch.setattr(managed, "read_key", lambda: "test-key")
+    monkeypatch.setattr(
+        managed,
+        "prepare_config",
+        lambda _cfg: ({"exe": str(py), "args": [], "model_name": "demo"}, {"engine": "strata", "selector": "level_zero:0"}),
+    )
+
+    def fake_check_output(cmd, text=True):
+        if "rev-parse" in cmd:
+            return managed.V0238_PIN + "\n"
+        return ""
+
+    monkeypatch.setattr(sp, "check_output", fake_check_output)
+    captured = {}
+
+    class StopStart(RuntimeError):
+        pass
+
+    def fake_popen(*_args, **_kwargs):
+        raise StopStart("stop before spawning")
+
+    monkeypatch.setattr(managed.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(managed, "write_state", lambda path, doc: captured.setdefault(Path(path).name, doc))
+    with pytest.raises(StopStart):
+        managed.start(tmp_path / "state.json", tmp_path / "cfg.json", 32768, 5)
+    assert captured["launch.json"]["source_commit"] == managed.V0238_PIN
+    assert captured["launch.json"]["build"] == managed.AUDITED_PINS[managed.V0238_PIN]
