@@ -793,12 +793,17 @@ def test_attach_weights_root_boundaries_relative_paths_empty_artifact_and_bool_d
     rel_ple = pack / "rel-ple.gguf"
     rel_ple_bytes = b"relative-ple"
     rel_ple.write_bytes(rel_ple_bytes)
+    mtp_dir = pack / "mtp-assets"
+    mtp_dir.mkdir()
+    mtp_vocab = mtp_dir / "draft_vocab.bin"
+    mtp_vocab_bytes = b"vocab-bytes"
+    mtp_vocab.write_bytes(mtp_vocab_bytes)
     out_asset = outside / "escape.gguf"
     out_asset.write_bytes(b"escape")
 
     cfg = pack / "rel.strata.json"
     cfg.write_text(
-        json.dumps({"args": ["--ple-gguf", "rel-ple.gguf", "--native", str(out_asset)]}),
+        json.dumps({"args": ["--ple-gguf", "rel-ple.gguf", "--mtp", "mtp-assets", "--native", str(out_asset)]}),
         encoding="utf-8",
     )
     # Empty artifact_files must still trigger Strata asset collection even if weight_hashes is non-empty.
@@ -822,6 +827,7 @@ def test_attach_weights_root_boundaries_relative_paths_empty_artifact_and_bool_d
     doc = json.loads(ev.read_text(encoding="utf-8"))
     paths = [e["path"] for e in doc["weight_hashes"]]
     assert "RelPack/rel-ple.gguf" in paths
+    assert "RelPack/mtp-assets/draft_vocab.bin" in paths
     assert not any("escape.gguf" in p for p in paths)
     # Bool bytes entry was dropped and replaced with the real integer byte count.
     rel_entries = [e for e in doc["weight_hashes"] if e["path"] == "RelPack/rel-ple.gguf"]

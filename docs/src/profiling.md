@@ -53,7 +53,7 @@ bash <skill-dir>/scripts/local-build.sh qualify export <job> [--out <file>] [--a
 
 - **A registry profile name**, on any of the four engines. The row supplies the context, KV types, engine flags and thinking settings, and an option that disagrees with the row is refused.
 - **A GGUF file with no row** (llama.cpp only): a file under a directory in `A770B_MODELS` or `A770B_MODEL_STORE`, found by file name, with `--ctx`, a tokenizer (`--tokenizer` or `A770B_TOKENIZER_DIR`) and a backend (`--backend vulkan|sycl` or `A770B_SERVED_BACKEND`). `--kv`, `--kv-v`, `--extra`, `--reasoning` and `--reasoning-budget` set how it is served.
-- **A candidate manifest** (`--candidate <manifest.json>`) on any engine: a JSON object with `engine`, `model` and `ctx`, plus optional serve or metadata fields. It requires no pre-measured fields and builds a temporary profile inside the job. It cannot be combined with `--profiles-file` or be a symlink.
+- **A candidate manifest** (`--candidate <manifest.json>`) on any engine: a JSON object with `engine`, `model` and `ctx`, plus optional serve or metadata fields. It requires no pre-measured fields and builds a temporary profile inside the job. It cannot be combined with `--profiles-file` or be a symlink. vLLM and SGLang need `kv`, `tool_parser`, and `quant` (or `config.json` `quantization_config.quant_method`); SGLang always needs `reasoning_parser`, and vLLM needs it when reasoning is on.
 - **A direct non-GGUF path with `--ctx`** (no `--candidate` or `--profiles-file`): a local `.strata.json` config for `strata`. For `vllm` and `sglang` directories, use `--candidate <manifest.json>`.
 - **A registry-format file** passed with `--profiles-file` outside the checkout.
 

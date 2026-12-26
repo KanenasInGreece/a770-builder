@@ -16,7 +16,7 @@
 - `model_list.py` bounds candidate marker checks against the matching configured root real path when available, falling back to the candidate's real path otherwise.
 - `strata_managed.py` anchors `engine started:` log parsing to `[strata]` lines and clears stale `observed_pinned_host_memory` metadata in `stop()` when no fresh observation is found.
 - `qualify start` accepts `--candidate <manifest.json>` without pre-measured fields, and synthesizes a temporary profile inside the job directory.
-- `qualify start` also accepts direct non-GGUF local paths with `--ctx` for `.strata.json` configs and vLLM or SGLang directories.
+- `qualify start` also accepts direct local `.strata.json` configs with `--ctx`. Unprofiled vLLM and SGLang directories use `--candidate <manifest.json>`.
 - `models` emits runnable `Next:` commands with `--profiles-file`, `--ctx`, `--backend`, `--tokenizer`, or `--candidate` hints.
 - `engine_evidence.py attach-weights` hashes Strata config assets and `artifact.files` onto the job evidence copy with hash-cache reuse.
 - Managed Strata records `build` from audited release pins. Qualification checks confirm Strata `engine_tested` against `build` and `source_commit`.

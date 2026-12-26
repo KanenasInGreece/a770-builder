@@ -2792,3 +2792,74 @@ def test_strata_engine_tested_source_commit_fallback_and_verdict_abort(kit_env, 
         ql.output_limit(32768, "bad", None)
     with pytest.raises(ql.QualifyError, match="output_tokens"):
         ql.output_limit(32768, None, True)
+
+
+def test_round3_llamacpp_kv_split_extra_engines_stop_and_list_quotes(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    monkeypatch.setenv("A770B_QUALIFY_KIT_PROMPT_TOKENS", "100")
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setenv("A770B_MODELS", str(models))
+    tok_dir = tmp_path / "hf-tok"
+    tok_dir.mkdir()
+    (tok_dir / "tokenizer.json").write_text(json.dumps({"model": {"type": "BPE"}}))
+
+    # B1: minimal llama.cpp candidate defaults kv to q8_0 and passes validation.
+    (models / "tiny.gguf").write_bytes(b"GGUF")
+    lc_cand = tmp_path / "lc.json"
+    lc_cand.write_text(json.dumps({
+        "engine": "llama.cpp",
+        "model": "tiny.gguf",
+        "ctx": 32768,
+        "backend": "vulkan",
+        "eval_tokenizer": str(tok_dir),
+    }))
+    lc_plan = ql.build_plan(["--candidate", str(lc_cand)])
+    assert lc_plan["kv"] == "q8_0"
+    assert lc_plan["ephemeral_profiles_doc"]["profiles"]["tiny-gguf"]["kv"] == "q8_0"
+
+    # B2: all four _split_extra JSON forms.
+    assert ql._split_extra('--hf-overrides {"quantization_config":{"quant_method":"gptq"}}') == [
+        "--hf-overrides",
+        '{"quantization_config":{"quant_method":"gptq"}}',
+    ]
+    assert ql._split_extra('--hf-overrides={"a":1}') == ['--hf-overrides={"a":1}']
+    assert ql._split_extra("--hf-overrides='{\"a\":1}'") == ['--hf-overrides={"a":1}']
+    assert ql._split_extra("'{\"a\":1}'") == ['{"a":1}']
+
+    # B3: invalid or wrong-engine engine_tested.recipe rejected via engines.json at plan time.
+    bad_recipe = tmp_path / "bad-recipe.json"
+    bad_recipe.write_text(json.dumps({
+        "engine": "llama.cpp",
+        "model": "tiny.gguf",
+        "ctx": 32768,
+        "backend": "vulkan",
+        "eval_tokenizer": str(tok_dir),
+        "engine_tested": {"recipe": "nonexistent-recipe"},
+    }))
+    with pytest.raises(ql.QualifyError, match="profile validation"):
+        ql.build_plan(["--candidate", str(bad_recipe)])
+
+    # N1: STOP_REQUESTED forces needs-review even when all checks pass.
+    plan = ql.build_plan(_gguf_args(["--ctx", "32768"]))
+    (tmp_path / "stop-req").mkdir()
+    stopped = _job(tmp_path / "stop-req", plan)
+    _write_pass_receipt(stopped, "llama.cpp")
+    (stopped / "evidence" / "collected.json").write_text(json.dumps(_all_pass_collected()))
+    (stopped / "STOP_REQUESTED").write_text("")
+    assert ql.summarise(str(stopped))["verdict"] == "needs-review"
+
+    # N3: unbalanced quotes inside candidate list extra items rejected at plan time.
+    for idx, bad_item in enumerate(("it's", '{"a":"unclosed}')):
+        bad_quote = tmp_path / f"bad-quote-{idx}.json"
+        bad_quote.write_text(json.dumps({
+            "engine": "llama.cpp",
+            "model": "tiny.gguf",
+            "ctx": 32768,
+            "backend": "vulkan",
+            "eval_tokenizer": str(tok_dir),
+            "extra": ["--override", bad_item],
+        }))
+        with pytest.raises(ql.QualifyError, match="could not parse"):
+            ql.build_plan(["--candidate", str(bad_quote)])

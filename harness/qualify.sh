@@ -378,8 +378,8 @@ finish() {
   local reason=${FAIL_REASON:-}
   local marker=${MARKER_NAME:-DONE}
   "${py[@]}" assemble --job "$job" >/dev/null 2>&1 || true
-  if [ "$state" = failed ] && [ -n "$reason" ]; then
-    "${py[@]}" summarise --job "$job" --abort-reason "$reason" >/dev/null 2>&1 || true
+  if [ "$state" = failed ] || [ "$state" = stopped ]; then
+    "${py[@]}" summarise --job "$job" --abort-reason "${reason:-$state}" >/dev/null 2>&1 || true
   else
     "${py[@]}" summarise --job "$job" >/dev/null 2>&1 || true
   fi

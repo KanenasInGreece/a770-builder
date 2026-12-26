@@ -529,11 +529,18 @@ def _split_extra(text: str) -> list[str]:
     if len(parsed) == len(raw_ws_tokens):
         out = []
         for raw, tok in zip(raw_ws_tokens, parsed):
-            outer_quoted = len(raw) >= 2 and raw[0] in ("'", '"') and raw[-1] == raw[0]
-            if not outer_quoted and ("{" in raw or "[" in raw):
-                out.append(raw)
-            else:
-                out.append(tok)
+            payload = raw
+            if raw.startswith("--") and "=" in raw:
+                payload = raw.split("=", 1)[1]
+            keep_raw = False
+            if payload.startswith(("{", "[")):
+                try:
+                    json.loads(payload)
+                except ValueError:
+                    keep_raw = False
+                else:
+                    keep_raw = True
+            out.append(raw if keep_raw else tok)
         return out
     return parsed
 
@@ -773,6 +780,8 @@ def _normalize_candidate_extra(value, engine: str) -> list[str]:
             if any(ch.isspace() for ch in item):
                 raise QualifyError("candidate extra list items must not contain whitespace")
             tokens.append(item)
+        if tokens:
+            _split_extra(" ".join(tokens))
     else:
         raise QualifyError("candidate extra must be a string or list of strings")
     _refuse_key(tokens, "candidate extra")
@@ -1098,9 +1107,13 @@ def _validate_ephemeral_profiles_doc(ephemeral_doc: dict) -> None:
     card = ephemeral_doc.get("card")
     mode = ephemeral_doc.get("mode")
     with tempfile.TemporaryDirectory() as tmpdir:
-        reg_dir = os.path.join(tmpdir, "config", "registry")
+        cfg_dir = os.path.join(tmpdir, "config")
+        reg_dir = os.path.join(cfg_dir, "registry")
         os.makedirs(reg_dir, mode=0o700, exist_ok=True)
-        _install_scratch_cards(os.path.join(tmpdir, "config"))
+        _install_scratch_cards(cfg_dir)
+        engines_src = os.environ.get("A770B_ENGINES_FILE") or os.path.join(PROJECT, "config", "engines.json")
+        if engines_src and os.path.isfile(engines_src) and not os.path.islink(engines_src):
+            shutil.copy(engines_src, os.path.join(cfg_dir, "engines.json"))
         reg_path = os.path.join(reg_dir, f"{card}.{mode}.json")
         _write_private(reg_path, json.dumps(ephemeral_doc, indent=2) + "\n")
         code, errors = _run_check(tmpdir)
@@ -1266,7 +1279,11 @@ def build_plan(argv: list[str]) -> dict:
     if budget is None and "budget" in thinking:
         budget = thinking.get("budget")
     if ephemeral and row is not None:
-        if engine == "strata":
+        if engine == "llama.cpp":
+            if kv is None:
+                kv = "q8_0"
+            row["kv"] = kv
+        elif engine == "strata":
             if kv is None:
                 kv = _strata_config_kv(real_ephemeral_host or "") or "int8"
             row["kv"] = kv
@@ -2029,7 +2046,11 @@ def _compute_verdict(
         status_state = _read_status(os.path.join(job, "status.json")).get("state")
         if status_state in ("failed", "stopped", "lost"):
             return VERDICT
-        if os.path.exists(os.path.join(job, "FAILED")) or os.path.exists(os.path.join(job, "STOPPED")):
+        if (
+            os.path.exists(os.path.join(job, "FAILED"))
+            or os.path.exists(os.path.join(job, "STOPPED"))
+            or os.path.exists(os.path.join(job, "STOP_REQUESTED"))
+        ):
             return VERDICT
     non_skipped = [item for item in checks if item.get("result") != "skipped"]
     if non_skipped and all(item.get("result") == "pass" for item in non_skipped):

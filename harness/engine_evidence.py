@@ -1179,8 +1179,12 @@ def _collect_strata_assets(model_cfg_path: Path, roots: list[tuple[str, str]]) -
                 continue
             if not value:
                 continue
-            if flag == "--mtp" and os.path.isdir(value):
-                _add_file(os.path.join(value, "draft_vocab.bin"))
+            if flag == "--mtp":
+                mtp_path = value if os.path.isabs(value) else os.path.join(model_cfg_path.parent, value)
+                if os.path.isdir(mtp_path):
+                    _add_file(os.path.join(mtp_path, "draft_vocab.bin"))
+                else:
+                    _add_file(value)
             else:
                 _add_file(value)
             if flag == "--ple-gguf":
