@@ -70,7 +70,7 @@ Rough token estimate: ~4 characters per token for English prose, fewer for code.
 
 - Downloads, clones, pulls, builds, or installs: `fetch --yes`, `engine build --yes`, `engine update --yes`, `setup-opencode --yes`, `setup --apply --yes`, `strata-prep --yes`, cloning the project or seat repo.
 - Removals: `uninstall --yes`, `swap out <name> --yes`.
-- Model replacement: `--replace` or switching away from a different loaded profile.
+- Model replacement: replacing a loaded model (with or without `--replace`, since unset `A770B_SWITCH` allows replacement).
 - Long GPU runs: `qualify start`.
-- Config or limit changes: `A770B_VRAM_CAP_GIB`, ubatch, `builder.env`, compose `.env` files, `use`, `A770B_SWITCH`, `--override-lock`, `--override-check`, `--accept-build`.
+- Config or limit changes: `A770B_VRAM_CAP_GIB`, ubatch, `builder.env`, compose `.env` files, `use`, `A770B_SWITCH`, `A770B_SEAT_PROFILE`, `--override-lock`, `--override-check`, `--accept-build`.
 - Patch application: show the captured patch and ask before running `git -C <repo> apply <patch>`.

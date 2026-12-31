@@ -995,7 +995,7 @@ status(){
   local c cid cid_rc=0 strata_rc=0 strata_out="" repo="" json_out=0
   local seat_line="" n="" seat_sha="" short_seat="" branch="" repo_sha="" short_repo=""
   local _vram_s="" _vram_src="" _vram_src_raw="" _health="" _run_lock="unknown" _run_pid=""
-  local _srv_state="down" _srv_kind="none" _srv_profile="" _srv_backend="" _live_json=""
+  local _srv_state="down" _srv_kind="none" _srv_profile="" _srv_model="" _srv_backend="" _live_json=""
   local _seat_exists=0 _seat_git=0 _seat_dirty="" _parity=""
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -1022,8 +1022,10 @@ status(){
       _srv_backend="strata"
       case "$strata_out" in
         "server: UP"*) _srv_state="up" ;;
+        "server: STARTING"*) _srv_state="starting" ;;
         *) _srv_state="unknown" ;;
       esac
+      _srv_model=$(printf '%s' "$strata_out" | python3 -B -c 'import sys; raw=sys.stdin.read().splitlines(); parts=[p.strip() for p in raw[0].split(" · ")] if raw else []; print(parts[2] if len(parts) >= 3 and parts[2] else "")' 2>/dev/null) || _srv_model=""
     elif [ "$strata_rc" != 1 ]; then
       _srv_state="unknown"
       _srv_kind="unknown"
@@ -1049,10 +1051,11 @@ status(){
       fi
       if [ -n "$_live_json" ]; then
         _srv_profile=$(printf '%s' "$_live_json" | python3 -B -c 'import json,sys; d=json.load(sys.stdin); print(d.get("profile") or "")' 2>/dev/null) || _srv_profile=""
+        _srv_model=$(printf '%s' "$_live_json" | python3 -B -c 'import json,sys; d=json.load(sys.stdin); print(d.get("model") or "")' 2>/dev/null) || _srv_model=""
         _srv_backend=$(printf '%s' "$_live_json" | python3 -B -c 'import json,sys; d=json.load(sys.stdin); print(d.get("backend") or "")' 2>/dev/null) || _srv_backend=""
       fi
     fi
-    _health=$(curl -s --max-time 3 "http://$A770B_HOST:$A770B_PORT/health" 2>/dev/null | head -c 80 || true)
+    _health=$(curl -s --max-time 3 "http://$A770B_HOST:$A770B_PORT/health" 2>/dev/null | head -c 256 || true)
     _vram_s=$(gpu_used_gib tagged 2>/dev/null) || _vram_s="unavailable"
     case "$_vram_s" in
       *" "*)
@@ -1112,6 +1115,7 @@ status(){
     _ST_SRV_STATE="$_srv_state" \
     _ST_SRV_KIND="$_srv_kind" \
     _ST_SRV_PROFILE="$_srv_profile" \
+    _ST_SRV_MODEL="$_srv_model" \
     _ST_SRV_BACKEND="$_srv_backend" \
     _ST_HEALTH="$_health" \
     _ST_VRAM_USED="$_vram_s" \
@@ -1180,6 +1184,7 @@ payload = {
         "state": os.environ.get("_ST_SRV_STATE", "unknown"),
         "kind": os.environ.get("_ST_SRV_KIND", "unknown"),
         "profile": opt_str("_ST_SRV_PROFILE"),
+        "model": opt_str("_ST_SRV_MODEL"),
         "backend": opt_str("_ST_SRV_BACKEND"),
         "host": os.environ.get("_ST_HOST", ""),
         "port": opt_int("_ST_PORT"),

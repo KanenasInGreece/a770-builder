@@ -1240,6 +1240,12 @@ def test_docs_forbid_an_agent_setting_switch_or_the_seat_profile():
     assert "`A770B_SEAT_PROFILE`" in skill
     assert "outranks `builder.env`" in skill
     assert "Keep `A770B_SWITCH` and `A770B_SEAT_PROFILE` unset" in skill
+    perms = skill.split("## Permissions", 1)[1].split("\n## ", 1)[0]
+    ask_line = next(line for line in perms.splitlines() if "**Ask the user first:**" in line)
+    assert "`A770B_SWITCH`" in ask_line
+    assert "`A770B_SEAT_PROFILE`" in ask_line
+    assert "with or without `--replace`" in ask_line
+    assert "idle card" in skill
     assert sentence in running
     assert "honours an exported `A770B_REPLACE`" in running
 

@@ -62,7 +62,7 @@ Follow this warm workflow for multi-task sessions:
 11. Ask the user, then run `local-build.sh swap out <name> --yes` to free disk space.
 
 Reusing one loaded server avoids repeated model loads between briefs.
-`run` also accepts `--spec <spec.json>` to restrict editable files, allow extra commands, prepare summaries, or name checks.
+`run` also accepts `--spec <spec.json>` to restrict editable files, allow extra commands, index definition lines, or name checks.
 The harness can also attach to a separately managed server on loopback.
 
 ```text
