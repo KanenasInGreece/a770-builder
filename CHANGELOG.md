@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added `local-build.sh strata-prep` to preview and run Strata pack preparation from raw weights, writing the `.strata.json` config and optional candidate manifest.
+- `qualify export` now writes `<out>.todo.md` with Q4S page-cache host memory beside `ram_gb_extra`, remaining fields, warnings, and three disposition options.
+- Documented the completed isolated `engine build strata --yes` run for `v0.2.38` (`strata-q4-lite 0.1.84`) with all four pack-prep tools present.
 - A CPU or CPU_Mapped model buffer counts as host memory, so a mapped load keeps the GPU model buffer as the device figure.
 - The server uses load mode none only when the caller did not pass one.
 - A speed bench forwards the row's MoE, tensor, load, and lazy flags, and it does not add a second load mode. Comma-separated or repeated tensor placements become one semicolon-separated `-ot` value.

@@ -6,6 +6,7 @@
 #   serve <profile> [--accept-build] [--override-check] [--override-lock] [--replace] [--measure] | bench <profile> [--pp <sizes>] [--override-lock] [--replace] [--dry-run] | use [<profile>|--clear] | status [--repo <dir>] | profiles [--name N] | menu | models [--json] | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
 #   engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan])
+#   strata-prep --raw-dir <dir> [--out-dir <dir>] [--config-out <path.strata.json>] [--candidate-out <path.json>] [--ctx <int>] [--kv <type>] [--vram-reserve-mib <int>] [--plan | --yes]
 #   check <profile> [--accept-build]   load, tool call, one sandboxed edit, depth, then 8k speed (speed never fails the check)
 #   fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes
 #   Image recipes use Docker. strata is a pinned host checkout and does not.
@@ -202,7 +203,9 @@ else
   # menu lists rows and reads a server that is already up. It does not create data directories.
   [ "${1:-}" != menu ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   # engine defers data directory creation so read-only list/--plan/refused calls create nothing.
-  [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
+  [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1
+  # strata-prep defers data directory creation so --plan/refused calls create nothing.
+  [ "${1:-}" != strata-prep ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   if ! . "$A770B_PROJECT/harness/env.sh"; then
     [ "${1:-}" = "doctor" ] || exit 2
     _env_refused=1
@@ -1957,6 +1960,10 @@ case "${1:-}" in
     check_profile "$profile" || exit $? ;;
   doctor) doctor ;;
   qualify) shift; exec bash "$A770B_PROJECT/harness/qualify.sh" "$@" ;;
+  strata-prep)
+    shift
+    exec python3 -B "$A770B_PROJECT/harness/strata_prep.py" "$@"
+    ;;
   engine) shift; exec python3 -B "$A770B_PROJECT/harness/engine_build.py" "$@" ;;
   fetch) shift; _model_transfer fetch "$@" ;;
   swap)

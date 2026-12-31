@@ -81,7 +81,7 @@ The report holds named checks, depth-tagged measurements, confirmed measurement 
 
 ### Exporting a row
 
-`export` writes `profile-row.json` and `profile-row.json.todo.json` into the job directory. With `--out <file>`, which must be outside the project, it writes `<file>` and `<file>.todo.json`. It refuses when a required statistic is missing; `--allow-incomplete` writes the row anyway and lists what is missing. The row is checked against the registry's rules on a scratch copy.
+`export` writes `profile-row.json` and `profile-row.json.todo.json` into the job directory. With `--out <file>`, which must be outside the project, it writes `<file>` and `<file>.todo.json`. It also writes `<file>.todo.md` summarizing Q4S page-cache memory beside `ram_gb_extra`, remaining fields, warnings, and three disposition choices. `export` refuses when a required statistic is missing; `--allow-incomplete` writes the row anyway and lists what is missing. The row is checked against the registry's rules on a scratch copy.
 
 - **The row carries** the model's file or directory name, serve settings, measured VRAM, host buffers, speed (measurement options only), far end, and delivered speed. It also carries [request figures](kit-tests.html#running-the-kit), the depth probe, kit stages, totals, measured tasks, useful window, and instrument. Missing boolean `conformance` values are mapped from `conformance_exit`. Supplied metadata (such as `params_b`, `quant`, `family`, `source`, or `capability`) is preserved and omitted from the todo list.
 - **You write** the fields left as `__TODO__` and those the todo file lists, such as the source, quantisation, sampling, `use_for` and published capability numbers.
