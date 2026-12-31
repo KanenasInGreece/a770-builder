@@ -24,6 +24,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import cards  # noqa: E402
+import engine_state  # noqa: E402
 import model_resolve  # noqa: E402
 import strata_managed  # noqa: E402
 
@@ -33,6 +34,11 @@ REQUIRED_TOOLS = (
     "iq_pack.py",
     "qwen4_strata_pack_fix.py",
     "extract_qwen4_strp.py",
+)
+REQUIRED_TOKENIZER_FILES = (
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "chat_template.jinja",
 )
 _INDEXED_SELECTOR_RE = re.compile(r"level_zero:[0-9]+")
 _CANDIDATE_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,47}")
@@ -111,7 +117,12 @@ def _make_slug(name: str) -> str:
     return slug[:40]
 
 
-def _write_private_json(path: Path, payload: dict) -> None:
+def _write_private_json(
+    path: Path,
+    payload: dict,
+    *,
+    validate_config: bool = False,
+) -> None:
     path_str = str(path)
     if os.path.islink(path_str):
         raise PrepError(f"refusing to write a symlink: {path_str}")
@@ -122,13 +133,15 @@ def _write_private_json(path: Path, payload: dict) -> None:
     if os.path.islink(str(parent)):
         raise PrepError(f"refusing to write through a symlink: {parent}")
     text = json.dumps(payload, indent=2) + "\n"
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(parent))
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=str(parent))
     try:
         os.chmod(tmp, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        if validate_config:
+            strata_managed.prepare_config(Path(tmp))
         if os.path.islink(path_str):
             raise PrepError(f"refusing to write a symlink: {path_str}")
         os.replace(tmp, path_str)
@@ -149,7 +162,7 @@ def _nearest_existing_dir(path: Path) -> Path:
     return current if current.is_dir() else current.parent
 
 
-def _discover_raw_inputs(raw_dir: Path) -> tuple[Path, Path, Path, list[Path]]:
+def _discover_raw_inputs(raw_dir: Path) -> tuple[Path, Path, Path, list[Path], Path | None]:
     if not raw_dir.exists() or not raw_dir.is_dir():
         raise PrepError(f"--raw-dir is not an existing directory: {raw_dir}")
 
@@ -189,14 +202,14 @@ def _discover_raw_inputs(raw_dir: Path) -> tuple[Path, Path, Path, list[Path]]:
         raise PrepError(f"missing tokenizer/ directory in {raw_dir}")
 
     tok_entries = sorted(tokenizer_dir.iterdir(), key=lambda p: p.name)
-    staged_files: list[Path] = []
+    staged_tok_files: list[Path] = []
     for entry in tok_entries:
         if entry.is_symlink():
             raise PrepError(f"refusing symlinked entry in tokenizer/: {entry}")
         if entry.is_file():
-            staged_files.append(entry)
+            staged_tok_files.append(entry)
 
-    for required in ("tokenizer.json", "tokenizer_config.json"):
+    for required in REQUIRED_TOKENIZER_FILES:
         req_path = tokenizer_dir / required
         if req_path.is_symlink():
             raise PrepError(f"refusing symlinked tokenizer file: {req_path}")
@@ -208,17 +221,75 @@ def _discover_raw_inputs(raw_dir: Path) -> tuple[Path, Path, Path, list[Path]]:
             f"tokenizer/ holds a Strata pack stub, not a Hugging Face tokenizer: {tokenizer_dir}"
         )
 
-    gen_cfg = raw_dir / "generation_config.json"
-    if not (tokenizer_dir / "generation_config.json").exists():
-        if gen_cfg.is_symlink():
-            raise PrepError(f"refusing symlinked generation_config.json: {gen_cfg}")
-        if gen_cfg.is_file():
-            staged_files.append(gen_cfg)
+    tok_gen_cfg = tokenizer_dir / "generation_config.json"
+    root_gen_cfg = raw_dir / "generation_config.json"
+    gen_cfg_src: Path | None = None
+    if tok_gen_cfg.is_symlink():
+        raise PrepError(f"refusing symlinked generation_config.json: {tok_gen_cfg}")
+    if tok_gen_cfg.is_file():
+        gen_cfg_src = tok_gen_cfg
+    else:
+        if root_gen_cfg.is_symlink():
+            raise PrepError(f"refusing symlinked generation_config.json: {root_gen_cfg}")
+        if root_gen_cfg.is_file():
+            gen_cfg_src = root_gen_cfg
 
-    return strata_file, ple_file, tokenizer_dir, staged_files
+    return strata_file, ple_file, tokenizer_dir, staged_tok_files, gen_cfg_src
 
 
-def _discover_strata_runtime() -> tuple[Path, Path, Path, Path, Path]:
+def _check_existing_out_dir(out_dir: Path, strata_stem: str) -> None:
+    if not out_dir.exists():
+        return
+    if out_dir.is_symlink():
+        raise PrepError(f"refusing symlinked --out-dir: {out_dir}")
+    if not out_dir.is_dir():
+        raise PrepError(f"--out-dir exists and is not a directory: {out_dir}")
+
+    for name in (
+        "tokenizer-compat",
+        "pack",
+        "profile.bin",
+        f"{strata_stem}-main.gguf",
+        "generation_config.json",
+    ):
+        target = out_dir / name
+        if target.is_symlink():
+            raise PrepError(f"refusing symlinked path inside --out-dir: {target}")
+
+    tok_compat = out_dir / "tokenizer-compat"
+    if tok_compat.is_dir():
+        for entry in sorted(tok_compat.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink():
+                raise PrepError(f"refusing symlinked entry inside tokenizer-compat/: {entry}")
+
+
+def _engine_bin_from_lock() -> Path | None:
+    data_dir = os.environ.get("A770B_DATA", "").strip()
+    if not data_dir:
+        return None
+    try:
+        lock = engine_state.read_lock(data_dir)
+    except (engine_state.EngineLockError, OSError, ValueError):
+        return None
+    if not isinstance(lock, dict):
+        return None
+    recipes = lock.get("recipes")
+    strata_rec = recipes.get("strata") if isinstance(recipes, dict) else None
+    if not isinstance(strata_rec, dict):
+        return None
+    active = strata_rec.get("active_build")
+    builds = strata_rec.get("builds")
+    bdata = builds.get(active) if isinstance(active, str) and isinstance(builds, dict) else None
+    raw_bin = bdata.get("engine_bin") if isinstance(bdata, dict) else None
+    if not isinstance(raw_bin, str) or not raw_bin.strip():
+        return None
+    candidate = Path(raw_bin.strip())
+    if not candidate.is_absolute():
+        return None
+    return candidate
+
+
+def _discover_strata_runtime() -> tuple[Path, Path, Path, Path]:
     raw_root = os.environ.get("A770B_STRATA_ROOT", "").strip()
     raw_python = os.environ.get("A770B_STRATA_PYTHON", "").strip()
     if not raw_root or not raw_python:
@@ -232,31 +303,24 @@ def _discover_strata_runtime() -> tuple[Path, Path, Path, Path, Path]:
     if not python.is_file() or not os.access(python, os.X_OK):
         raise PrepError(f"A770B_STRATA_PYTHON is not an executable file: {python}")
 
-    tools_dir = root / "src" / "terminal" / "tools"
+    tools_dir = root / "terminal" / "tools"
     if not tools_dir.is_dir():
-        fallback = root / "tools"
-        if fallback.is_dir():
-            tools_dir = fallback
-        else:
-            raise PrepError(
-                f"Strata tools directory not found at {root / 'src' / 'terminal' / 'tools'} "
-                f"or {fallback}"
-            )
+        raise PrepError(f"Strata tools directory not found at {tools_dir}")
 
     for script_name in REQUIRED_TOOLS:
         script_path = tools_dir / script_name
         if script_path.is_symlink() or not script_path.is_file():
             raise PrepError(f"missing or symlinked Strata tool script: {script_path}")
 
-    engine_bin = root / "engine" / "strata"
+    lock_bin = _engine_bin_from_lock()
+    engine_bin = lock_bin if lock_bin is not None else (root.parent / "engine" / "strata")
     if engine_bin.is_symlink() or not engine_bin.is_file() or not os.access(engine_bin, os.X_OK):
         raise PrepError(f"missing, symlinked, or non-executable Strata engine binary: {engine_bin}")
 
-    run_cwd = root / "src" if (root / "src").is_dir() else root
-    return root, python, tools_dir, engine_bin, run_cwd
+    return root, python, tools_dir, engine_bin
 
 
-def _resolve_selector() -> tuple[str | None, str]:
+def _resolve_selector() -> tuple[str | None, str, str | None]:
     strata_sel = os.environ.get("A770B_STRATA_ONEAPI_DEVICE_SELECTOR", "").strip()
     if strata_sel:
         if not _INDEXED_SELECTOR_RE.fullmatch(strata_sel):
@@ -264,12 +328,13 @@ def _resolve_selector() -> tuple[str | None, str]:
                 "A770B_STRATA_ONEAPI_DEVICE_SELECTOR must be a single indexed "
                 "level_zero:<N> value"
             )
-        return strata_sel, "A770B_STRATA_ONEAPI_DEVICE_SELECTOR"
+        return strata_sel, "A770B_STRATA_ONEAPI_DEVICE_SELECTOR", None
 
     global_sel = os.environ.get("A770B_ONEAPI_DEVICE_SELECTOR", "").strip()
     if _INDEXED_SELECTOR_RE.fullmatch(global_sel):
-        return global_sel, "A770B_ONEAPI_DEVICE_SELECTOR"
+        return global_sel, "A770B_ONEAPI_DEVICE_SELECTOR", None
 
+    detail: str | None = None
     card_id = os.environ.get("A770B_CARD", "").strip()
     gpu_match = os.environ.get("A770B_GPU_MATCH", "").strip()
     if card_id:
@@ -281,11 +346,15 @@ def _resolve_selector() -> tuple[str | None, str]:
                 ids = strata_managed.level_zero_pci_ids()
                 matches = [idx for idx, dev_pci in enumerate(ids) if dev_pci == pci]
                 if len(matches) == 1:
-                    return f"level_zero:{matches[0]}", f"Level Zero PCI match ({card['pci']})"
-        except (OSError, ValueError, KeyError, cards.CardsError):
-            pass
+                    return f"level_zero:{matches[0]}", f"Level Zero PCI match ({card['pci']})", None
+                if len(matches) > 1:
+                    detail = f"multiple Level Zero devices match {card['pci']}: {matches}"
+                else:
+                    detail = f"no Level Zero device matches {card['pci']}"
+        except (OSError, ValueError, KeyError, cards.CardsError) as exc:
+            detail = str(exc)
 
-    return None, "unresolved"
+    return None, "unresolved", detail
 
 
 def _build_commands(
@@ -294,40 +363,52 @@ def _build_commands(
     strata_file: Path,
     ple_file: Path,
     out_dir: Path,
-    tok_compat: Path,
-) -> list[list[str]]:
+) -> list[tuple[list[str], dict[str, str]]]:
     stem = strata_file.stem
     main_gguf = out_dir / f"{stem}-main.gguf"
     pack_dir = out_dir / "pack"
     profile_bin = out_dir / "profile.bin"
     return [
-        [
-            str(python),
-            str(tools_dir / "qwen4_strata_to_gguf.py"),
-            "--strata", str(strata_file),
-            "--out", str(main_gguf),
-            "--hf-dir", str(tok_compat),
-            "--ple-gguf", str(ple_file),
-        ],
-        [
-            str(python),
-            str(tools_dir / "iq_pack.py"),
-            "--gguf", str(main_gguf),
-            "--out", str(pack_dir),
-        ],
-        [
-            str(python),
-            str(tools_dir / "qwen4_strata_pack_fix.py"),
-            str(pack_dir),
-            "--q4s",
-            "--strata", str(strata_file),
-        ],
-        [
-            str(python),
-            str(tools_dir / "extract_qwen4_strp.py"),
-            "--strata", str(strata_file),
-            "--out", str(profile_bin),
-        ],
+        (
+            [
+                str(python),
+                str(tools_dir / "qwen4_strata_to_gguf.py"),
+                "--strata", str(strata_file),
+                "--out", str(main_gguf),
+                "--hf-dir", str(out_dir),
+                "--ple-gguf", str(ple_file),
+            ],
+            {"Q4S_ROT": "0"},
+        ),
+        (
+            [
+                str(python),
+                str(tools_dir / "iq_pack.py"),
+                "--gguf", str(main_gguf),
+                "--out", str(pack_dir),
+                "--compat-bf16",
+            ],
+            {},
+        ),
+        (
+            [
+                str(python),
+                str(tools_dir / "qwen4_strata_pack_fix.py"),
+                str(pack_dir),
+                "--q4s",
+                "--strata", str(strata_file),
+            ],
+            {},
+        ),
+        (
+            [
+                str(python),
+                str(tools_dir / "extract_qwen4_strp.py"),
+                "--strata", str(strata_file),
+                "--out", str(profile_bin),
+            ],
+            {},
+        ),
     ]
 
 
@@ -335,13 +416,13 @@ def _format_gib(byte_count: int) -> str:
     return f"{byte_count / float(1024 ** 3):.2f} GiB"
 
 
-def _parse_ctx(raw: str) -> int:
+def _parse_positive_int(raw: str, flag: str) -> int:
     try:
         value = int(raw)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"--ctx must be a positive integer, got {raw!r}") from exc
+        raise argparse.ArgumentTypeError(f"{flag} must be a positive integer, got {raw!r}") from exc
     if value <= 0:
-        raise argparse.ArgumentTypeError(f"--ctx must be a positive integer, got {raw!r}")
+        raise argparse.ArgumentTypeError(f"{flag} must be a positive integer, got {raw!r}")
     return value
 
 
@@ -354,8 +435,19 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out-dir", help="Output directory (default: <raw-dir>-prepared)")
     parser.add_argument("--config-out", help="Prepared config path ending in .strata.json")
     parser.add_argument("--candidate-out", help="Optional candidate manifest path outside the project")
-    parser.add_argument("--ctx", type=_parse_ctx, default=122880, help="Target max context (default: 122880)")
+    parser.add_argument(
+        "--ctx",
+        type=lambda raw: _parse_positive_int(raw, "--ctx"),
+        default=122880,
+        help="Target max context (default: 122880)",
+    )
     parser.add_argument("--kv", default="int8", help="KV cache type (default: int8)")
+    parser.add_argument(
+        "--vram-reserve-mib",
+        type=lambda raw: _parse_positive_int(raw, "--vram-reserve-mib"),
+        default=3600,
+        help="VRAM reserve in MiB (default: 3600)",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--plan", action="store_true", help="Print the preparation plan and exit 0 with zero writes")
     mode.add_argument("--yes", action="store_true", help="Execute the preparation pipeline")
@@ -370,43 +462,57 @@ def _render_plan(
     candidate_out: Path | None,
     strata_file: Path,
     ple_file: Path,
-    staged_files: list[Path],
+    staged_tok_files: list[Path],
+    gen_cfg_src: Path | None,
     tok_compat: Path,
     run_cwd: Path,
+    engine_bin: Path,
     selector: str | None,
     selector_source: str,
+    selector_detail: str | None,
     required_bytes: int,
     free_bytes: int,
-    commands: list[list[str]],
+    commands: list[tuple[list[str], dict[str, str]]],
     ctx: int,
     kv: str,
+    vram_reserve_mib: int,
 ) -> str:
     sel_text = selector if selector else "<set ONEAPI_DEVICE_SELECTOR>"
     lines = [
         "strata-prep plan:",
-        f"  raw_dir:        {raw_dir}",
-        f"  out_dir:        {out_dir}",
-        f"  config_out:     {config_out}",
+        f"  raw_dir:          {raw_dir}",
+        f"  out_dir:          {out_dir}",
+        f"  config_out:       {config_out}",
     ]
     if candidate_out is not None:
-        lines.append(f"  candidate_out:  {candidate_out}")
+        lines.append(f"  candidate_out:    {candidate_out}")
     lines += [
-        f"  strata_file:    {strata_file}",
-        f"  ple_file:       {ple_file}",
-        f"  ctx / kv:       {ctx} / {kv}",
-        f"  cwd:            {run_cwd}",
-        f"  selector:       {sel_text} ({selector_source})",
-        f"  disk estimate:  {_format_gib(required_bytes)} required, {_format_gib(free_bytes)} free",
-        f"  stage dir:      {tok_compat}",
+        f"  strata_file:      {strata_file}",
+        f"  ple_file:         {ple_file}",
+        f"  engine_bin:       {engine_bin}",
+        f"  ctx / kv:         {ctx} / {kv}",
+        f"  vram_reserve_mib: {vram_reserve_mib}",
+        f"  cwd:              {run_cwd}",
+        f"  selector:         {sel_text} ({selector_source})",
+        f"  disk estimate:    {_format_gib(required_bytes)} required, {_format_gib(free_bytes)} free",
+        f"  stage dir:        {tok_compat}",
         "  staged files:",
     ]
-    for path in staged_files:
+    for path in staged_tok_files:
         lines.append(f"    - {path} -> {tok_compat / path.name}")
+    if gen_cfg_src is not None:
+        lines.append(f"    - {gen_cfg_src} -> {out_dir / 'generation_config.json'}")
     lines.append("  commands:")
-    for idx, cmd in enumerate(commands, start=1):
-        lines.append(f"    {idx}. " + " ".join(cmd))
+    for idx, (cmd, extra_env) in enumerate(commands, start=1):
+        prefix = " ".join(f"{k}={v}" for k, v in extra_env.items())
+        body = " ".join(cmd)
+        lines.append(f"    {idx}. {prefix + ' ' if prefix else ''}{body}")
     if not selector:
-        lines.append("  note: set A770B_STRATA_ONEAPI_DEVICE_SELECTOR=level_zero:<N> before running --yes")
+        reason = f" ({selector_detail})" if selector_detail else ""
+        lines.append(
+            f"  note: could not resolve selector{reason}; set "
+            "A770B_STRATA_ONEAPI_DEVICE_SELECTOR=level_zero:<N> before running --yes"
+        )
     if free_bytes < required_bytes:
         lines.append("  note: insufficient free disk space for --yes")
     return "\n".join(lines) + "\n"
@@ -424,6 +530,7 @@ def _build_prepared_config(
     selector: str,
     ctx: int,
     kv: str,
+    vram_reserve_mib: int,
 ) -> dict:
     main_gguf = out_dir / f"{strata_file.stem}-main.gguf"
     return {
@@ -441,7 +548,7 @@ def _build_prepared_config(
             "--kv", kv,
             "--spec", "2",
             "--max-context", str(ctx),
-            "--vram-reserve-mib", "3600",
+            "--vram-reserve-mib", str(vram_reserve_mib),
         ],
         "cwd": str(run_cwd),
         "tokenizer": str(out_dir / "pack" / "tokenizer"),
@@ -510,6 +617,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.candidate_out is not None:
             candidate_out = _refuse_symlink_and_parent(args.candidate_out, "--candidate-out")
 
+        project_real = os.path.realpath(str(PROJECT))
+        config_real = os.path.realpath(str(config_out))
+        if _is_equal_or_inside(project_real, config_real):
+            raise PrepError(f"--config-out must be outside A770B_PROJECT: {config_out}")
+        candidate_real: str | None = None
+        if candidate_out is not None:
+            candidate_real = os.path.realpath(str(candidate_out))
+            if _is_equal_or_inside(project_real, candidate_real):
+                raise PrepError(f"--candidate-out must be outside A770B_PROJECT: {candidate_out}")
+            if candidate_real == config_real:
+                raise PrepError(
+                    f"--candidate-out must not be the same path as --config-out: {candidate_out}"
+                )
+
         roots = _configured_model_roots()
         raw_real = _require_in_model_roots(raw_dir, "--raw-dir", roots)
         out_real = _require_in_model_roots(out_dir, "--out-dir", roots)
@@ -518,17 +639,10 @@ def main(argv: list[str] | None = None) -> int:
         if _is_equal_or_inside(raw_real, out_real):
             raise PrepError(f"--out-dir must not be equal to or inside --raw-dir: {out_dir}")
 
-        project_real = os.path.realpath(str(PROJECT))
-        if _is_equal_or_inside(project_real, config_real):
-            raise PrepError(f"--config-out must be outside A770B_PROJECT: {config_out}")
-        if candidate_out is not None:
-            candidate_real = os.path.realpath(str(candidate_out))
-            if _is_equal_or_inside(project_real, candidate_real):
-                raise PrepError(f"--candidate-out must be outside A770B_PROJECT: {candidate_out}")
-
-        strata_file, ple_file, tokenizer_dir, staged_files = _discover_raw_inputs(raw_dir)
-        _root, python, tools_dir, engine_bin, run_cwd = _discover_strata_runtime()
-        selector, selector_source = _resolve_selector()
+        strata_file, ple_file, tokenizer_dir, staged_tok_files, gen_cfg_src = _discover_raw_inputs(raw_dir)
+        _check_existing_out_dir(out_dir, strata_file.stem)
+        run_cwd, python, tools_dir, engine_bin = _discover_strata_runtime()
+        selector, selector_source, selector_detail = _resolve_selector()
 
         strata_size = strata_file.stat().st_size
         ple_size = ple_file.stat().st_size
@@ -536,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
         free_bytes = shutil.disk_usage(_nearest_existing_dir(out_dir)).free
 
         tok_compat = out_dir / "tokenizer-compat"
-        commands = _build_commands(python, tools_dir, strata_file, ple_file, out_dir, tok_compat)
+        commands = _build_commands(python, tools_dir, strata_file, ple_file, out_dir)
 
         plan_text = _render_plan(
             raw_dir=raw_dir,
@@ -545,16 +659,20 @@ def main(argv: list[str] | None = None) -> int:
             candidate_out=candidate_out,
             strata_file=strata_file,
             ple_file=ple_file,
-            staged_files=staged_files,
+            staged_tok_files=staged_tok_files,
+            gen_cfg_src=gen_cfg_src,
             tok_compat=tok_compat,
             run_cwd=run_cwd,
+            engine_bin=engine_bin,
             selector=selector,
             selector_source=selector_source,
+            selector_detail=selector_detail,
             required_bytes=required_bytes,
             free_bytes=free_bytes,
             commands=commands,
             ctx=args.ctx,
             kv=kv,
+            vram_reserve_mib=args.vram_reserve_mib,
         )
 
         if not args.yes:
@@ -565,8 +683,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         if not selector:
+            reason = f" ({selector_detail})" if selector_detail else ""
             raise PrepError(
-                "could not resolve ONEAPI_DEVICE_SELECTOR; set "
+                f"could not resolve ONEAPI_DEVICE_SELECTOR{reason}; set "
                 "A770B_STRATA_ONEAPI_DEVICE_SELECTOR=level_zero:<N> before running --yes"
             )
         if free_bytes < required_bytes:
@@ -577,13 +696,25 @@ def main(argv: list[str] | None = None) -> int:
 
         out_dir.mkdir(parents=True, exist_ok=True)
         tok_compat.mkdir(parents=True, exist_ok=True)
-        for src in staged_files:
+        _check_existing_out_dir(out_dir, strata_file.stem)
+        for src in staged_tok_files:
             if src.is_symlink() or not src.is_file():
                 raise PrepError(f"refusing non-regular or symlinked tokenizer file: {src}")
-            shutil.copy2(src, tok_compat / src.name)
+            dest = tok_compat / src.name
+            if dest.is_symlink():
+                raise PrepError(f"refusing symlinked destination file: {dest}")
+            shutil.copy2(src, dest)
+        if gen_cfg_src is not None:
+            if gen_cfg_src.is_symlink() or not gen_cfg_src.is_file():
+                raise PrepError(f"refusing non-regular or symlinked generation_config.json: {gen_cfg_src}")
+            dest = out_dir / "generation_config.json"
+            if dest.is_symlink():
+                raise PrepError(f"refusing symlinked destination file: {dest}")
+            shutil.copy2(gen_cfg_src, dest)
 
-        for cmd in commands:
-            proc = subprocess.run(cmd, cwd=str(run_cwd), check=False)
+        for cmd, extra_env in commands:
+            run_env = {**os.environ, **extra_env} if extra_env else None
+            proc = subprocess.run(cmd, cwd=str(run_cwd), env=run_env, check=False)
             if proc.returncode != 0:
                 sys.stderr.write(
                     f"strata-prep failed at {Path(cmd[1]).name} (exit {proc.returncode})\n"
@@ -602,11 +733,10 @@ def main(argv: list[str] | None = None) -> int:
             selector=selector,
             ctx=args.ctx,
             kv=kv,
+            vram_reserve_mib=args.vram_reserve_mib,
         )
-        _write_private_json(config_out, config_doc)
-
-        if os.environ.get("A770B_STRATA_ENGINE_SHA256", "").strip():
-            strata_managed.prepare_config(config_out)
+        validate_cfg = bool(os.environ.get("A770B_STRATA_ENGINE_SHA256", "").strip())
+        _write_private_json(config_out, config_doc, validate_config=validate_cfg)
 
         if candidate_out is not None:
             candidate_doc = _build_candidate_manifest(

@@ -4071,7 +4071,32 @@ def _render_todo_md(
         lines.append("- None")
 
     weight_name = os.path.basename(str(plan.get("artifact") or plan.get("model") or "<name>"))
+    is_strata = plan.get("engine") == "strata" or weight_name.lower().endswith(".strata.json")
     profile_hint = "<profile>"
+    if is_strata:
+        stem = re.sub(r"\.strata\.json$", "", weight_name, flags=re.IGNORECASE)
+        if stem.endswith("-prepared"):
+            raw_dir_name = stem[:-len("-prepared")]
+            prepared_dir_name = stem
+        else:
+            raw_dir_name = stem
+            prepared_dir_name = f"{stem}-prepared"
+        shelve_step = (
+            f"After the cold store copy matches, run `model-swap.sh out {raw_dir_name}` and "
+            f"`model-swap.sh out {prepared_dir_name}`. Regenerate `{weight_name}` with "
+            "`local-build.sh strata-prep` rather than swapping it."
+        )
+        shelve_only_step = (
+            f"After verifying the cold store copy matches, remove the local weight directories with "
+            f"`model-swap.sh out {raw_dir_name}` and `model-swap.sh out {prepared_dir_name}`. "
+            f"Regenerate `{weight_name}` with `local-build.sh strata-prep` rather than swapping it."
+        )
+    else:
+        shelve_step = f"After the cold store copy matches, run `local-build.sh swap out {weight_name} --yes`."
+        shelve_only_step = (
+            "After verifying the cold store copy matches, remove the local candidate copy with "
+            f"`local-build.sh swap out {weight_name} --yes`."
+        )
     lines += [
         "",
         "## Disposition options",
@@ -4080,19 +4105,19 @@ def _render_todo_md(
         "",
         "1. Fill every `__TODO__` field above in the exported profile row.",
         "2. Add the row to `config/registry/<card>.<mode>.json` and run `python3 harness/profiles.py check`.",
-        "3. Run `bash sync_local_build.sh` to update installed skill copies.",
+        "3. Run your skill-sync script if using installed skill copies.",
         f"4. Serve with `local-build.sh serve {profile_hint}`.",
         "",
         "### Option 2: Promote and shelve weights",
         "",
         "1. Fill every `__TODO__` field above and add the row to `config/registry/<card>.<mode>.json`.",
-        "2. Run `python3 harness/profiles.py check` and `bash sync_local_build.sh`.",
-        f"3. After the cold store copy matches, run `local-build.sh swap out {weight_name} --yes`.",
+        "2. Run `python3 harness/profiles.py check`, and run your skill-sync script if using installed skill copies.",
+        f"3. {shelve_step}",
         "",
         "### Option 3: Shelve without promoting",
         "",
         "1. Keep this qualification report and exported row for future reference.",
-        f"2. After verifying the cold store copy matches, remove the local candidate copy with `local-build.sh swap out {weight_name} --yes`.",
+        f"2. {shelve_only_step}",
         "",
     ]
     return "\n".join(lines)

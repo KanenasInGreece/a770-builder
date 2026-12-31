@@ -3116,6 +3116,7 @@ def test_export_job_writes_todo_md_with_q4s_page_cache_and_refuses_symlink(kit_e
     monkeypatch.setenv("A770B_CARD_MODE", "inference")
     row = _min_row("strata")
     row.pop("flash_attention", None)
+    row["model"] = "sample.strata.json"
     row["engine_tested"] = {"recipe": "strata", "build": "v0.2.38", "commit": "000000000"}
     profiles_file = tmp_path / "strata-profiles.json"
     profiles_file.write_text(json.dumps(_wrap(row, "sample-strata")))
@@ -3178,6 +3179,11 @@ def test_export_job_writes_todo_md_with_q4s_page_cache_and_refuses_symlink(kit_e
     assert "Option 1: Promote and serve" in text
     assert "Option 2: Promote and shelve weights" in text
     assert "Option 3: Shelve without promoting" in text
+    assert "model-swap.sh out sample" in text
+    assert "model-swap.sh out sample-prepared" in text
+    assert "strata-prep" in text
+    assert "skill-sync script if using installed skill copies" in text
+    assert "bash sync_local_build.sh" not in text
 
     # Refuses a symlinked .todo.md target without writing row.json or .todo.json.
     sym_out = out_dir / "sym-row.json"
