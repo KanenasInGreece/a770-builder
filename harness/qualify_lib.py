@@ -4082,13 +4082,16 @@ def _render_todo_md(
             raw_dir_name = stem
             prepared_dir_name = f"{stem}-prepared"
         shelve_step = (
-            f"After the cold store copy matches, run `model-swap.sh out {raw_dir_name}` and "
-            f"`model-swap.sh out {prepared_dir_name}`. Regenerate `{weight_name}` with "
-            "`local-build.sh strata-prep` rather than swapping it."
+            f"After the cold store copy matches, run `local-build.sh swap out {raw_dir_name} --yes` and "
+            f"`local-build.sh swap out {prepared_dir_name} --yes` (default directory names for `{stem}`; "
+            "check actual paths if a custom `--out-dir` or `--config-out` was used). "
+            f"Regenerate `{weight_name}` with `local-build.sh strata-prep` rather than swapping it."
         )
         shelve_only_step = (
             f"After verifying the cold store copy matches, remove the local weight directories with "
-            f"`model-swap.sh out {raw_dir_name}` and `model-swap.sh out {prepared_dir_name}`. "
+            f"`local-build.sh swap out {raw_dir_name} --yes` and "
+            f"`local-build.sh swap out {prepared_dir_name} --yes` (default directory names for `{stem}`; "
+            "check actual paths if a custom `--out-dir` or `--config-out` was used). "
             f"Regenerate `{weight_name}` with `local-build.sh strata-prep` rather than swapping it."
         )
     else:

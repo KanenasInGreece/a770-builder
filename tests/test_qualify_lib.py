@@ -3179,8 +3179,10 @@ def test_export_job_writes_todo_md_with_q4s_page_cache_and_refuses_symlink(kit_e
     assert "Option 1: Promote and serve" in text
     assert "Option 2: Promote and shelve weights" in text
     assert "Option 3: Shelve without promoting" in text
-    assert "model-swap.sh out sample" in text
-    assert "model-swap.sh out sample-prepared" in text
+    assert "local-build.sh swap out sample --yes" in text
+    assert "local-build.sh swap out sample-prepared --yes" in text
+    assert "default directory names for `sample`" in text
+    assert "model-swap.sh" not in text
     assert "strata-prep" in text
     assert "skill-sync script if using installed skill copies" in text
     assert "bash sync_local_build.sh" not in text

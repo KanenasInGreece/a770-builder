@@ -418,6 +418,37 @@ def test_refuses_symlinks_and_containment_violations(tmp_path, monkeypatch, caps
     assert "symlinked path inside --out-dir" in capsys.readouterr().err
     bad_gen.unlink()
 
+    bad_part = existing_out / "model-q4-main.gguf.part"
+    bad_part.symlink_to(secret)
+    assert strata_prep.main([
+        "--raw-dir", str(fx["raw_dir"]),
+        "--out-dir", str(existing_out),
+        "--plan",
+    ]) == 2
+    assert "model-q4-main.gguf.part" in capsys.readouterr().err
+    bad_part.unlink()
+
+    (existing_out / "pack" / "tokenizer").mkdir(parents=True)
+    bad_pack_entry = existing_out / "pack" / "weights.bin"
+    bad_pack_entry.symlink_to(secret)
+    assert strata_prep.main([
+        "--raw-dir", str(fx["raw_dir"]),
+        "--out-dir", str(existing_out),
+        "--plan",
+    ]) == 2
+    assert "symlinked entry inside pack/" in capsys.readouterr().err
+    bad_pack_entry.unlink()
+
+    bad_pack_tok = existing_out / "pack" / "tokenizer" / "vocab.json"
+    bad_pack_tok.symlink_to(secret)
+    assert strata_prep.main([
+        "--raw-dir", str(fx["raw_dir"]),
+        "--out-dir", str(existing_out),
+        "--plan",
+    ]) == 2
+    assert "symlinked entry inside pack/tokenizer/" in capsys.readouterr().err
+    bad_pack_tok.unlink()
+
     # Out-of-root raw-dir
     outside_raw = tmp_path / "outside-raw"
     outside_raw.mkdir()
@@ -554,6 +585,60 @@ def test_selector_resolution_fallbacks_and_preserved_error(tmp_path, monkeypatch
     assert "A770B_STRATA_ONEAPI_DEVICE_SELECTOR" in err_out
 
 
+def test_lock_checkout_mismatch_falls_back_or_refuses(tmp_path, monkeypatch, capsys):
+    fx = _make_fixture(tmp_path)
+    alt_dir = tmp_path / "other-engine"
+    alt_dir.mkdir()
+    alt_bin = alt_dir / "strata"
+    alt_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    alt_bin.chmod(0o755)
+    alt_sha = hashlib.sha256(alt_bin.read_bytes()).hexdigest()
+    other_checkout = tmp_path / "other-install" / "src"
+    other_checkout.mkdir(parents=True)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "engines.lock.json").write_text(
+        json.dumps({
+            "schema": 1,
+            "recipes": {
+                "strata": {
+                    "active_build": "v0.2.38",
+                    "builds": {
+                        "v0.2.38": {
+                            "channel": "tested",
+                            "built_at": "2026-12-30T00:00:00Z",
+                            "ca_refreshed": False,
+                            "checkout_dir": str(other_checkout),
+                            "engine_bin": str(alt_bin),
+                            "engine_sha256": alt_sha,
+                        },
+                    },
+                },
+            },
+            "accepted_engines": {},
+            "checks": {},
+        }),
+        encoding="utf-8",
+    )
+    env = dict(fx["env"])
+    env["A770B_DATA"] = str(data_dir)
+    _apply_env(monkeypatch, env)
+
+    # With sibling engine present, warn and fall back to sibling.
+    assert strata_prep.main(["--raw-dir", str(fx["raw_dir"]), "--plan"]) == 0
+    captured = capsys.readouterr()
+    assert f"engine_bin:       {fx['engine_bin']}" in captured.out
+    assert "differs from A770B_STRATA_ROOT" in captured.err
+
+    # Without sibling engine, refuse naming both paths.
+    fx["engine_bin"].unlink()
+    assert strata_prep.main(["--raw-dir", str(fx["raw_dir"]), "--plan"]) == 2
+    err = capsys.readouterr().err
+    assert str(other_checkout) in err
+    assert str(fx["strata_root"]) in err
+
+
 def test_failed_prepare_config_preserves_prior_config(tmp_path, monkeypatch, capsys):
     fx = _make_fixture(tmp_path)
     env = dict(fx["env"])
@@ -564,6 +649,7 @@ def test_failed_prepare_config_preserves_prior_config(tmp_path, monkeypatch, cap
     cfg_out = fx["models_root"] / "qwen.strata.json"
     cfg_out.write_text('{"keep": true}\n', encoding="utf-8")
 
+    # Early engine hash check refuses before running converter scripts.
     rc = strata_prep.main([
         "--raw-dir", str(fx["raw_dir"]),
         "--out-dir", str(out_dir),
@@ -573,6 +659,26 @@ def test_failed_prepare_config_preserves_prior_config(tmp_path, monkeypatch, cap
     captured = capsys.readouterr()
     assert rc == 2
     assert "A770B_STRATA_ENGINE_SHA256" in captured.err
+    assert not fx["log_file"].exists()
+    assert cfg_out.read_text(encoding="utf-8") == '{"keep": true}\n'
+
+    # Also verify prepare_config failure on temp file preserves prior config.
+    env["A770B_STRATA_ENGINE_SHA256"] = fx["engine_sha"]
+    _apply_env(monkeypatch, env)
+
+    def _fail_prepare(_path):
+        raise ValueError("synthetic prepare_config failure")
+
+    monkeypatch.setattr(strata_managed, "prepare_config", _fail_prepare)
+    rc2 = strata_prep.main([
+        "--raw-dir", str(fx["raw_dir"]),
+        "--out-dir", str(out_dir),
+        "--config-out", str(cfg_out),
+        "--yes",
+    ])
+    captured2 = capsys.readouterr()
+    assert rc2 == 2
+    assert "synthetic prepare_config failure" in captured2.err
     assert cfg_out.read_text(encoding="utf-8") == '{"keep": true}\n'
     leftovers = list(fx["models_root"].glob(".tmp-*"))
     assert leftovers == []

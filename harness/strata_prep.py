@@ -9,6 +9,7 @@ candidate manifest for `qualify start --candidate`.
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import math
 import os
@@ -250,6 +251,7 @@ def _check_existing_out_dir(out_dir: Path, strata_stem: str) -> None:
         "pack",
         "profile.bin",
         f"{strata_stem}-main.gguf",
+        f"{strata_stem}-main.gguf.part",
         "generation_config.json",
     ):
         target = out_dir / name
@@ -262,8 +264,19 @@ def _check_existing_out_dir(out_dir: Path, strata_stem: str) -> None:
             if entry.is_symlink():
                 raise PrepError(f"refusing symlinked entry inside tokenizer-compat/: {entry}")
 
+    pack_dir = out_dir / "pack"
+    if pack_dir.is_dir():
+        for entry in sorted(pack_dir.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink():
+                raise PrepError(f"refusing symlinked entry inside pack/: {entry}")
+        pack_tok = pack_dir / "tokenizer"
+        if pack_tok.is_dir():
+            for entry in sorted(pack_tok.iterdir(), key=lambda p: p.name):
+                if entry.is_symlink():
+                    raise PrepError(f"refusing symlinked entry inside pack/tokenizer/: {entry}")
 
-def _engine_bin_from_lock() -> Path | None:
+
+def _engine_bin_from_lock(strata_root: Path) -> Path | None:
     data_dir = os.environ.get("A770B_DATA", "").strip()
     if not data_dir:
         return None
@@ -280,12 +293,28 @@ def _engine_bin_from_lock() -> Path | None:
     active = strata_rec.get("active_build")
     builds = strata_rec.get("builds")
     bdata = builds.get(active) if isinstance(active, str) and isinstance(builds, dict) else None
-    raw_bin = bdata.get("engine_bin") if isinstance(bdata, dict) else None
+    if not isinstance(bdata, dict):
+        return None
+    raw_bin = bdata.get("engine_bin")
     if not isinstance(raw_bin, str) or not raw_bin.strip():
         return None
     candidate = Path(raw_bin.strip())
     if not candidate.is_absolute():
         return None
+    raw_checkout = bdata.get("checkout_dir")
+    if isinstance(raw_checkout, str) and raw_checkout.strip():
+        if os.path.realpath(raw_checkout.strip()) != os.path.realpath(str(strata_root)):
+            sibling = strata_root.parent / "engine" / "strata"
+            if not sibling.is_symlink() and sibling.is_file() and os.access(sibling, os.X_OK):
+                sys.stderr.write(
+                    f"strata-prep: warning: engines.lock.json checkout_dir {raw_checkout.strip()} "
+                    f"differs from A770B_STRATA_ROOT {strata_root}; using {sibling}\n"
+                )
+                return sibling
+            raise PrepError(
+                f"engines.lock.json checkout_dir {raw_checkout.strip()} disagrees with "
+                f"A770B_STRATA_ROOT {strata_root} and sibling engine {sibling} is unavailable"
+            )
     return candidate
 
 
@@ -312,7 +341,7 @@ def _discover_strata_runtime() -> tuple[Path, Path, Path, Path]:
         if script_path.is_symlink() or not script_path.is_file():
             raise PrepError(f"missing or symlinked Strata tool script: {script_path}")
 
-    lock_bin = _engine_bin_from_lock()
+    lock_bin = _engine_bin_from_lock(root)
     engine_bin = lock_bin if lock_bin is not None else (root.parent / "engine" / "strata")
     if engine_bin.is_symlink() or not engine_bin.is_file() or not os.access(engine_bin, os.X_OK):
         raise PrepError(f"missing, symlinked, or non-executable Strata engine binary: {engine_bin}")
@@ -513,6 +542,10 @@ def _render_plan(
             f"  note: could not resolve selector{reason}; set "
             "A770B_STRATA_ONEAPI_DEVICE_SELECTOR=level_zero:<N> before running --yes"
         )
+    if not os.environ.get("A770B_STRATA_ENGINE_SHA256", "").strip():
+        lines.append(
+            "  note: A770B_STRATA_ENGINE_SHA256 is unset; prepare_config validation will be skipped"
+        )
     if free_bytes < required_bytes:
         lines.append("  note: insufficient free disk space for --yes")
     return "\n".join(lines) + "\n"
@@ -692,6 +725,19 @@ def main(argv: list[str] | None = None) -> int:
             raise PrepError(
                 f"insufficient disk space on {_nearest_existing_dir(out_dir)}: "
                 f"{_format_gib(free_bytes)} free, {_format_gib(required_bytes)} required"
+            )
+
+        expected_sha = os.environ.get("A770B_STRATA_ENGINE_SHA256", "").strip()
+        if expected_sha:
+            actual_sha = strata_managed.file_digest(engine_bin)
+            if not hmac.compare_digest(actual_sha, expected_sha):
+                raise PrepError(
+                    f"engine binary {engine_bin} does not match A770B_STRATA_ENGINE_SHA256"
+                )
+        else:
+            sys.stderr.write(
+                "strata-prep: warning: A770B_STRATA_ENGINE_SHA256 is unset; "
+                "prepare_config validation will be skipped\n"
             )
 
         out_dir.mkdir(parents=True, exist_ok=True)
