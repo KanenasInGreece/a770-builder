@@ -542,7 +542,7 @@ def _render_plan(
             f"  note: could not resolve selector{reason}; set "
             "A770B_STRATA_ONEAPI_DEVICE_SELECTOR=level_zero:<N> before running --yes"
         )
-    if not os.environ.get("A770B_STRATA_ENGINE_SHA256", "").strip():
+    if not os.environ.get("A770B_STRATA_ENGINE_SHA256", ""):
         lines.append(
             "  note: A770B_STRATA_ENGINE_SHA256 is unset; prepare_config validation will be skipped"
         )
@@ -727,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{_format_gib(free_bytes)} free, {_format_gib(required_bytes)} required"
             )
 
-        expected_sha = os.environ.get("A770B_STRATA_ENGINE_SHA256", "").strip()
+        expected_sha = os.environ.get("A770B_STRATA_ENGINE_SHA256", "")
         if expected_sha:
             actual_sha = strata_managed.file_digest(engine_bin)
             if not hmac.compare_digest(actual_sha, expected_sha):
@@ -781,7 +781,7 @@ def main(argv: list[str] | None = None) -> int:
             kv=kv,
             vram_reserve_mib=args.vram_reserve_mib,
         )
-        validate_cfg = bool(os.environ.get("A770B_STRATA_ENGINE_SHA256", "").strip())
+        validate_cfg = bool(expected_sha)
         _write_private_json(config_out, config_doc, validate_config=validate_cfg)
 
         if candidate_out is not None:
