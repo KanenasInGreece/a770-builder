@@ -1236,7 +1236,10 @@ def test_docs_forbid_an_agent_setting_switch_or_the_seat_profile():
     )
     skill = (ROOT / "skills" / "local-build" / "SKILL.md").read_text(encoding="utf-8")
     running = (ROOT / "docs" / "src" / "running.md").read_text(encoding="utf-8")
-    assert sentence in skill
+    assert "`A770B_SWITCH`" in skill
+    assert "`A770B_SEAT_PROFILE`" in skill
+    assert "outranks `builder.env`" in skill
+    assert "Keep `A770B_SWITCH` and `A770B_SEAT_PROFILE` unset" in skill
     assert sentence in running
     assert "honours an exported `A770B_REPLACE`" in running
 
