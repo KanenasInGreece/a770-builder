@@ -423,11 +423,15 @@ _serve_start(){ # start; the serve script owns the ready wait. 1 = start failed
       export A770B_IMAGE_SOURCE="${A770B_RESOLVED_IMAGE_SOURCE:-}"
       export A770B_IMAGE_SOURCE_VAR="${A770B_RESOLVED_IMAGE_VAR}"
     fi
+    unset THINKING_MODE THINKING_EFFORT THINKING_BUDGET THINKING_BUDGET_MESSAGE THINKING_PRESERVE
+    [ -n "$thinking_mode" ] && export THINKING_MODE="$thinking_mode"
+    [ -n "$thinking_effort" ] && export THINKING_EFFORT="$thinking_effort"
+    [ -n "$thinking_budget" ] && export THINKING_BUDGET="$thinking_budget"
+    [ -n "$thinking_budget_message" ] && export THINKING_BUDGET_MESSAGE="$thinking_budget_message"
+    [ -n "$thinking_preserve" ] && export THINKING_PRESERVE="$thinking_preserve"
     QUANT=$quant TOOL_PARSER=$tool_parser REASONING_PARSER=$reasoning_parser \
       A770B_IMAGE_OPTIONS=$image_options \
       KV_K=$kv KV_V=${kv_v:-$kv} REASONING=$reasoning \
-      THINKING_MODE=$thinking_mode THINKING_EFFORT=$thinking_effort THINKING_BUDGET=$thinking_budget \
-      THINKING_BUDGET_MESSAGE=$thinking_budget_message THINKING_PRESERVE=$thinking_preserve \
       bash "$SERVE" start "$gguf" "$ctx" $extra
   ) || return 1
   _write_serve_evidence "$p" "${A770B_SERVED_BACKEND:-}" "$gguf"

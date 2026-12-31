@@ -55,7 +55,7 @@ plain_trunc() {
 }
 
 usage() {
-  printf '%s\n' "usage: qualify.sh start [--engine <llama|llama.cpp|vllm|sglang|strata> --model <name> | --candidate <manifest.json>] [--profiles-file <file>] [--ctx N] [--backend vulkan|sycl] [--tokenizer <dir>] [--kv T] [--kv-v T] [--extra <flags>] [--reasoning on|off] [--reasoning-budget N] [--stages a,b] [--refs-repeat N] [--absorb-max-s N] [--skip-window] [--no-suite] [--fit-only] [--dry-run] [--foreground] | status [job] | wait <job> [--timeout S] | result <job> [--json] | export <job> [--out <file>] [--allow-incomplete] | stop <job> | list" >&2
+  printf '%s\n' "usage: qualify.sh start [--engine <llama|llama.cpp|vllm|sglang|strata> --model <name> | --candidate <manifest.json>] [--profiles-file <file>] [--ctx N] [--backend vulkan|sycl] [--tokenizer <dir>] [--kv T] [--kv-v T] [--extra <flags>] [--reasoning on|off] [--reasoning-budget N] [--stages a,b] [--refs-repeat N] [--absorb-max-s N] [--skip-window] [--no-suite] [--fit-only] [--dry-run] [--foreground] | status [job] [--json] | wait <job> [--timeout S] | result <job> [--json] | export <job> [--out <file>] [--allow-incomplete] | stop <job> | list" >&2
   exit 2
 }
 
@@ -221,9 +221,10 @@ release_suite_server() {
 stop_server() {
   [ "${SERVER_STOPPED:-0}" = 1 ] && return 0
   local rc=0 stop_rc=0 cid="" engine
-  # Phase 3's target ends with the server. Stop the tracker before truncating
-  # so it cannot write the old pid back over the clear. Phase 5 publishes
-  # through run_suite.sh after this returns.
+  # Phase 3's target ends with the server. On warm-reuse runs, phase 5 takes
+  # over serving.pid without stopping the server first. Otherwise stop the
+  # tracker before truncating so it cannot write the old pid back over the
+  # clear, and phase 5 publishes through run_suite.sh after this returns.
   if [ -n "${TRACKER:-}" ]; then
     kill_helper "$TRACKER"
     wait "$TRACKER" 2>/dev/null || true
@@ -880,7 +881,67 @@ write_engine_evidence() {
       if [ "$engine" = strata ]; then
         bash "$here/serve_strata.sh" observe "$target" >/dev/null 2>&1 || true
       fi
-      cp -- "$target" "$dest" || true
+      python3 - "$target" "$dest" <<'PY' || true
+import json, os, stat, sys, tempfile
+
+src, dest = sys.argv[1], sys.argv[2]
+
+def load_obj(path):
+    if not path or os.path.islink(path):
+        return None
+    if os.path.islink(os.path.dirname(os.path.abspath(path))):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        doc = json.loads(b"".join(chunks).decode("utf-8"))
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+fresh = load_obj(src)
+if fresh is not None:
+    prev = load_obj(dest)
+    if prev is not None:
+        for key in ("weight_hashes", "observed_pinned_host_memory"):
+            old_val = prev.get(key)
+            new_val = fresh.get(key)
+            if old_val and not new_val:
+                fresh[key] = old_val
+    parent = os.path.dirname(os.path.abspath(dest)) or "."
+    if not os.path.islink(dest) and not os.path.islink(parent):
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=parent)
+        try:
+            os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(fresh, handle, indent=2)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            if not os.path.islink(dest):
+                os.replace(tmp, dest)
+                os.chmod(dest, 0o600)
+                tmp = ""
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.unlink(tmp)
+PY
       model=$(model_path "$(pget artifact)" 2>/dev/null || true)
       if [ -n "$model" ]; then
         python3 "$here/engine_evidence.py" attach-weights --evidence "$dest" --plan "$job/plan.json" --model "$model" --hash-cache "$A770B_DATA/model-hashes.json" >/dev/null 2>&1 || true
@@ -1225,6 +1286,7 @@ run_phases() {
   local engine model image rc=0
   engine=$(pget engine)
   GGUF=$(pget gguf)
+  REUSE_SERVER=$(pget reuse_server 2>/dev/null || printf '0\n')
   CTX=$(pget ctx)
   KV=$(pget kv)
   KV_V=$(pget kv_v)
@@ -1285,7 +1347,7 @@ run_phases() {
     local -a serve_argv=()
     mapfile -t serve_argv < <(pget serve_argv)
     run_tool serve a770b-qualify-serve "${serve_argv[@]}" || serve_rc=$?
-  elif [ "$engine" = "llama.cpp" ]; then
+  elif [ "$engine" = "llama.cpp" ] && [ "$GGUF" = 1 ]; then
     local -a extra_argv=() clean=()
     local item
     mapfile -t extra_argv < <(pget extra)
@@ -1377,15 +1439,27 @@ run_phases() {
   if floor_stop_phase; then
     return
   fi
-  phase stop-server
-  if ! stop_server; then
-    fail_job stop-server
-    return
-  fi
-  # stop writes the pinned-RAM observation too. Copy it before the suite,
-  # and only after this stop succeeded. A stub has no engine evidence.
-  if [ "$STUB" != 1 ] && [ "$engine" = strata ]; then
-    write_engine_evidence || true
+  if [ "$REUSE_SERVER" = 1 ]; then
+    if [ -n "${TRACKER:-}" ]; then
+      kill_helper "$TRACKER"
+      wait "$TRACKER" 2>/dev/null || true
+      TRACKER=""
+    fi
+    plain_trunc "$job/SERVING_CLEARED" || { fail_job preflight; return; }
+    if [ "$STUB" != 1 ] && [ "$engine" = strata ]; then
+      write_engine_evidence || true
+    fi
+  else
+    phase stop-server
+    if ! stop_server; then
+      fail_job stop-server
+      return
+    fi
+    # stop writes the pinned-RAM observation too. Copy it before the suite,
+    # and only after this stop succeeded. A stub has no engine evidence.
+    if [ "$STUB" != 1 ] && [ "$engine" = strata ]; then
+      write_engine_evidence || true
+    fi
   fi
   if [ "$(pget fit_only)" = 1 ] || [ "$(pget no_suite)" = 1 ]; then
     :
@@ -1426,6 +1500,16 @@ run_phases() {
         pass=$((pass + 1))
         left=$((left - 1))
       done
+    fi
+  fi
+  if [ "$REUSE_SERVER" = 1 ]; then
+    phase stop-server
+    if ! stop_server; then
+      fail_job stop-server
+      return
+    fi
+    if [ "$STUB" != 1 ] && [ "$engine" = strata ]; then
+      write_engine_evidence || true
     fi
   fi
   if [ -f "$job/DRIVER_ERROR" ]; then
@@ -1652,21 +1736,28 @@ cmd_start() {
 }
 
 cmd_status() {
-  local id=""
-  if [ $# -gt 0 ]; then
+  local id="" json=0
+  while [ $# -gt 0 ]; do
     case "$1" in
+      --json) json=1; shift ;;
       --*) die "unknown qualify option $1" ;;
+      *)
+        [ -z "$id" ] || die "unknown qualify option $1"
+        id=$1
+        shift
+        ;;
     esac
-    id=$1
-    shift
-  fi
-  [ $# -eq 0 ] || die "unknown qualify option $1"
+  done
   if [ -z "$id" ]; then
     id=$("${py[@]}" pick) || exit 2
   fi
   job=$(job_path "$id") || exit 2
   [ -d "$job" ] && [ ! -L "$job" ] || die "no such job"
-  "${py[@]}" status-show --job "$job"
+  if [ "$json" = 1 ]; then
+    "${py[@]}" status-show --job "$job"
+  else
+    "${py[@]}" status-human --job "$job"
+  fi
 }
 
 cmd_wait() {
