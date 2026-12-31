@@ -3109,3 +3109,83 @@ def test_status_human_formatting_and_symlink_safety(tmp_path, monkeypatch):
     (done / "strata-floor.json").write_text('{"reason":"floor"}\n')
     floor_text = ql.status_human(str(done))
     assert "trips: strata_floor_stop" in floor_text
+
+
+def test_export_job_writes_todo_md_with_q4s_page_cache_and_refuses_symlink(kit_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("A770B_CARD", "a770")
+    monkeypatch.setenv("A770B_CARD_MODE", "inference")
+    row = _min_row("strata")
+    row.pop("flash_attention", None)
+    row["engine_tested"] = {"recipe": "strata", "build": "v0.2.38", "commit": "000000000"}
+    profiles_file = tmp_path / "strata-profiles.json"
+    profiles_file.write_text(json.dumps(_wrap(row, "sample-strata")))
+    plan = ql.build_plan([
+        "--engine", "strata",
+        "--model", "sample-strata",
+        "--profiles-file", str(profiles_file),
+        "--tokenizer", "/tmp/tokenizer-dir",
+    ])
+    job = tmp_path / "strata-job"
+    job.mkdir(mode=0o700)
+    (job / "evidence").mkdir()
+    ql.init_job(str(job), plan, "setsid")
+    stats = _stats()
+    stats["ram_gb_extra"] = 0.0
+    collected = _measured_collected(stats)
+    collected["ram_gb_extra"] = 0.0
+    (job / "evidence" / "collected.json").write_text(json.dumps(collected))
+    page_cache_bytes = round(23.5 * (1024 ** 3))
+    (job / "evidence" / "engine-evidence.json").write_text(json.dumps({
+        "engine": "strata",
+        "source_commit": "91eb3c22e7e3986030e2304a5d6c77d7672c3494",
+        "observed_pinned_host_memory": {
+            "value_bytes": 0,
+            "source": "/tmp/engine.log",
+            "other_pinned_lines": [
+                {
+                    "kind": "q4s_page_cache",
+                    "value_bytes": page_cache_bytes,
+                    "reported_text": "Q4S experts mapped from file (23.5 GiB, OS page cache)",
+                    "included_in_value_bytes": False,
+                },
+            ],
+        },
+    }))
+    ql.summarise(str(job))
+
+    out_dir = tmp_path / "export-out"
+    out_dir.mkdir()
+    out = out_dir / "row.json"
+    written_out, written_todo = ql.export_job(str(job), str(out), False)
+    assert written_out == str(out)
+    assert written_todo == str(out) + ".todo.json"
+
+    todo_md = out_dir / "row.json.todo.md"
+    assert todo_md.is_file()
+    assert (todo_md.stat().st_mode & 0o777) == 0o600
+    text = todo_md.read_text(encoding="utf-8")
+    assert "# Post-qualification checklist" in text
+    assert "0.00 GiB pinned host buffers" in text
+    assert "Q4S OS page cache: 23.50 GiB" in text
+    assert "0.0 GiB pinned does NOT mean 0 GiB host RAM" in text
+    todo_doc = json.loads((out_dir / "row.json.todo.json").read_text(encoding="utf-8"))
+    assert todo_doc["fields"]
+    for field in todo_doc["fields"]:
+        assert f"`{field}`" in text
+    assert todo_doc.get("warnings")
+    for warning in todo_doc["warnings"]:
+        assert warning in text
+    assert "Option 1: Promote and serve" in text
+    assert "Option 2: Promote and shelve weights" in text
+    assert "Option 3: Shelve without promoting" in text
+
+    # Refuses a symlinked .todo.md target without writing row.json or .todo.json.
+    sym_out = out_dir / "sym-row.json"
+    sym_target = tmp_path / "do-not-touch.md"
+    sym_target.write_text("keep", encoding="utf-8")
+    (out_dir / "sym-row.json.todo.md").symlink_to(sym_target)
+    with pytest.raises(ql.QualifyError, match="symlink"):
+        ql.export_job(str(job), str(sym_out), False)
+    assert sym_target.read_text(encoding="utf-8") == "keep"
+    assert not sym_out.exists()
+    assert not (out_dir / "sym-row.json.todo.json").exists()

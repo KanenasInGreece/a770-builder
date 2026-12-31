@@ -3979,6 +3979,125 @@ def _install_scratch_cards(dest_dir: str) -> None:
     _write_private(dest, json.dumps(document, indent=2) + "\n")
 
 
+def _q4s_page_cache_gib(engine_evidence: dict | None) -> float | None:
+    """Extract Q4S OS page-cache GiB from Strata engine evidence when recorded."""
+    if not isinstance(engine_evidence, dict):
+        return None
+    observed = engine_evidence.get("observed_pinned_host_memory")
+    if not isinstance(observed, dict):
+        return None
+    direct = observed.get("q4s_page_cache")
+    if isinstance(direct, dict):
+        value = _number(direct.get("value_bytes"))
+        if value is not None and value >= 0:
+            return value / float(1024 ** 3)
+    elif _number(direct) is not None and float(direct) >= 0:
+        return float(direct) / float(1024 ** 3)
+    others = observed.get("other_pinned_lines")
+    if not isinstance(others, list):
+        return None
+    total = 0.0
+    found = False
+    for entry in others:
+        if not isinstance(entry, dict) or entry.get("kind") != "q4s_page_cache":
+            continue
+        value = _number(entry.get("value_bytes"))
+        if value is not None and value >= 0:
+            total += value
+            found = True
+    return total / float(1024 ** 3) if found else None
+
+
+def _render_todo_md(
+    plan: dict,
+    result: dict,
+    row: dict,
+    todo: dict,
+    engine_evidence: dict | None,
+) -> str:
+    """Render the concise post-qualification operator checklist markdown."""
+    model = row.get("model") or plan.get("artifact") or plan.get("model") or "model"
+    verdict = result.get("verdict") or "unknown"
+    suite = row.get("suite") if isinstance(row.get("suite"), dict) else None
+    if suite and suite.get("passed") is not None and suite.get("runs") is not None:
+        suite_text = f"{suite['passed']}/{suite['runs']} passed"
+    else:
+        suite_text = "not recorded"
+    vram_after = row.get("vram_gib_after_load")
+    vram_cap_raw = result.get("vram_cap")
+    vram_cap = _number(vram_cap_raw.get("value")) if isinstance(vram_cap_raw, dict) else _number(vram_cap_raw)
+    if vram_after is not None and vram_cap is not None:
+        vram_text = f"{float(vram_after):.2f} / {float(vram_cap):.2f} GiB"
+    elif vram_after is not None:
+        vram_text = f"{float(vram_after):.2f} GiB"
+    else:
+        vram_text = "unknown"
+
+    ram_extra = row.get("ram_gb_extra")
+    if ram_extra is None:
+        ram_extra = _number(result.get("ram_gb_extra"))
+    ram_text = f"{float(ram_extra):.2f} GiB pinned host buffers" if ram_extra is not None else "unknown"
+    page_cache_gib = _q4s_page_cache_gib(engine_evidence)
+    if page_cache_gib is not None:
+        ram_text += (
+            f"; Q4S OS page cache: {page_cache_gib:.2f} GiB "
+            "(note: 0.0 GiB pinned does NOT mean 0 GiB host RAM on Q4S packs)"
+        )
+
+    lines = [
+        f"# Post-qualification checklist — {model}",
+        "",
+        f"- **Verdict:** {verdict}",
+        f"- **Suite:** {suite_text}",
+        f"- **VRAM after load:** {vram_text}",
+        f"- **Host memory:** {ram_text}",
+        "",
+        "## Remaining `__TODO__` fields",
+        "",
+    ]
+    fields = todo.get("fields") or []
+    if fields:
+        for field in fields:
+            lines.append(f"- `{field}`")
+    else:
+        lines.append("- None")
+
+    warnings = todo.get("warnings") or []
+    lines += ["", "## Warnings", ""]
+    if warnings:
+        for warning in warnings:
+            lines.append(f"- {warning}")
+    else:
+        lines.append("- None")
+
+    weight_name = os.path.basename(str(plan.get("artifact") or plan.get("model") or "<name>"))
+    profile_hint = "<profile>"
+    lines += [
+        "",
+        "## Disposition options",
+        "",
+        "### Option 1: Promote and serve",
+        "",
+        "1. Fill every `__TODO__` field above in the exported profile row.",
+        "2. Add the row to `config/registry/<card>.<mode>.json` and run `python3 harness/profiles.py check`.",
+        "3. Run `bash sync_local_build.sh` to update installed skill copies.",
+        f"4. Serve with `local-build.sh serve {profile_hint}`.",
+        "",
+        "### Option 2: Promote and shelve weights",
+        "",
+        "1. Fill every `__TODO__` field above and add the row to `config/registry/<card>.<mode>.json`.",
+        "2. Run `python3 harness/profiles.py check` and `bash sync_local_build.sh`.",
+        f"3. After the cold store copy matches, run `local-build.sh swap out {weight_name} --yes`.",
+        "",
+        "### Option 3: Shelve without promoting",
+        "",
+        "1. Keep this qualification report and exported row for future reference.",
+        f"2. After verifying the cold store copy matches, remove the local candidate copy with `local-build.sh swap out {weight_name} --yes`.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, str]:
     """Write the row and the todo file. The project registry is not touched."""
     plan = _load_json(os.path.join(job, "plan.json"))
@@ -4116,9 +4235,15 @@ def export_job(job: str, out: str | None, allow_incomplete: bool) -> tuple[str, 
         raise QualifyError("profiles check failed: " + " | ".join(errors), 4)
     if warnings:
         todo["warnings"] = warnings
-    _write_private(out, json.dumps(row, indent=2) + "\n")
     todo_path = out + ".todo.json"
+    todo_md_path = out + ".todo.md"
+    if os.path.islink(todo_path):
+        raise QualifyError(f"refusing to write a symlink: {todo_path}")
+    if os.path.islink(todo_md_path):
+        raise QualifyError(f"refusing to write a symlink: {todo_md_path}")
+    _write_private(out, json.dumps(row, indent=2) + "\n")
     _write_private(todo_path, json.dumps(todo, indent=2) + "\n")
+    _write_private(todo_md_path, _render_todo_md(plan, result, row, todo, engine_evidence))
     return out, todo_path
 
 
