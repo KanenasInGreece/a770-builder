@@ -10,9 +10,10 @@ supports llama.cpp (Vulkan and SYCL), vLLM, SGLang and Strata. OpenCode calls th
 |---|---|
 | Check the machine | `bash skills/local-build/scripts/local-build.sh doctor` |
 | Serve a card | `bash skills/local-build/scripts/local-build.sh serve <card>` |
-| Status | `bash skills/local-build/scripts/local-build.sh status` |
+| Status | `bash skills/local-build/scripts/local-build.sh status [--repo <dir>] [--json]` |
 | Pick a card | `bash skills/local-build/scripts/local-build.sh profiles` / `menu` |
-| Profile a model | `bash skills/local-build/scripts/local-build.sh qualify start --engine <llama or llama.cpp, vllm, sglang, or strata> --model <name>`, then `qualify result <job>` and `qualify export <job>` |
+| Prepare a Strata pack | `bash skills/local-build/scripts/local-build.sh strata-prep --raw-dir <dir> --plan` |
+| Profile a model | `bash skills/local-build/scripts/local-build.sh qualify start --engine <llama or llama.cpp, vllm, sglang, or strata> --model <name>`, then `qualify status [job] [--json]`, `qualify result <job>`, and `qualify export <job>` |
 | Validate the registry | `python3 harness/profiles.py check` |
 | Test | `uv run --with pytest python -m pytest -q tests/` (real kernel OOM tests require `A770B_OOM_TESTS=1` and raise desktop notifications; some default tests also create transient user scopes) |
 | Self-test | `env -u A770B_CARD_MODE -u A770B_PROFILES_FILE -u A770B_CORPUS_FILE A770B_PROJECT=$PWD bash tests/selftest.sh` |
@@ -36,7 +37,13 @@ differs, even when the kernel is the same.
 
 ## The ladder
 
-The default profiling step for llama.cpp, vLLM, and SGLang is `local-build.sh qualify start`, then `qualify result` and `qualify export`. A result holds the required statistics, the measurement switches for that engine, and whether each switch was confirmed. The runner returns facts and a verdict of `pass` when every non-skipped check passes with no missing statistics, otherwise `needs-review`. It does not add a profile. `harness/ladder.sh` runs the same rungs and is how to debug one rung. It is not the default.
+The default profiling step for llama.cpp, vLLM, SGLang, and Strata is `local-build.sh qualify start`.
+Monitor detached jobs with `qualify status [job] [--json]`, then run `qualify result` and `qualify export`.
+On the default single pass, profile, candidate, and `.strata.json` runs reuse one healthy server from `memory` into `suite`.
+`qualify export` writes `<out>.todo.md` with remaining fields, warnings, and Q4S page-cache host memory beside `ram_gb_extra`.
+A result holds required statistics, engine measurement switches, and confirmation flags.
+The runner assigns `pass` when every non-skipped check passes with no missing statistics, and `needs-review` otherwise.
+It does not add a profile. `harness/ladder.sh` runs the same rungs to debug one rung. It is not the default.
 
 `ladder.sh` runs six rungs in order and stops at the first failure:
 

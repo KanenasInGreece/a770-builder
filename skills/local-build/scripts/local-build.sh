@@ -3,7 +3,7 @@
 #   run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]]     (no worktree = the default seat, A770B_SEAT)
 #   verify <label|patch> [<worktree>] [--test "<cmd>"] [--timeout S]   re-run a capture's tests inside a fresh sandbox
 #   reset [<worktree>]                                          discard everything in the seat that is not committed (ignored files too)
-#   serve <profile> [--accept-build] [--override-check] [--override-lock] [--replace] [--measure] | bench <profile> [--pp <sizes>] [--override-lock] [--replace] [--dry-run] | use [<profile>|--clear] | status [--repo <dir>] | profiles [--name N] | menu | models [--json] | stop | stop-run (end the run in progress by its own pid) | version (--version)
+#   serve <profile> [--accept-build] [--override-check] [--override-lock] [--replace] [--measure] | bench <profile> [--pp <sizes>] [--override-lock] [--replace] [--dry-run] | use [<profile>|--clear] | status [--repo <dir>] [--json] | profiles [--name N] | menu | models [--json] | stop | stop-run (end the run in progress by its own pid) | version (--version)
 #   qualify start|status|wait|result|export|stop|list   a qualification that continues after its caller exits
 #   engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan])
 #   strata-prep --raw-dir <dir> [--out-dir <dir>] [--config-out <path.strata.json>] [--candidate-out <path.json>] [--ctx <int>] [--kv <type>] [--vram-reserve-mib <int>] [--plan | --yes]
@@ -203,7 +203,7 @@ else
   # menu lists rows and reads a server that is already up. It does not create data directories.
   [ "${1:-}" != menu ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   # engine defers data directory creation so read-only list/--plan/refused calls create nothing.
-  [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1
+  [ "${1:-}" != engine ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   # strata-prep defers data directory creation so --plan/refused calls create nothing.
   [ "${1:-}" != strata-prep ] || export A770B_DEFER_DATA_DIRS=1 PYTHONDONTWRITEBYTECODE=1
   if ! . "$A770B_PROJECT/harness/env.sh"; then
@@ -992,7 +992,11 @@ if isinstance(name, str):
   echo "▶ attached $A770B_HOST:$A770B_PORT model $A770B_ALIAS (not starting a server)"
 }
 status(){
-  local c cid strata_rc=0 repo="" seat_line="" n="" seat_sha="" short_seat="" branch="" repo_sha="" short_repo=""
+  local c cid cid_rc=0 strata_rc=0 strata_out="" repo="" json_out=0
+  local seat_line="" n="" seat_sha="" short_seat="" branch="" repo_sha="" short_repo=""
+  local _vram_s="" _vram_src="" _vram_src_raw="" _health="" _run_lock="unknown" _run_pid=""
+  local _srv_state="down" _srv_kind="none" _srv_profile="" _srv_model="" _srv_backend="" _live_json=""
+  local _seat_exists=0 _seat_git=0 _seat_dirty="" _parity=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --repo)
@@ -1000,11 +1004,224 @@ status(){
         repo="$2"
         shift 2
         ;;
+      --json)
+        json_out=1
+        shift
+        ;;
       *) die "unknown arg $1" ;;
     esac
   done
   if [ -n "$repo" ] && ! git -C "$repo" rev-parse --verify HEAD >/dev/null 2>&1; then
     die "status --repo: $repo is not a git repository with HEAD"
+  fi
+  if [ "$json_out" = 1 ]; then
+    c=$(current)
+    strata_out=$(bash "$A770B_PROJECT/harness/serve_strata.sh" status 2>/dev/null) || strata_rc=$?
+    if [ "$strata_rc" = 0 ]; then
+      _srv_kind="strata"
+      _srv_backend="strata"
+      case "$strata_out" in
+        "server: UP"*) _srv_state="up" ;;
+        "server: STARTING"*) _srv_state="starting" ;;
+        *) _srv_state="unknown" ;;
+      esac
+      _srv_model=$(printf '%s' "$strata_out" | python3 -B -c 'import sys; raw=sys.stdin.read().splitlines(); parts=[p.strip() for p in raw[0].split(" · ")] if raw else []; print(parts[2] if len(parts) >= 3 and parts[2] else "")' 2>/dev/null) || _srv_model=""
+    elif [ "$strata_rc" != 1 ]; then
+      _srv_state="unknown"
+      _srv_kind="unknown"
+    elif [ -n "$c" ]; then
+      _srv_state="up"
+      _srv_kind="pidfile"
+    else
+      cid=$(_compose_container_id) || cid_rc=$?
+      if [ "$cid_rc" -ne 0 ]; then
+        _srv_state="unknown"
+        _srv_kind="unknown"
+      elif [ -n "$cid" ]; then
+        _srv_state="up"
+        _srv_kind="container"
+      else
+        _srv_state="down"
+        _srv_kind="none"
+      fi
+    fi
+    if [ "$_srv_kind" = "pidfile" ] || [ "$_srv_kind" = "container" ]; then
+      if [ -f "$PIDF" ]; then
+        _live_json=$(python3 -B "$A770B_PROJECT/harness/live_backend.py" peek --path "$A770B_DATA/logs/live-backend.json" --pidfile "$PIDF" 2>/dev/null) || _live_json=""
+      fi
+      if [ -n "$_live_json" ]; then
+        _srv_profile=$(printf '%s' "$_live_json" | python3 -B -c 'import json,sys; d=json.load(sys.stdin); print(d.get("profile") or "")' 2>/dev/null) || _srv_profile=""
+        _srv_model=$(printf '%s' "$_live_json" | python3 -B -c 'import json,sys; d=json.load(sys.stdin); print(d.get("model") or "")' 2>/dev/null) || _srv_model=""
+        _srv_backend=$(printf '%s' "$_live_json" | python3 -B -c 'import json,sys; d=json.load(sys.stdin); print(d.get("backend") or "")' 2>/dev/null) || _srv_backend=""
+      fi
+    fi
+    _health=$(curl -s --max-time 3 "http://$A770B_HOST:$A770B_PORT/health" 2>/dev/null | head -c 256 || true)
+    _vram_s=$(gpu_used_gib tagged 2>/dev/null) || _vram_s="unavailable"
+    case "$_vram_s" in
+      *" "*)
+        _vram_src_raw=${_vram_s% *}
+        _vram_s=${_vram_s##* }
+        ;;
+    esac
+    if ! : 9>>"$A770B_DATA/logs/local-build.lock" 2>/dev/null; then
+      _run_lock="unknown"
+    elif ( flock -n 9 ) 9>>"$A770B_DATA/logs/local-build.lock"; then
+      _run_lock="free"
+    else
+      _run_lock="held"
+    fi
+    if _run_pid=$(run_pid_alive "$A770B_DATA/logs/run.pid" 2>/dev/null); then
+      :
+    else
+      _run_pid=""
+    fi
+    [ -e "$A770B_SEAT" ] && _seat_exists=1
+    if [ -d "$A770B_SEAT/.git" ]; then
+      _seat_git=1
+      _seat_dirty=$(seat_dirty "$A770B_SEAT" | wc -l | tr -d '[:space:]')
+      if seat_sha=$(git -C "$A770B_SEAT" rev-parse --verify HEAD 2>/dev/null); then
+        if ! branch=$(git -C "$A770B_SEAT" symbolic-ref --short HEAD 2>/dev/null); then
+          branch="detached"
+        fi
+      else
+        seat_sha=""
+        branch=""
+      fi
+    fi
+    if [ -n "$repo" ]; then
+      repo_sha=$(git -C "$repo" rev-parse --verify HEAD 2>/dev/null || true)
+      if [ "$_seat_git" != 1 ] || [ -z "$seat_sha" ] || [ -z "$repo_sha" ]; then
+        _parity="unknown"
+      elif [ "$seat_sha" = "$repo_sha" ]; then
+        _parity="matches"
+      else
+        _parity="stale"
+      fi
+    fi
+    _ST_CARD="${A770B_CARD:-}" \
+    _ST_CARD_MODE="${A770B_CARD_MODE:-}" \
+    _ST_PROJECT="${A770B_PROJECT:-}" \
+    _ST_DATA="${A770B_DATA:-}" \
+    _ST_REGISTRY="${A770B_PROFILES_FILE:-}" \
+    _ST_HOST="${A770B_HOST:-}" \
+    _ST_PORT="${A770B_PORT:-}" \
+    _ST_VRAM_CAP="${A770B_VRAM_CAP_GIB:-}" \
+    _ST_SEAT_PATH="${A770B_SEAT:-}" \
+    _ST_SEAT_LOCK_ERR="${A770B_SEAT_LOCK_ERROR:-}" \
+    _ST_SEAT_LOCK_VAL="${A770B_SEAT_PROFILE:-}" \
+    _ST_SEAT_LOCK_SRC="${A770B_SEAT_PROFILE_SOURCE:-}" \
+    _ST_SWITCH_POLICY="${A770B_SWITCH:-}" \
+    _ST_SWITCH_SRC="${A770B_SWITCH_SOURCE:-}" \
+    _ST_SRV_STATE="$_srv_state" \
+    _ST_SRV_KIND="$_srv_kind" \
+    _ST_SRV_PROFILE="$_srv_profile" \
+    _ST_SRV_MODEL="$_srv_model" \
+    _ST_SRV_BACKEND="$_srv_backend" \
+    _ST_HEALTH="$_health" \
+    _ST_VRAM_USED="$_vram_s" \
+    _ST_VRAM_SRC="$_vram_src_raw" \
+    _ST_RUN_LOCK="$_run_lock" \
+    _ST_RUN_PID="$_run_pid" \
+    _ST_SEAT_EXISTS="$_seat_exists" \
+    _ST_SEAT_GIT="$_seat_git" \
+    _ST_SEAT_DIRTY="$_seat_dirty" \
+    _ST_SEAT_BRANCH="$branch" \
+    _ST_SEAT_HEAD="$seat_sha" \
+    _ST_REPO="$repo" \
+    _ST_REPO_HEAD="$repo_sha" \
+    _ST_PARITY="$_parity" \
+    python3 -B - <<'PY'
+import json
+import os
+
+def opt_str(name):
+    val = os.environ.get(name, "")
+    return val if val != "" else None
+
+def opt_float(name):
+    val = os.environ.get(name, "").strip()
+    if not val or val == "unavailable":
+        return None
+    try:
+        return float(val)
+    except ValueError:
+        return None
+
+def opt_int(name):
+    val = os.environ.get(name, "").strip()
+    if not val:
+        return None
+    try:
+        return int(val)
+    except ValueError:
+        return None
+
+seat_git = os.environ.get("_ST_SEAT_GIT") == "1"
+dirty_count = opt_int("_ST_SEAT_DIRTY") if seat_git else None
+clean = (dirty_count == 0) if (seat_git and dirty_count is not None) else None
+run_pid = opt_int("_ST_RUN_PID")
+seat_lock_err = opt_str("_ST_SEAT_LOCK_ERR")
+seat_lock_val = opt_str("_ST_SEAT_LOCK_VAL")
+if seat_lock_err:
+    seat_lock = f"unusable ({seat_lock_err})"
+    seat_lock_src = opt_str("_ST_SEAT_LOCK_SRC")
+elif seat_lock_val:
+    seat_lock = seat_lock_val
+    seat_lock_src = opt_str("_ST_SEAT_LOCK_SRC") or "environment"
+else:
+    seat_lock = None
+    seat_lock_src = None
+switch_policy = opt_str("_ST_SWITCH_POLICY")
+switch_src = opt_str("_ST_SWITCH_SRC")
+
+payload = {
+    "card": opt_str("_ST_CARD"),
+    "card_mode": opt_str("_ST_CARD_MODE"),
+    "project": os.environ.get("_ST_PROJECT", ""),
+    "data": os.environ.get("_ST_DATA", ""),
+    "registry": opt_str("_ST_REGISTRY"),
+    "server": {
+        "state": os.environ.get("_ST_SRV_STATE", "unknown"),
+        "kind": os.environ.get("_ST_SRV_KIND", "unknown"),
+        "profile": opt_str("_ST_SRV_PROFILE"),
+        "model": opt_str("_ST_SRV_MODEL"),
+        "backend": opt_str("_ST_SRV_BACKEND"),
+        "host": os.environ.get("_ST_HOST", ""),
+        "port": opt_int("_ST_PORT"),
+        "health": opt_str("_ST_HEALTH"),
+    },
+    "vram": {
+        "used_gib": opt_float("_ST_VRAM_USED"),
+        "cap_gib": opt_float("_ST_VRAM_CAP"),
+        "source": opt_str("_ST_VRAM_SRC"),
+    },
+    "locks": {
+        "run_lock": os.environ.get("_ST_RUN_LOCK", "unknown"),
+        "seat_lock": seat_lock,
+        "seat_lock_source": seat_lock_src,
+        "switch_policy": switch_policy,
+        "switch_source": switch_src,
+    },
+    "active_run": {
+        "pid": run_pid,
+        "running": run_pid is not None,
+    },
+    "seat": {
+        "path": os.environ.get("_ST_SEAT_PATH", ""),
+        "exists": os.environ.get("_ST_SEAT_EXISTS") == "1",
+        "is_git_clone": seat_git,
+        "clean": clean,
+        "dirty_count": dirty_count,
+        "branch": opt_str("_ST_SEAT_BRANCH"),
+        "head": opt_str("_ST_SEAT_HEAD"),
+        "repo": opt_str("_ST_REPO"),
+        "repo_head": opt_str("_ST_REPO_HEAD"),
+        "parity": opt_str("_ST_PARITY"),
+    },
+}
+print(json.dumps(payload, indent=2))
+PY
+    return 0
   fi
   c=$(current); version 2>&1
   bash "$A770B_PROJECT/harness/serve_strata.sh" status || strata_rc=$?
@@ -1017,7 +1234,7 @@ status(){
     else echo "server: down"; fi
   fi
   curl -s --max-time 3 "http://$A770B_HOST:$A770B_PORT/health" 2>/dev/null | head -c 80; echo
-  local _vram_s _vram_src=""; _vram_s=$(gpu_used_gib tagged 2>/dev/null) || _vram_s="unavailable"
+  _vram_s=$(gpu_used_gib tagged 2>/dev/null) || _vram_s="unavailable"
   case "$_vram_s" in *" "*) _vram_src=" (VRAM source: ${_vram_s% *})"; _vram_s=${_vram_s##* } ;; esac
   if [ "$_vram_s" = "unavailable" ] || [ -z "$_vram_s" ]; then
     echo "builder card: $A770B_DEVICE ($A770B_GPU_MATCH) · mode $A770B_CARD_MODE · registry $A770B_PROFILES_FILE · VRAM used unavailable · cap $A770B_VRAM_CAP_GIB"
@@ -2702,6 +2919,6 @@ else:
     reset_worktree "$WT"; trap - EXIT INT TERM
     echo "▶ verify: $verdict (public=$pub_state hidden=$hid_state) · reported: ${summary:-no pytest summary line} · $OUT"
     exit "$vrc" ;;
-  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status [--repo <dir>] | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | uninstall [--yes] | version | check-update" >&2; exit 2 ;;
+  *) echo "usage: local-build.sh run [<worktree>] <brief.md> [--spec <spec.json>] [--profile <name>] [--override-lock] [--replace] [--measure] [--timeout S] [--base-url http://host:port[/v1] --served-model-name NAME [--engine strata]] | verify <label|patch> [<worktree>] [--test \"<cmd>\"] [--timeout S] | reset [<worktree>] | serve <profile> [--override-lock] [--replace] [--measure] | bench <profile> [--override-lock] [--replace] [--pp <sizes>] [--dry-run] | use [<profile>|--clear] | status [--repo <dir>] [--json] | profiles [--name N] | menu | models [--json] | report [--json] | doctor | stop | stop-run | qualify start|status|wait|result|export|stop|list | engine (list [--json] | build <recipe> [--build tested|latest|<n>] [--sycl-target <t>] [--yes] [--plan] | update <recipe> [--sycl-target <t>] [--yes] [--plan]) | strata-prep --raw-dir <dir> [--out-dir <dir>] [--config-out <path.strata.json>] [--candidate-out <path.json>] [--ctx <int>] [--kv <type>] [--vram-reserve-mib <int>] [--plan | --yes] | fetch <profile> [--yes] | swap in <profile|name> | swap out <name> --yes | setup [--plan | --apply --yes] [--engines a,b] [--models DIR[:DIR...]] [--store DIR[:DIR...]] [--download-dir DIR] [--refuse PATH[:PATH...]] [--seat-repo DIR] [--json] | setup-opencode [--yes] | uninstall [--yes] | version | check-update" >&2; exit 2 ;;
 esac
 fi

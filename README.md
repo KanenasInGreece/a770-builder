@@ -1,82 +1,144 @@
 # a770-builder
 
-`a770-builder` turns a local Intel Arc GPU into a sandboxed coding seat for AI coding agents, and ships the profiling kit that measures which models and inference engines earn a place on that card.
+`a770-builder` turns a local Intel Arc GPU into a sandboxed coding seat for AI agents.
+It also provides a profiling kit to measure local models and inference engines.
 
-Despite the name—a tribute to the Arc A770 that started it—this is an Intel Arc GPU project across cards and generations, whether a card also drives a display or is dedicated to inference. Its aim is to provide useful, measured profiles for every Intel card available to its operator, and a repeatable way for others in the Intel GPU community to measure and submit their own card combinations.
+The project supports Intel Arc GPUs across card generations, whether a card draws a display or runs headless.
+The name honors the Arc A770 card that started the project.
+Its goal is to ship repeatable, measured profiles for each card and card mode.
 
-This is for a developer running a coding agent on a Linux workstation with an Intel Arc GPU, a compatible model server, and one account responsible for the card. Online models go down, rate-limit, and spend quotas on bounded work: making a well-specified change to named files, writing tests from a specification, or reading a large file that would crowd the caller's context window. Offloading that work to a local GPU helps only if you know how a model behaves on long prompts, where a checkpoint that fits in memory can still lose details, slow down, reset the driver, or fail a coding brief.
+This tool fits developers who run coding agents on a Linux workstation with one host operator.
+Online models can fail, hit rate limits, or spend quota on bounded tasks.
+Bounded tasks include editing named files, writing tests from a spec, and reading large files.
+A local GPU helps when measurements show real fit, speed, and coding quality on that card.
 
-It is one part of an AI-assisted development toolchain and fits any agentic workflow, not a chat interface or a container distribution. If all you want is a working inference endpoint, pre-built Intel GPU containers such as [`intel-b70-ai-toolboxes`](https://github.com/kyuz0/intel-b70-ai-toolboxes) are a shorter route: they isolate the GPU software stack and stop once the server is listening. This project starts one step later: assuming a runtime is available, your own or one that `local-build.sh engine build` pulls or builds, it measures what a model and engine deliver on that card and gives the local model a sandboxed working copy without touching the live checkouts you list. It is not for open-ended design, editing a live checkout directly, or sharing a card across accounts on one host.
+This repository is part of a coding toolchain, not a chat interface or container distribution.
+For a standalone server stack, consider [`intel-b70-ai-toolboxes`](https://github.com/kyuz0/intel-b70-ai-toolboxes).
+`a770-builder` starts after the runtime exists.
+It measures the model on your GPU and runs coding tasks inside a sandboxed clone.
+It does not touch live checkouts that you protect, and it expects one operator per host.
 
-The profiler measures how a model fits on the card, handles long prompts, and performs on coding tasks, and records what it could not measure. Hidden variations check whether a solution also works on unfamiliar inputs, and the operator reviews the evidence before adding a profile. Multiple inference engines are supported because each offers its own strengths and not every engine works on every Intel card: kernels for newer cards may refuse older hardware, backends differ in speed on the same checkpoint, and some models need specific quantization kernels or tiered device-and-host execution. The harness mediates between the agent, the server, and the disk; the `local-build` skill exposes it to the agent.
+The project supports llama.cpp (Vulkan and SYCL), vLLM, SGLang, and Strata.
+Each engine uses different kernels and works best on specific cards and weight formats.
+The harness sits between your coding agent, the model server, and the disk.
+The `local-build` skill gives your agent safe commands for that harness.
 
 ## Getting started
 
-You need Linux, an Intel Arc GPU and a coding agent that loads skills. Install the skill:
+You need Linux, an Intel Arc GPU, Docker with `docker` group access, Node.js for `npx`, and a skill-capable coding agent.
+Install the skill with this command:
 
 ```bash
 npx skills add KanenasInGreece/a770-builder --skill local-build -g --copy
 ```
 
-Then tell your agent: "Set up the local builder." It fetches the project, checks the machine and shows you a plan.
-It asks before it downloads, builds or deletes anything, and before it changes your settings. It never runs `sudo`:
-missing system packages are printed for you to install. To undo it, ask the agent to remove it all.
-It removes the files setup wrote that you have not changed, and lists what stays, such as the project, engines,
-images and models, for you to delete.
+Tell your agent: "Set up the local builder."
+The agent clones the project, checks your host, and shows a setup plan.
+It asks before downloads, builds, config edits, or deletions.
+It prints missing system package commands for you to install.
+It does not run `sudo`.
+To undo setup, ask the agent to remove it all.
+`uninstall` removes unchanged files written by setup and lists everything else for your review.
 
-## A delegated change, from brief to verification
+## Delegated changes
 
-A coding agent needs a parser to handle blank lines instead of failing, and wants a regression test alongside the fix. It writes a brief naming the parser, the test file, and the expected result, then uses the `local-build` skill to delegate the work.
+A coding agent delegates a bounded edit by writing a brief and selecting a measured profile.
+A profile binds one model artifact, engine, backend, launch config, memory fit, useful prompt window, speed, and coding result.
+Model names alone do not show how a checkpoint behaves on a given card.
+Quantization, engine kernels, and runtime flags change memory use, speed, and accuracy.
 
-Rather than naming a model, the agent chooses a profile. A model name says little about how a checkpoint behaves on a card: quantization, engine choice, and launch settings alter memory fit, speed, and quality. A context window that loads is not always useful—responses can grow too slow or lose details well before the advertised limit—and coding ability must be measured on real tasks, not assumed. A profile binds the model artifact, engine, backend, launch settings, memory use, useful prompt length, speed, and coding results into one record of what was measured.
+Follow this warm workflow for multi-task sessions:
 
-The agent checks which model is loaded via `status` or `menu`, then runs `models` before `profiles`. `menu` is the compact view grouped by the live backend. `profiles` without a name prints the whole registry. Each profile describes the work it suits. Where measured, coding results, useful prompt length, speed on long inputs, and memory use show whether switching models is worthwhile. Both the parser and its test file fit comfortably within a smaller profile's useful window, and that profile is already loaded and has passed the kit's coding tasks, so the agent chooses it.
+1. Check live state with `local-build.sh status --repo <repo> --json`.
+2. List available models with `local-build.sh models` and `local-build.sh menu`.
+3. Read `docs/src/catalogue.md` for operating notes and ruled-out settings.
+4. Pick a `ready` row whose useful window fits the brief.
+5. Start the server once with `local-build.sh serve <profile>`.
+6. Run each brief with `local-build.sh run <brief.md> --profile <profile>`.
+7. Confirm each patch with `local-build.sh verify <label>`.
+8. Compare target and seat `HEAD` commits before patch application.
+9. Show the captured patch and ask the user before `git apply`.
+10. Stop the server with `local-build.sh stop`.
+11. Ask the user, then run `local-build.sh swap out <name> --yes` to free disk space.
 
-The agent calls `run` with the brief and profile (plus an optional specification to set which paths the agent's edit tool may change, permit extra commands, prepare definition summaries, or name verification checks). Serving a model alone only answers prompts; pointing a coding client directly at a server can let it edit the current directory with full user access. Here, the operator lists the live checkouts to protect and provides a separate standalone Git clone. The harness checks that this clone is clean and outside protected paths, and starts, switches, or reuses the selected server, checking memory limits where available, confirming the live server matches the profile, and attempting rollback on a failed switch. It can also use a separately managed server.
+Reusing one loaded server avoids repeated model loads between briefs.
+`run` also accepts `--spec <spec.json>` to restrict editable files, allow extra commands, index definition lines, or name checks.
+The harness can also attach to a separately managed server on loopback.
 
 ```text
-your coding agent ── the context, the judgement, the plan
-      │  local-build skill (a brief in, a capture out)
+your coding agent ── context, judgment, plan
+      │  local-build skill (brief in, capture out)
       ▼
 builder harness ── guard · run lock · budget gate · capture · verify
       │
-      ├── bubblewrap sandbox ── opencode ── the seat (a standalone clone of the repository)
-      │                          │ loopback bridge, the only network
-      └── the model server ────────┘── the runtime the profile selects
+      ├── bubblewrap sandbox ── opencode ── seat (standalone Git clone)
+      │                          │ loopback bridge (only network)
+      └── model server ──────────┘── engine selected by profile
 ```
 
-The harness sets the clone's top-level `AGENTS.md` aside for the run, which keeps the client's opening request small, renders the client configuration, prepares the brief in the clone, and runs OpenCode in bubblewrap. Bubblewrap is used because the model writes unreviewed code and runs shell commands. It mounts selected host paths read-only, gives the client writable project files and private temporary space, and mounts the clone's Git metadata read-only, so the model cannot add hooks or change the repository's Git configuration; the harness's own Git commands on the clone also switch off the programs such configuration could start. A local bridge connects the client only to the model server, and the client receives that server's API key when required. This boundary has limits: the key is present inside the build sandbox (for a server the harness manages, it opens only that server), and path protection depends on the operator listing every live checkout to refuse.
+The harness sets the clone's top-level `AGENTS.md` aside for the run to keep opening prompts compact.
+It writes client config, copies the brief into the clone, and starts OpenCode inside bubblewrap.
+Bubblewrap mounts selected host paths read-only and gives the model a writable clone and private temporary directory.
+It mounts the clone's Git metadata read-only to prevent hook or config changes.
+A loopback bridge connects the sandbox only to the model server.
+The sandbox carries the server API key only when the backend requires one.
+Path protection depends on every live checkout you list in `A770B_REFUSE`.
 
-Inside the sandbox, the model updates the parser to skip blank lines, adds the regression test, and runs the tests. Afterward, the harness restores `AGENTS.md` and captures a report, available server timings, and a patch without executing model-written code on the host. After a successful capture, the harness resets the clone, removing tracked, untracked, and ignored changes while keeping its brief copy; if capture fails, it leaves the work available for inspection.
+After the model finishes, the harness restores `AGENTS.md` and saves the report, timings, and patch.
+It captures results without running model-written code on the host.
+A successful capture resets the seat clone, clearing tracked, untracked, and ignored edits.
+A failed capture leaves the seat intact for inspection.
 
-What the model reported about its tests is only a claim. The caller runs `verify` to apply the captured parser patch to a clean clone, copy in any hidden tests from the specification, and run the selected checks—by default, the Python test files under `tests/` that the patch touches, or a specified command—in a fresh sandbox without the bridge or key, then reset the clone. A passing verdict covers those checks, not whether they cover the brief. The calling agent or a human still reads the patch and decides whether the change is worth merging; nothing is merged for them.
+Verify every model test claim directly.
+`verify` applies the patch to a clean seat and copies in any hidden tests from `--spec`.
+It runs the selected checks inside a fresh sandbox with no network bridge and no server key.
+By default, `verify` runs Python test files under `tests/` touched by the patch, or your `--test` command.
+A human or calling agent still reviews the patch before merging.
+The harness never merges code automatically.
+
+## Profiling and pack preparation
+
+The harness ships a detached qualification workflow to measure new models and prepare registry rows.
+Run `local-build.sh strata-prep --raw-dir <dir> --plan` to preview Strata pack conversion with zero writes.
+Add `--yes` after approval to stage tokenizer files, run the four Strata tools, and write the `.strata.json` config.
+Add `--candidate-out <path.json>` to emit a candidate manifest for qualification.
+
+Run `local-build.sh qualify start` with a registry profile, `--candidate <manifest.json>`, a local `.strata.json` with `--ctx`, or a bare GGUF.
+On the default single pass, profile, candidate, and `.strata.json` runs reuse one healthy server from `memory` into `suite`.
+Bare GGUF runs stop before `suite`.
+Monitor detached jobs with `qualify status [job] [--json]`, `qualify list`, and `qualify wait <job>`.
+The runner assigns `pass` when all non-skipped checks pass with no missing statistics, and `needs-review` otherwise.
+Run `qualify export <job> --out <file>` to write a candidate row and a `<out>.todo.md` checklist outside the project.
+For Q4S Strata runs, `<out>.todo.md` records observed OS page-cache memory beside `ram_gb_extra`.
+Review all evidence and human fields before you submit a row to `config/registry/`.
 
 ## Credits
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) — serves GGUF models on Intel Arc GPUs via Vulkan and SYCL.
-- [llama-benchy](https://github.com/eugr/llama-benchy) — called over HTTP to benchmark prefill and decode speeds across prompt depths.
+- [llama-benchy](https://github.com/eugr/llama-benchy) — measures prefill and decode speeds over HTTP across prompt depths.
 - [vLLM](https://github.com/vllm-project/vllm) — serves quantized checkpoints on supported Intel XPU cards.
 - [Intel LLM Scaler](https://github.com/intel/llm-scaler) — Intel XPU container runtime used for vLLM.
 - [SGLang](https://github.com/sgl-project/sglang) — serves checkpoints and expert-offloaded models on Intel XPU cards.
-- [Strata](https://github.com/Niko1221/Strata) — Intel SYCL engine for tiered device-and-host execution and source of the sparse attention adapted in [qwen38-flash-next-b70-offload](https://github.com/sybil-solutions/qwen38-flash-next-b70-offload), whose serving recipe is used for SGLang offload profiling.
-- [ArcAngel](https://github.com/alpha2beta/arcangel) (MIT) — Inkling 2 Mini engine for Intel Arc, measured for comparison; the harness does not serve it.
-- [intel-b70-inkling2-mini-vllm](https://github.com/Danmoreng/intel-b70-inkling2-mini-vllm) (MIT) — vLLM recipe for Inkling 2 Mini on the B70, measured for comparison; the harness does not serve it.
+- [Strata](https://github.com/Niko1221/Strata) — Intel SYCL engine for tiered execution and source of sparse attention used in [qwen38-flash-next-b70-offload](https://github.com/sybil-solutions/qwen38-flash-next-b70-offload).
+- [ArcAngel](https://github.com/alpha2beta/arcangel) (MIT) — Inkling 2 Mini engine for Intel Arc, measured for comparison.
+- [intel-b70-inkling2-mini-vllm](https://github.com/Danmoreng/intel-b70-inkling2-mini-vllm) (MIT) — vLLM recipe for Inkling 2 Mini on B70, measured for comparison.
 - [bubblewrap](https://github.com/containers/bubblewrap) — unprivileged sandbox for build and verification runs.
 - [opencode](https://github.com/anomalyco/opencode) — coding client run inside the sandbox.
-- [Aider polyglot benchmark](https://github.com/Aider-AI/polyglot-benchmark) — supplies three [Exercism](https://github.com/exercism) reference exercises (MIT) paired with hidden variants; the C++ exercise includes [Catch2](https://github.com/catchorg/Catch2) (Boost Software License), and the Python exercise credits 4clojure ([4ever-clojure](https://github.com/oxalorg/4ever-clojure)).
-- [Shared Memory](https://github.com/KanenasInGreece/Shared_Memory) (Apache-2.0) and [Shared Memory Monitor](https://github.com/KanenasInGreece/Shared_Memory_Monitor) (MIT) — supply seeded files in the kit's project tree.
+- [Aider polyglot benchmark](https://github.com/Aider-AI/polyglot-benchmark) — supplies three [Exercism](https://github.com/exercism) reference exercises (MIT) with hidden variants, including [Catch2](https://github.com/catchorg/Catch2) and 4clojure ([4ever-clojure](https://github.com/oxalorg/4ever-clojure)).
+- [Shared Memory](https://github.com/KanenasInGreece/Shared_Memory) (Apache-2.0) and [Shared Memory Monitor](https://github.com/KanenasInGreece/Shared_Memory_Monitor) (MIT) — supply seeded kit files.
 
 ## Documentation
 
-Details that change with new cards, models, and releases live on the project site:
+Read the project site for current profiles, guides, and operator rules:
 
 - [catalogue.html](https://kanenasingreece.github.io/a770-builder/catalogue.html) — measured profiles, engines, and backends.
-- [profiling.html](https://kanenasingreece.github.io/a770-builder/profiling.html) — choosing and measuring a model, and submitting a profile.
-- [kit-tests.html](https://kanenasingreece.github.io/a770-builder/kit-tests.html) — the packaged coding suite and reference exercises.
-- [running.html](https://kanenasingreece.github.io/a770-builder/running.html) — installation, configuration, and day-to-day operation.
-- [security.html](https://kanenasingreece.github.io/a770-builder/security.html) — what is protected, what is touched on the host, and operator duties.
-- [prerequisites.html](https://kanenasingreece.github.io/a770-builder/prerequisites.html) — operating-system packages you install yourself; they are not part of the skill.
+- [profiling.html](https://kanenasingreece.github.io/a770-builder/profiling.html) — qualifying models and submitting rows.
+- [kit-tests.html](https://kanenasingreece.github.io/a770-builder/kit-tests.html) — packaged coding suite and exercises.
+- [running.html](https://kanenasingreece.github.io/a770-builder/running.html) — setup, configuration, and daily operation.
+- [security.html](https://kanenasingreece.github.io/a770-builder/security.html) — boundaries, host touches, and operator duties.
+- [prerequisites.html](https://kanenasingreece.github.io/a770-builder/prerequisites.html) — operating-system packages installed by the user.
 
 ## License
 
-Released under the MIT License (see `LICENSE`), with third-party notices in `kit/SOURCES.md`, `kit/reference/SOURCES.md`, and `kit/NOTICE`.
+This project uses the MIT License (see `LICENSE`).
+Third-party notices live in `kit/SOURCES.md`, `kit/reference/SOURCES.md`, and `kit/NOTICE`.

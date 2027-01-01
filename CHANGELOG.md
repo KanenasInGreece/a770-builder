@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added `local-build.sh status [--repo <dir>] [--json]` to emit structured server, VRAM, lock, run, and seat state.
+- Rewrote `skills/local-build/SKILL.md` with positive instructions, a warm multi-task quick start, and load-on-demand command and qualify references.
+- Rewrote `README.md` in ASD-STE100 and aligned `CONSTITUTION_SNIPPET.md`, `AGENTS.md`, and `docs/src/running.md`.
+- Restored `PYTHONDONTWRITEBYTECODE=1` on `engine` calls and added `strata-prep` to the `local-build.sh` fallback usage line.
+- Noted in `docs/src/running.md` that real-weight `strata-prep --yes` execution remains untested beyond `--plan` and mocked unit tests.
 - Added `local-build.sh strata-prep` to preview and run Strata pack preparation from raw weights, writing the `.strata.json` config and optional candidate manifest.
 - `qualify export` now writes `<out>.todo.md` with Q4S page-cache host memory beside `ram_gb_extra`, remaining fields, warnings, and three disposition options.
 - Documented the completed isolated `engine build strata --yes` run for `v0.2.38` (`strata-q4-lite 0.1.84`) with all four pack-prep tools present.
