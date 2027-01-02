@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.7.3
+
+**Strata v0.2.38, Qwen4 B70 profile, candidate qualification, pack prep, and positive skill docs.** This release promotes Strata `v0.2.38` (`strata-q4-lite 0.1.84`) and adds `qwen4-35b-a3b-balanced-strata` for B70 inference. `docs/src/measurements.md` records the Qwen4 UD-Q4_K_M SYCL trial. Mapped CPU buffers count as host memory, and speed benches forward tensor and load flags. `A770B_STRATA_ONEAPI_DEVICE_SELECTOR` separates host Strata selection from containerized SYCL. `eval_tokenizer` and stub-tokenizer checks keep `bench` and `qualify` off Strata's 523-byte stub. `qualify start` accepts `--candidate` manifests and direct `.strata.json` configs. `qualify export` hashes assets, checks Strata `engine_tested`, preserves conformance, computes verdicts, and writes `<out>.todo.md`. `qualify status` prints a human summary, and default runs reuse healthy servers across `memory` and `suite`. `local-build.sh strata-prep` previews or runs Strata pack preparation. `local-build.sh status --json` emits structured state. `SKILL.md` uses positive instructions with load-on-demand references, and `README.md` uses Simplified Technical English.
+
+- Promoted Strata `v0.2.38` (`strata-q4-lite 0.1.84`) as the default tested pin, keeping `v0.2.23` in `tested_builds` and failing closed on drifted or partial pins.
+- Added the `qwen4-35b-a3b-balanced-strata` profile for B70 inference at `122,880` tokens (`71.3`/`1,544.5 tok/s` decode/prefill at `8k`; `3/3` counted stages on `SUITE-1@2`).
+- Recorded the Qwen4-35B-A3B UD-Q4_K_M `llama.cpp` SYCL trial in `docs/src/measurements.md`.
+- Added Strata checkpoint directory support and `0.1.84` host memory telemetry, blocking unpinned qwen4 draft/loop sidecars and extra draft keys.
 - Added `local-build.sh status [--repo <dir>] [--json]` to emit structured server, VRAM, lock, run, and seat state.
 - Rewrote `skills/local-build/SKILL.md` with positive instructions, a warm multi-task quick start, and load-on-demand command and qualify references.
 - Rewrote `README.md` in ASD-STE100 and aligned `CONSTITUTION_SNIPPET.md`, `AGENTS.md`, and `docs/src/running.md`.
